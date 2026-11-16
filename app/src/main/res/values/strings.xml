@@ -387,7 +387,10 @@
     <string name="settings_page_beautiful_lyrics_section">Beautiful Lyrics Section</string>
     <string name="settings_page_theme_section">Theme Section</string>
     <string name="settings_page_experimental_section">Experimental Section</string>
+    <string name="settings_page_extensions_section">Extensions Section</string>
     <string name="settings_page_about_section">About Section</string>
+    <string name="extensions_header">Extensions</string>
+    <string name="extensions_subtitle">Open installed Spotify Plus extensions</string>
     <string name="sleep_timer_sheet_custom_sleep_timer">Custom Sleep Timer</string>
     <string name="sleep_timer_sheet_choose_a_custom_amount_of_time_before_playback_stops">Choose a custom amount of time before playback stops.</string>
     <string name="sleep_timer_sheet_amount">Amount</string>

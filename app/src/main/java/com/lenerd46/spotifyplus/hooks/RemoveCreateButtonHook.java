@@ -370,8 +370,15 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             View lyricsSettings = settingsPage.findViewById(R.id.settings_lyrics);
                             View themeSettings = settingsPage.findViewById(R.id.settings_theme);
                             View experimentalSettings = settingsPage.findViewById(R.id.settings_experimental);
+                            View extensionsSettings = settingsPage.findViewById(R.id.settings_extensions);
                             // View scriptingSettings = settingsPage.findViewById(R.id.settings_scripting);
                             View aboutSettings = settingsPage.findViewById(R.id.settings_about);
+
+                            // Spotify 9.2 no longer exposes the drawer collection used by the
+                            // legacy row injector. Keep extension pages reachable from the
+                            // module's own, already-compatible settings overlay.
+                            extensionsSettings.setOnClickListener(v ->
+                                    com.lenerd.spotifyplus.module.hooks.SideDrawerHook.showExtensions());
 
                             generalSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.general_settings_page, root, false);

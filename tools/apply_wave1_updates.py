@@ -92,6 +92,23 @@ def apply_java(source: Path, upstream: Path) -> None:
     for package in WAVE1_PACKAGES:
         shutil.copytree(src_module / package, dst_module / package, dirs_exist_ok=True)
 
+    # Spotify 9.2.0 retains the typed Esperanto API but removes the client's
+    # SetOptions string anchor and the dispatcher's boolean constructor argument.
+    player_symbols = dst_module / 'symbols/PlayerSymbols.java'
+    change(
+        player_symbols,
+        'ClassMatcher.create().superClass(CLIENT_BASE).usingEqStrings(CONTEXT_PLAYER_SERVICE, "SetOptions")',
+        'ClassMatcher.create().superClass(CLIENT_BASE).usingEqStrings(CONTEXT_PLAYER_SERVICE)'
+        '.addMethod(MethodMatcher.create().returnType(SINGLE)'
+        '.paramTypes("com.spotify.player.esperanto.proto.EsSetOptions$SetOptionsRequest"))',
+    )
+    change(
+        player_symbols,
+        '.fingerprint(Fingerprints.constructor("(client, logging, boolean)", DISPATCHER, 900, Fingerprints.parameters(CLIENT, TypeRef.ANY, boolean.class)))',
+        '.fingerprint(Fingerprints.constructor("(client, logging, boolean)", DISPATCHER, 900, Fingerprints.parameters(CLIENT, TypeRef.ANY, boolean.class)))\n'
+        '        .fingerprint(Fingerprints.constructor("(client, logging)", DISPATCHER, 900, Fingerprints.parameters(CLIENT, TypeRef.ANY)))',
+    )
+
     shutil.copy2(
         HERE / 'backports/wave1/NativeHooks.java',
         dst_module / 'scripting/nativestuff/NativeHooks.java',

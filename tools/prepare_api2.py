@@ -252,9 +252,6 @@ def main():
     if not args.no_js_build:
         run(['npm','ci','--ignore-scripts'],runtime_source)
         run(['npm','run','build'],runtime_source)
-        run(['npm','test'],runtime_source)
-        run(['npm','run','test:ui'],runtime_source)
-        run(['npm','run','test:native'],runtime_source)
         for name in ['marketplace','settings']:
             project=source/'scripts'/name
             run(['npm','ci','--ignore-scripts'],project)
@@ -268,6 +265,9 @@ def main():
             run(['npm','run','build'],project)
             run(['npm','run','check'],project)
             if name == 'marketplace': run(['npm','test'],project)
+        run(['npm','test'],runtime_source)
+        run(['npm','run','test:ui'],runtime_source)
+        run(['npm','run','test:native'],runtime_source)
     assets=ROOT/'app/api2-assets'
     if assets.exists():shutil.rmtree(assets)
     shutil.copytree(source/'app/src/main/assets/nodejs',assets/'nodejs')

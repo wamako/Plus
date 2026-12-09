@@ -316,13 +316,17 @@ def apply_marketplace_failure_diagnostics(source: pathlib.Path) -> None:
         'export async function fetchManifest(user: string, repo: string, branch: string, starCount: number, license: string, fresh = false, requireManifest = false, onFailure?: (reason: string) => void) {\n    try {',
         "export async function fetchManifest(user: string, repo: string, branch: string, starCount: number, license: string, fresh = false, requireManifest = false, onFailure?: (reason: string) => void) {\n    const fail = (reason: string) => {\n        onFailure?.(reason);\n        return null;\n    };\n\n    try {",
         'Marketplace safe failure callback helper')
-    text = replace_once(text,
-        """        const response = await fetch(url).then((res) => {
+    single_line_fetch = (
+        "        const response = await fetch(url).then((res) => res.status === 404 ? (requireManifest ? null : []) : res.ok === false ? null : res.json()).catch(() => null);\n"
+        "        if (!response) return null;\n"
+        "        const manifests = Array.isArray(response) ? response : [response];"
+    )
+    multiline_fetch = """        const response = await fetch(url).then((res) => {
             return res.status === 404 ? (requireManifest ? null : []) : res.ok === false ? null : res.json();
         }).catch(() => null);
         if (!response) return null;
-        const manifests = Array.isArray(response) ? response : [response];""",
-        """        let manifestResponse: Response;
+        const manifests = Array.isArray(response) ? response : [response];"""
+    new_fetch = """        let manifestResponse: Response;
         try {
             manifestResponse = await fetch(url);
         } catch {
@@ -341,7 +345,11 @@ def apply_marketplace_failure_diagnostics(source: pathlib.Path) -> None:
             return fail('invalid JSON');
         }
         if (response === null || response === undefined) return fail('empty response');
-        const manifests = Array.isArray(response) ? response : [response];""",
+        const manifests = Array.isArray(response) ? response : [response];"""
+    fetch_old = single_line_fetch if single_line_fetch in text else multiline_fetch
+    text = replace_once(text,
+        fetch_old,
+        new_fetch,
         'Marketplace manifest failure classification')
     text = replace_once(text,
         """        const parsedManifests = manifests.flatMap((manifest: any) => {

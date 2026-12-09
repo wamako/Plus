@@ -68,7 +68,8 @@ jobs:
         working-directory: extensions/local-suite
         run: |
           npm ci --ignore-scripts
-          node tools/setup-sdk.mjs
+          ln -sfn "$(pwd)/../../app/api2-source/app/src/main/assets/nodejs-src" node_modules/spotifyplus
+          ln -sfn "$(pwd)/../../app/api2-source/app/src/main/assets/nodejs/node_modules/react" node_modules/react
           npm run check
           npm run check:storage-probe
           python3 tools/package.py

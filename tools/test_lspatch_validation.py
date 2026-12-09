@@ -3,6 +3,7 @@ import hashlib
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -74,6 +75,9 @@ class BootScopeTests(unittest.TestCase):
         self.assertFalse(classify("kvm-arm64-translation", "success", env, profile=TRANSLATED)["passed"])
 
     def test_single_shell_entry_runs_startup_only_after_successful_guest_check(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("This shell integration test requires Bash; use a Linux/WSL runner or install Git Bash.")
         script = pathlib.Path(__file__).with_name("run_android37_validation.sh")
         for requested, fail_guest, expected in (("false", False, 1), ("true", False, 2), ("true", True, 1)):
             with self.subTest(requested=requested, fail_guest=fail_guest), tempfile.TemporaryDirectory() as temp:
@@ -87,7 +91,7 @@ class BootScopeTests(unittest.TestCase):
                        "CALL_LOG": str(log), "FAIL_GUEST": str(fail_guest).lower(),
                        "RUNNER_TEMP": temp, "DEVICE_PROFILE": TRANSLATED,
                        "SPOTIFYPLUS_RUN_PATCHED_HOST": requested}
-                result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+                result = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 17 if fail_guest else 0)
                 lines = log.read_text().splitlines()
                 self.assertEqual(len(lines), expected)

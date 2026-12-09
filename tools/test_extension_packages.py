@@ -21,22 +21,22 @@ class ExtensionPackageTests(unittest.TestCase):
         self.repository = Path(self.temporary.name)
         self.root = self.repository / "extensions/local-suite"
         (self.root / "tools").mkdir(parents=True)
-        (self.repository / "build-versions.json").write_text(json.dumps({"suiteVersion":"0.1.8","shuffleVersion":"0.1.10"}))
+        (self.repository / "build-versions.json").write_text(json.dumps({"suiteVersion":"0.1.8","shuffleVersion":"0.1.10"}), encoding="utf-8")
         shutil.copyfile(SCRIPT, self.root / "tools/package.py")
-        (self.root / "package.json").write_text('{"version":"0.1.8"}')
+        (self.root / "package.json").write_text('{"version":"0.1.8"}', encoding="utf-8")
         self.suite = self.root / "build/SpotifyPlus-Local-Extensions"
         for folder in FOLDERS:
             self.extension(self.suite / folder, "com.wamako." + folder, "0.1.8")
         for name in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "VALIDATION.md"):
-            (self.suite / name).write_text("Retained packaging notice: " + name + "\n")
+            (self.suite / name).write_text("Retained packaging notice: " + name + "\n", encoding="utf-8")
         self.shuffle = self.root / "build/SpotifyPlus-ShufflePlus/shuffle-plus"
         self.extension(self.shuffle, "com.wamako.shuffleplus", "0.1.10")
 
     @staticmethod
     def extension(folder, identity, version):
         folder.mkdir(parents=True)
-        (folder / "manifest.json").write_text(json.dumps({"id": identity, "version": version, "api": 2, "main": "index.js"}))
-        (folder / "index.js").write_text("// Tested fixture bytes: café 🎵\n")
+        (folder / "manifest.json").write_text(json.dumps({"id": identity, "version": version, "api": 2, "main": "index.js"}), encoding="utf-8")
+        (folder / "index.js").write_text("// Tested fixture bytes: café 🎵\n", encoding="utf-8")
 
     def run_packager(self):
         return subprocess.run([sys.executable, str(self.root / "tools/package.py")], capture_output=True, text=True)

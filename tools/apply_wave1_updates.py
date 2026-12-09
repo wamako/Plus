@@ -137,7 +137,7 @@ def apply_js_and_settings(source: Path, upstream: Path) -> None:
     shutil.copy2(HERE / 'api2-advertisement.test.mjs', tests / 'api2-advertisement.test.mjs')
 
     meta_test = tests / 'marketplace-metadata.test.mjs'
-    meta_text = meta_test.read_text()
+    meta_text = meta_test.read_text(encoding='utf-8')
     meta_text = meta_text.replace("['Author', null, {},", "[null, {},")
     if "author: 'Legacy author'" not in meta_text:
         meta_text = meta_text.replace(
@@ -145,14 +145,14 @@ def apply_js_and_settings(source: Path, upstream: Path) -> None:
             "    assert.equal(schema.safeParse({ ...base, author: 'Legacy author' }).success, true);\n    for (const value of",
             1,
         )
-    meta_test.write_text(meta_text)
+    meta_test.write_text(meta_text, encoding='utf-8')
 
     markdown_test = tests / 'marketplace-markdown.test.mjs'
     if markdown_test.exists():
-        markdown_test.write_text(markdown_test.read_text().replace('schemaVersion, 4', 'schemaVersion, 7'))
+        markdown_test.write_text(markdown_test.read_text(encoding='utf-8').replace('schemaVersion, 4', 'schemaVersion, 7'), encoding='utf-8')
 
     package_json = nodejs / 'package.json'
-    if 'tools/tests/runtime-scheduler.test.mjs' not in package_json.read_text():
+    if 'tools/tests/runtime-scheduler.test.mjs' not in package_json.read_text(encoding='utf-8'):
         change(
             package_json,
             'tools/tests/navigation-compatibility.test.mjs"',
@@ -185,7 +185,7 @@ def apply_js_and_settings(source: Path, upstream: Path) -> None:
     )
 
     app_tsx = settings / 'src/app.tsx'
-    app_text = app_tsx.read_text()
+    app_text = app_tsx.read_text(encoding='utf-8')
     app_text, count = re.subn(
         r"const SPOTIFY_PLUS_VERSION = '[^']+';",
         f"const SPOTIFY_PLUS_VERSION = '{VERSIONS['moduleVersion']}';",
@@ -193,7 +193,7 @@ def apply_js_and_settings(source: Path, upstream: Path) -> None:
     )
     if count != 1:
         raise RuntimeError('Wave 1 settings version anchor changed')
-    app_tsx.write_text(app_text)
+    app_tsx.write_text(app_text, encoding='utf-8')
 
     change(
         app_tsx,

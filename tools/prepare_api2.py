@@ -28,10 +28,10 @@ def archive(owner, repo, commit, destination):
         shutil.copytree(source, destination)
 
 def replace(path, old, new):
-    text = path.read_text()
+    text = path.read_text(encoding='utf-8')
     if old not in text and new in text: return
     if old not in text: raise RuntimeError(f'Pinned source shape changed: {path.name}: {old[:70]}')
-    path.write_text(text.replace(old, new))
+    path.write_text(text.replace(old, new), encoding='utf-8')
 
 def run(command, directory): subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], cwd=directory, check=True)
 
@@ -53,7 +53,7 @@ def main():
         else: archive('LeNerd46','SpotifyPlus',UPSTREAM,source)
     updates=cache/'upstream-updates-c407383'
     archive('LeNerd46','SpotifyPlus','c407383820660d4273703f53d517ce12beced77e',updates)
-    if 'parseAuthors' not in (source/'app/src/main/assets/nodejs-src/loader/script-manifest.ts').read_text():
+    if 'parseAuthors' not in (source/'app/src/main/assets/nodejs-src/loader/script-manifest.ts').read_text(encoding='utf-8'):
         run([sys.executable,str(ROOT/'tools/apply_upstream_updates.py'),'--source',str(source),'--upstream',str(updates)],ROOT)
         from apply_compatibility_ui import apply as apply_compatibility_ui
         apply_compatibility_ui(source)
@@ -63,6 +63,8 @@ def main():
     apply_wave1_updates(source, updates)
     from apply_wave2_updates import apply as apply_wave2_updates
     apply_wave2_updates(source)
+    from apply_phase1_extensions import apply as apply_phase1_extensions
+    apply_phase1_extensions(source)
     cpp=source/'app/src/main/cpp/spotifyengine.cpp'
     replace(cpp, '#include "spotifyengine.h"', '#include <unistd.h>\n#include "spotifyengine.h"')
     runtime=args.runtime_apk
@@ -98,13 +100,54 @@ def main():
     for relative in selected:
         dest=generated/'com/lenerd/spotifyplus'/relative;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(java/'com/lenerd/spotifyplus'/relative,dest)
     for path in generated.rglob('*.java'):
-        text=path.read_text().replace('import com.lenerd.spotifyplus.R;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeClient;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeRouter;\n','')
+        text=path.read_text(encoding='utf-8').replace('import com.lenerd.spotifyplus.R;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeClient;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeRouter;\n','')
         text=text.replace('com.lenerd.spotifyplus.BuildConfig','com.lenerd46.spotifyplus.BuildConfig')
-        path.write_text(text)
+        path.write_text(text, encoding='utf-8')
+    dispatcher=generated/'com/lenerd/spotifyplus/module/scripting/NativeEventDispatcher.java'
+    replace(dispatcher, 'import java.util.concurrent.Executor;\n', 'import java.util.ArrayDeque;\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.concurrent.Executor;\n')
+    replace(dispatcher, '    private final BiConsumer<String, String> sink;\n', '''    private final BiConsumer<String, String> sink;
+    private final Object readinessLock = new Object();
+    private final ArrayDeque<String[]> pending = new ArrayDeque<>();
+    private boolean nativeReady;
+    private static final int MAX_PENDING_EVENTS = 128;
+
+    void markNativeReady() {
+        List<String[]> queued;
+        synchronized (readinessLock) {
+            if (nativeReady) return;
+            nativeReady = true;
+            queued = new ArrayList<>(pending);
+            pending.clear();
+        }
+        for (String[] event : queued) dispatch(event[0], event[1]);
+    }
+''')
+    replace(dispatcher, '    void send(String name, String payload) {\n        // Menu construction may be blocking the main thread waiting for visibility.\n        if (name.equals("menu.visibility")) sink.accept(name, payload);\n        else mainExecutor.execute(() -> sink.accept(name, payload));\n    }', '''    void send(String name, String payload) {
+        synchronized (readinessLock) {
+            if (!nativeReady) {
+                // A visibility query has a short synchronous timeout; replaying it later is stale.
+                if (!name.equals("menu.visibility") && pending.size() < MAX_PENDING_EVENTS)
+                    pending.addLast(new String[] { name, payload });
+                return;
+            }
+        }
+        dispatch(name, payload);
+    }
+
+    private void dispatch(String name, String payload) {
+        // Menu construction may be blocking the main thread waiting for visibility.
+        if (name.equals("menu.visibility")) sink.accept(name, payload);
+        else mainExecutor.execute(() -> sink.accept(name, payload));
+    }''')
     utils=generated/'com/lenerd/spotifyplus/module/Utils.java'
     replace(utils, 'imageId == null ? null : imageId.replace("spotify:image:", "https://i.scdn.co/image/")', 'com.lenerd46.spotifyplus.ArtworkSource.url(imageId)')
     manager=generated/'com/lenerd/spotifyplus/module/scripting/ScriptManager.java'
     replace(manager,'                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");\n                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnode.so");','                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libc++_shared.so");\n                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnode.so");\n                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");')
+    replace(generated/'com/lenerd/spotifyplus/module/scripting/SpotifyNativeBridge.java',
+        '    private static final NativeEventDispatcher eventDispatcher = new NativeEventDispatcher(mainHandler::post, SpotifyNativeBridge::sendEvent);',
+        '    private static final NativeEventDispatcher eventDispatcher = new NativeEventDispatcher(mainHandler::post, SpotifyNativeBridge::sendEvent);\n    public static void markNativeEventsReady() { eventDispatcher.markNativeReady(); }')
+    replace(manager, '                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");',
+        '                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");\n                SpotifyNativeBridge.markNativeEventsReady();')
     replace(manager,'        Log.i("SpotifyPlus", "Message from node: " + json);','        // Bridge messages can contain session data; do not log their payloads.')
     replace(manager,
         '            ScriptViewHost.preloadNativeLibraries(activity.getApplicationContext());\n            SpotifyNativeBridge bridge = new SpotifyNativeBridge(activity.getClassLoader(), marketplaceScripts, optimizedDirectory, activity);\n            initializeNativeBridge(bridge, new String[] { "node", hostFile.getAbsolutePath(), hostConfig.toString() });',
@@ -113,7 +156,7 @@ def main():
         '            Log.e("SpotifyPlus", "Failed to load host JS script", e);\n            com.lenerd46.spotifyplus.api2.Api2Runtime.startFailed(e);')
     # Seal extracted code before writing; Android 17 rejects writable native libraries.
     for loader in [manager, generated/'com/lenerd/spotifyplus/module/scripting/ScriptViewHost.java']:
-        content=loader.read_text()
+        content=loader.read_text(encoding='utf-8')
         start=content.index('    private static void extractEntry(String apkPath, ZipEntry entry, File outFile) throws Exception {')
         end=content.index('\n    }',start)+len('\n    }')
         content=content[:start]+'''    private static void extractEntry(String apkPath, ZipEntry entry, File outFile) throws Exception {
@@ -123,8 +166,8 @@ def main():
     }'''+content[end:]
         # Recreate native renderer caches as well, including old writable R7 files.
         content=content.replace('if (!isCachedLibraryUsable(outFile, entry)) extractEntry(apkPath, entry, outFile);', 'extractEntry(apkPath, entry, outFile);')
-        loader.write_text(content)
-    content=manager.read_text()
+        loader.write_text(content, encoding='utf-8')
+    content=manager.read_text(encoding='utf-8')
     start=content.index('            if (outFile.exists()) {',content.index('private void getAssetFolder'))
     end=content.index('            return;',start)
     content=content[:start]+'''            try (InputStream in = assetManager.open(assetPath)) {
@@ -138,7 +181,7 @@ def main():
         }
     }
 '''+content[end:]
-    manager.write_text(content)
+    manager.write_text(content, encoding='utf-8')
     services=generated/'com/lenerd/spotifyplus/module/scripting/SpotifyServices.java'
     replace(services, '    public Object execute(String operation, JSONObject args) throws Exception {', '''    public Object execute(String operation, JSONObject args) throws Exception {
         if (operation.startsWith("shuffleplus.")) return com.lenerd46.spotifyplus.api2.ShufflePlusBridge.execute(loader, operation, args);
@@ -159,9 +202,9 @@ def main():
         'Object target = ready(PlayerHook.contextPlayer);\n                await(com.lenerd46.spotifyplus.api2.NativePlaybackCommand.dispatcher(loader, target.getClass()).invoke(target, call(builder, "build")));')
     replace(services,'        if (value != null && resolve(CoreSymbols.PLAYER_RESULT_FAILURE).isInstance(value)) {\n            throw new IllegalStateException(String.valueOf(resolve(CoreSymbols.PLAYER_RESULT_FAILURE_REASON).get(value)));\n        }',
         '        if (value != null && String.valueOf(value).startsWith("Failure")) throw new IllegalStateException(String.valueOf(value));')
-    start=services.read_text().index('    private synchronized Object queue() throws Exception {')
-    end=services.read_text().index('    private synchronized void observeQueue() {',start)
-    content=services.read_text()
+    start=services.read_text(encoding='utf-8').index('    private synchronized Object queue() throws Exception {')
+    end=services.read_text(encoding='utf-8').index('    private synchronized void observeQueue() {',start)
+    content=services.read_text(encoding='utf-8')
     services.write_text(content[:start]+'''    private Object field(Object value, String name) throws Exception {
         for (Class<?> type = value.getClass(); type != null; type = type.getSuperclass()) {
             try { Field f = type.getDeclaredField(name); f.setAccessible(true); return f.get(value); } catch (NoSuchFieldException ignored) {}
@@ -181,7 +224,7 @@ def main():
         if (readers.size() != 1) throw new IllegalStateException("Ambiguous queue snapshot reader");
         return await(readers.get(0).invoke(stream));
     }
-'''+content[end:])
+'''+content[end:], encoding='utf-8')
     lyrics=cache/f'lyrics-{LYRICS}'
     lyrics_wave1=cache/f'lyrics-{LYRICS_WAVE1}'
     if runtime is not None and digest == R11_SHA:
@@ -232,8 +275,8 @@ def main():
     shutil.rmtree(assets/'nodejs/addons',ignore_errors=True)
     notices=assets/'upstream-notices';notices.mkdir(exist_ok=True)
     shutil.copy2(updates/'LICENSE',notices/'SpotifyPlus-MIT.txt')
-    load_order=re.findall(r'extractAndLoad\(Utils.MODULE_APK_PATH, outDir, "([^"\n]+)"\)',manager.read_text())
-    (assets/'api2-native-load-order.json').write_text(json.dumps(load_order))
+    load_order=re.findall(r'extractAndLoad\(Utils.MODULE_APK_PATH, outDir, "([^"\n]+)"\)',manager.read_text(encoding='utf-8'))
+    (assets/'api2-native-load-order.json').write_text(json.dumps(load_order), encoding='utf-8')
     for name in ['marketplace','settings']:
         destination=assets/'nodejs/elevated'/name
         destination.mkdir(parents=True,exist_ok=True)
@@ -253,12 +296,12 @@ def main():
     shutil.copy2(license_src,assets/'api2-extensions/beautiful-lyrics/LICENSE')
     from apply_wave3_updates import apply as apply_wave3_updates
     apply_wave3_updates(assets)
-    manifest=json.loads((assets/'api2-extensions/beautiful-lyrics/manifest.json').read_text())
+    manifest=json.loads((assets/'api2-extensions/beautiful-lyrics/manifest.json').read_text(encoding='utf-8'))
     bundle=assets/'api2-extensions/beautiful-lyrics'
     if manifest.get('main') == 'dist/index.js' and (bundle/'index.js').is_file(): manifest['main']='index.js'
     native=manifest.get('native',{})
     if native.get('apk') == 'dist/lyrics.apk' and (bundle/'lyrics.apk').is_file(): native['apk']='lyrics.apk'
-    (bundle/'manifest.json').write_text(json.dumps(manifest,indent=2))
+    (bundle/'manifest.json').write_text(json.dumps(manifest,indent=2), encoding='utf-8')
     if manifest.get('api')!=2 or not (bundle/manifest['main']).is_file() or not (bundle/native['apk']).is_file():raise RuntimeError('Invalid Beautiful Lyrics bundle')
     ext_repo=cache/f'spotifyplus-extensions-{PLAY_NEXT[:10]}'
     archive('LeNerd24','spotifyplus-extensions',PLAY_NEXT,ext_repo)
@@ -280,6 +323,14 @@ def main():
     if not (playnext_dst/'index.js').is_file() or not (playnext_dst/'assets/list-start.svg').is_file():
         raise RuntimeError('Invalid Play Next bundle')
     suite_root=ROOT/'extensions/local-suite'
+    suite_sdk_link=suite_root/'node_modules/spotifyplus'
+    suite_sdk_link.parent.mkdir(parents=True,exist_ok=True)
+    if suite_sdk_link.is_symlink():suite_sdk_link.unlink()
+    elif suite_sdk_link.exists():shutil.rmtree(suite_sdk_link)
+    try:
+        suite_sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
+    except OSError:
+        shutil.copytree(runtime_source.resolve(),suite_sdk_link)
     if not args.no_js_build or not (suite_root/'build/SpotifyPlus-Local-Extensions/bookmarks-plus/index.js').is_file():
         run(['npm','run','build'],suite_root)
     suite_stage=assets/'api2-extensions/local-suite'

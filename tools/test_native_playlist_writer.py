@@ -103,7 +103,7 @@ class NativePlaylistTests(unittest.TestCase):
    files={**FIXTURES,**{name.replace('.','/')+'.java':schema_source(name,fields) for name,fields in SCHEMAS.items()}}
    files['com/lenerd46/spotifyplus/api2/NativePlaylistWriter.java']=PRODUCTION.read_text()
    for name,body in files.items():
-    p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(body)
+    p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(body, encoding='utf-8')
    sources=[str(p) for p in root.rglob('*.java')]
    subprocess.run(['java','com.sun.tools.javac.Main','-encoding','UTF-8','-d',str(root/'classes'),*sources],check=True,capture_output=True,text=True)
    result=subprocess.run(['java','-cp',str(root/'classes'),'Harness'],capture_output=True,text=True)

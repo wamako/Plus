@@ -16,15 +16,15 @@ const base={id:'com.test.port',name:'Test',version:'1.0',main:'index.js',api:2};
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'plus-backport-'));
  const host=Object.create(HostRuntime.prototype);let failActivate=false;const loads=[];
- host.config={installedRoot:root};host.registry={getScript:()=>undefined};host.activeSurfaces=new Map();host.unregisterScript=()=>{};
+ host.config={installedRoot:root};host.registry={getScript:()=>undefined};host.activeSurfaces=new Map();host.extensionErrorTimes=new Map();host.unregisterScript=()=>{};
  host.logger={info(){},warn(){},error(){}};
  host.scriptLoader={preflightSource(_d,m,source){new vm.Script(source);return m;},loadScript(directory){if(failActivate)throw new Error('activation refused');loads.push(directory);}};
  return {root,host,loads,fail:()=>failActivate=true,close:()=>fs.rmSync(root,{recursive:true,force:true})};
 }
 const pack=(code,source={owner:'owner',name:'repo',branch:'main'})=>({manifest:base,source,files:[{path:'index.js',data:Buffer.from(code)}]});
-test('pinned real parser keeps legacy authors and accepts the new upstream author arrays',()=>{
- assert.equal(parseManifest({...base,author:'Legacy'}).author,'Legacy');
- assert.equal(parseManifest({...base,author:[{name:'Current',url:'https://example.com'}]}).author,'Current');
+test('pinned real parser normalizes legacy authors and accepts upstream author arrays',()=>{
+ assert.deepEqual(parseManifest({...base,author:'Legacy'}).author,[{name:'Legacy',url:'https://github.com/LeNerd46/SpotifyPlus'}]);
+ assert.deepEqual(parseManifest({...base,author:[{name:'Current',url:'https://example.com'}]}).author,[{name:'Current',url:'https://example.com'}]);
  assert.throws(()=>parseManifest({...base,author:[{name:'Missing URL'}]}));
 });
 test('actual installer records repository source, reads main and permits same-version code updates',()=>{

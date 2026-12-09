@@ -175,6 +175,9 @@
     <string name="about_header">About</string>
     <string name="about_subtitle">Version • GitHub</string>
     <string name="about_version">Version</string>
+    <string name="about_module_version_loading">Loading…</string>
+    <string name="compatibility_report_loading">Checking compatibility…</string>
+    <string name="copy_compatibility_report">Copy diagnostics</string>
     <string name="about_github">GitHub</string>
     <string name="about_telegram">Telegram</string>
     <string name="about_developer">Made With ❤️ By</string>

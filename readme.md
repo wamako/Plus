@@ -1,5 +1,9 @@
 > R25 compatibility candidate: [upstream comparison and API 2 repair](docs/API2_R25_UPSTREAM.md).
 > [Phone acceptance](R25_ACCEPTANCE.md).
+>
+> Spotify `9.2.0.2053` has partial validation only: playback command resolution was adapted,
+> while legacy UI and resource hooks are not fully validated. See the [Phase 0 compatibility
+> and recovery notes](docs/PHASE_0_COMPATIBILITY_RECOVERY.md).
 
 # Spotify Plus · Spotify 9.1.94.1929 compatibility build
 
@@ -28,6 +32,8 @@ suite **0.1.11**. [build-versions.json](build-versions.json) defines build ident
 
 Extensions execute inside Spotify and must be fully trusted. Read
 [the extension trust model](SECURITY.md) before loading downloaded code.
+Marketplace metadata, package controls, and the current host API are described in
+the [API-2 extension contract](docs/API2_EXTENSION_CONTRACT.md).
 
 ## Changes and verification
 

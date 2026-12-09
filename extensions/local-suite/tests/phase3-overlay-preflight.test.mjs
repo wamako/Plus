@@ -106,6 +106,12 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
 
   const runtime = {
     registry,
+    getHostVersion() {
+      return "9.2.0-test";
+    },
+    verifyInstalledExtensionIntegrity() {
+      return "unverified";
+    },
     ui,
     platformData: {
       clientVersion: "9.1.94.1929",

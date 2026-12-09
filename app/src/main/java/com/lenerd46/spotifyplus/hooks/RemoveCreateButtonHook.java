@@ -73,6 +73,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
     private final static ConcurrentHashMap<Pair<Integer, String>, List<SettingItem.SettingSection>> scriptSettings = new ConcurrentHashMap<>();
     private final static ConcurrentHashMap<Pair<Integer, String>, Runnable> scriptSideButtons = new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicBoolean overlayShown = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile Runnable settingsAction;
 
     public RemoveCreateButtonHook(final Context context) {
         this.context = context;
@@ -120,6 +121,26 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             new NavigationBarHook(context, prefs).init(lpparm, bridge);
 
             settingsTitleId = SpotifyTitleOverride.registerTitle(References.getString(R.string.settings_header));
+
+            // Spotify 9.2 sometimes dispatches the cloned drawer row's placeholder URI
+            // through Activity.startActivity even when the callback proxy is accepted.
+            // Consume that fallback before App Manager's generic spotify: interceptor sees it.
+            XC_MethodHook settingsFallback = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Activity activity = (Activity) param.thisObject;
+                    Intent intent = (Intent) param.args[0];
+                    if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
+                            || !"spotify:null".equals(intent.getDataString())
+                            || !intent.getBooleanExtra("is_internal_navigation", false)
+                            || !"com.spotify.music.SpotifyMainActivity".equals(activity.getClass().getName())) return;
+                    Runnable action = settingsAction;
+                    if (action == null) return;
+                    param.setResult(null);
+                    activity.runOnUiThread(() -> runSideDrawerClick(settingsTitleId, action));
+                }
+            };
+            XposedHelpers.findAndHookMethod(Activity.class, "startActivity", Intent.class, settingsFallback);
+            XposedHelpers.findAndHookMethod(Activity.class, "startActivity", Intent.class, Bundle.class, settingsFallback);
 
             // var list =
             // bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("spotify:artist:",
@@ -1007,6 +1028,21 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
+                                ((TextView) view.findViewById(R.id.about_module_version)).setText(
+                                        com.lenerd46.spotifyplus.BuildConfig.VERSION_NAME);
+                                ((TextView) view.findViewById(R.id.compatibility_report_summary)).setText(
+                                        com.lenerd46.spotifyplus.StartupDiagnostics.compatibilitySummary(activity));
+                                view.findViewById(R.id.copy_compatibility_report).setOnClickListener(button -> {
+                                    ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                                    if (clipboard == null) {
+                                        com.lenerd46.spotifyplus.features.FeatureSheets.toast("Could not access clipboard");
+                                        return;
+                                    }
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Spotify Plus diagnostics",
+                                            com.lenerd46.spotifyplus.StartupDiagnostics.buildReport(activity)));
+                                    com.lenerd46.spotifyplus.features.FeatureSheets.toast("Diagnostics copied");
+                                });
+
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.about_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
                                     currentDetailedSettingsPage.compareAndSet(view, null);
@@ -1130,6 +1166,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
     private Object createSideDrawerButton(String title, Object template, int resId, Runnable onClick) {
         try {
+            if (resId == settingsTitleId) settingsAction = onClick;
             Object originalContent = findDirectChildContainingSettings(template);
             Object originalProps = findDirectChildContainingSettings(originalContent);
             if (originalContent == null || originalProps == null) throw new IllegalStateException("[RemoveCreateButtonHook] Could not resolve the live Settings row content and props.");

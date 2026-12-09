@@ -79,7 +79,9 @@ def apply(source: Path) -> None:
     )
 
     loader_ts = source / 'app/src/main/assets/nodejs-src/loader/script-loader.ts'
-    change(
+    loader_text = loader_ts.read_text(encoding='utf-8')
+    if 'Replacing older duplicate script' not in loader_text:
+        change(
         loader_ts,
         '        for (const entry of entries) {\n'
         '            if (!entry.isDirectory()) continue;\n'
@@ -114,7 +116,7 @@ def apply(source: Path) -> None:
         '                this.logger.error(`Failed to load script at ${scriptDirectory}`, error);\n'
         '            }\n'
         '        }',
-    )
+        )
     change(
         loader_ts,
         '    unloadFromRoot(root: string): void {',
@@ -377,3 +379,124 @@ def apply(source: Path) -> None:
             '        }\n'
             '    }',
         )
+
+    page_symbols = source / 'app/src/main/java/com/lenerd/spotifyplus/module/symbols/PageSymbols.java'
+    change(
+        page_symbols,
+        '    public static final FingerprintMapping<Class<?>> DISCOGRAPHY_PARAMETERS = FingerprintMapping.forClass("page.parameters.discography").fingerprint(Fingerprints.computed("releases route parser result", context -> parametersUsedBy(context, "Page that shows artists or author releases", type -> stringFields(type) == 2), 900)).build();',
+        '    public static final FingerprintMapping<Class<?>> DISCOGRAPHY_PARAMETERS = FingerprintMapping.forClass("page.parameters.discography").fingerprint(Fingerprints.computed("releases route parser result", context -> parametersUsedBy(context, "Page that shows artists or author releases", type -> stringFields(type) == 2), 900)).optional().build();',
+    )
+    change(
+        page_symbols,
+        '    public static final FingerprintMapping<Field> DISCOGRAPHY_URI = parameterUri("page.parameters.discography.uri", DISCOGRAPHY_PARAMETERS);',
+        '    public static final FingerprintMapping<Field> DISCOGRAPHY_URI = parameterUri("page.parameters.discography.uri", DISCOGRAPHY_PARAMETERS, true);',
+    )
+    change(
+        page_symbols,
+        '    private static FingerprintMapping<Field> parameterUri(String key, FingerprintMapping<Class<?>> parameters) {\n'
+        '        return FingerprintMapping.forField(key).fingerprint(Fingerprints.derived("first String in parameter parcel", parameters, (type, context) -> {\n'
+        '            Method writer = type.getMethod("writeToParcel", context.load("android.os.Parcel"), int.class);\n'
+        '            for (var use : Fingerprints.methodData(context, writer).getUsingFields()) {\n'
+        '                Field field = use.getField().getFieldInstance(context.classLoader());\n'
+        '                if (use.getUsingType().toString().equalsIgnoreCase("Read") && field.getDeclaringClass() == type && field.getType() == String.class && !Modifier.isStatic(field.getModifiers())) return field;\n'
+        '            }\n'
+        '            return null;\n'
+        '        }, 900)).build();\n'
+        '    }',
+        '    private static FingerprintMapping<Field> parameterUri(String key, FingerprintMapping<Class<?>> parameters) {\n'
+        '        return parameterUri(key, parameters, false);\n'
+        '    }\n\n'
+        '    private static FingerprintMapping<Field> parameterUri(String key, FingerprintMapping<Class<?>> parameters, boolean optional) {\n'
+        '        FingerprintMapping.Builder<Field> mapping = FingerprintMapping.forField(key).fingerprint(Fingerprints.derived("first String in parameter parcel", parameters, (type, context) -> {\n'
+        '            Method writer = type.getMethod("writeToParcel", context.load("android.os.Parcel"), int.class);\n'
+        '            for (var use : Fingerprints.methodData(context, writer).getUsingFields()) {\n'
+        '                Field field = use.getField().getFieldInstance(context.classLoader());\n'
+        '                if (use.getUsingType().toString().equalsIgnoreCase("Read") && field.getDeclaringClass() == type && field.getType() == String.class && !Modifier.isStatic(field.getModifiers())) return field;\n'
+        '            }\n'
+        '            return null;\n'
+        '        }, 900));\n'
+        '        if (optional) mapping.optional();\n'
+        '        return mapping.build();\n'
+        '    }',
+    )
+
+    page_targets = source / 'app/src/main/java/com/lenerd/spotifyplus/module/hooks/PageUITargets.java'
+    change(
+        page_targets,
+        '                    parameters = parameters(page, resolve(PageSymbols.DISCOGRAPHY_PARAMETERS));\n'
+        '                    if (parameters != null) uri = (String) resolve(PageSymbols.DISCOGRAPHY_URI).get(parameters);',
+        '                    Object discography = parameters(page, resolveOptional(PageSymbols.DISCOGRAPHY_PARAMETERS));\n'
+        '                    Field discographyUri = resolveOptional(PageSymbols.DISCOGRAPHY_URI);\n'
+        '                    if (discography != null && discographyUri != null) uri = (String) discographyUri.get(discography);',
+    )
+    change(
+        page_targets,
+        '        for (Parameter parameter : PARAMETERS) if (HookFingerprints.resolve(parameter.type).isInstance(value)) return parameter;\n'
+        '        return null;\n'
+        '    }',
+        '        for (Parameter parameter : PARAMETERS) {\n'
+        '            Class<?> type = parameter.type == PageSymbols.DISCOGRAPHY_PARAMETERS\n'
+        '                ? resolveOptional(parameter.type)\n'
+        '                : HookFingerprints.resolve(parameter.type);\n'
+        '            if (type != null && type.isInstance(value)) return parameter;\n'
+        '        }\n'
+        '        return null;\n'
+        '    }\n\n'
+        '    private static <T> T resolveOptional(FingerprintMapping<T> mapping) {\n'
+        '        return HookFingerprints.find(mapping).orElse(null);\n'
+        '    }',
+    )
+    change(
+        page_targets,
+        '    private static Object parameters(Object page, Class<?> type) throws IllegalAccessException {\n'
+        '        List<Object> matches = new ArrayList<>();',
+        '    private static Object parameters(Object page, Class<?> type) throws IllegalAccessException {\n'
+        '        if (type == null) return null;\n'
+        '        List<Object> matches = new ArrayList<>();',
+    )
+    change(
+        page_targets,
+        '            try { return (String) HookFingerprints.resolve(parameter.uri).get(value); }\n'
+        '            catch (IllegalAccessException ignored) {}',
+        '            try {\n'
+        '                Field uri = parameter.type == PageSymbols.DISCOGRAPHY_PARAMETERS\n'
+        '                    ? resolveOptional(parameter.uri)\n'
+        '                    : HookFingerprints.resolve(parameter.uri);\n'
+        '                return uri == null ? null : (String) uri.get(value);\n'
+        '            }\n'
+        '            catch (IllegalAccessException ignored) {}',
+    )
+    change(
+        page_symbols,
+        '    public static final FingerprintMapping<Field> IDENTITY_IDENTIFIER = FingerprintMapping.forField("page.tome.identity.identifier").fingerprint(Fingerprints.computed("Parcelable identifier", context -> {\n'
+        '        List<Field> fields = new ArrayList<>();\n'
+        '        for (Field field : context.resolve(IDENTITY_PROPERTY).getDeclaredFields()) if (!Modifier.isStatic(field.getModifiers()) && context.load("android.os.Parcelable").isAssignableFrom(field.getType())) fields.add(field);\n'
+        '        return Fingerprints.single(fields);\n'
+        '    }, 900)).build();',
+        '    public static final FingerprintMapping<Field> IDENTITY_IDENTIFIER = FingerprintMapping.forField("page.tome.identity.identifier").fingerprint(Fingerprints.computed("Parcelable identifier", context -> {\n'
+        '        List<Field> fields = new ArrayList<>();\n'
+        '        for (Field field : context.resolve(IDENTITY_PROPERTY).getDeclaredFields()) if (!Modifier.isStatic(field.getModifiers()) && context.load("android.os.Parcelable").isAssignableFrom(field.getType())) fields.add(field);\n'
+        '        return Fingerprints.single(fields);\n'
+        '    }, 900)).optional().build();',
+    )
+    change(
+        page_symbols,
+        '    public static final FingerprintMapping<Class<?>> IDENTIFIER = FingerprintMapping.forClass("page.tome.identifier").fingerprint(typeOf("identifier field type", IDENTITY_IDENTIFIER, 900)).build();',
+        '    public static final FingerprintMapping<Class<?>> IDENTIFIER = FingerprintMapping.forClass("page.tome.identifier").fingerprint(typeOf("identifier field type", IDENTITY_IDENTIFIER, 900)).optional().build();',
+    )
+    change(
+        page_symbols,
+        '    public static final FingerprintMapping<Field> IDENTIFIER_VALUE = FingerprintMapping.forField("page.tome.identifier.value").fingerprint(field("identifier String", IDENTIFIER, 900, String.class)).build();',
+        '    public static final FingerprintMapping<Field> IDENTIFIER_VALUE = FingerprintMapping.forField("page.tome.identifier.value").fingerprint(field("identifier String", IDENTIFIER, 900, String.class)).optional().build();',
+    )
+    change(
+        page_targets,
+        '                    Object identifier = resolve(PageSymbols.IDENTITY_IDENTIFIER).get(identity);\n'
+        '                    Object value = resolve(PageSymbols.IDENTIFIER_VALUE).get(identifier);\n'
+        '                    if (value instanceof String canonical && name.equals(PageTargetNames.route(canonical))) uri = canonical;',
+        '                    Field identifierField = resolveOptional(PageSymbols.IDENTITY_IDENTIFIER);\n'
+        '                    Object identifier = identifierField == null ? null : identifierField.get(identity);\n'
+        '                    Field valueField = identifier == null ? null : resolveOptional(PageSymbols.IDENTIFIER_VALUE);\n'
+        '                    Object value = valueField == null ? null : valueField.get(identifier);\n'
+        '                    if (value instanceof String canonical && name.equals(PageTargetNames.route(canonical))) uri = canonical;',
+    )

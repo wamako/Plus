@@ -109,6 +109,11 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
 
     private static void hookCreativeWorkHeaderLayout(XC_InitPackageResources.InitPackageResourcesParam resparam) {
         try {
+            int layoutId = resparam.res.getIdentifier("creative_work_header_layout", "layout", SPOTIFY_PACKAGE);
+            if (layoutId == 0) {
+                XposedBridge.log(TAG + "Skipped legacy album-header hook; layout/creative_work_header_layout is unavailable");
+                return;
+            }
             resparam.res.hookLayout(SPOTIFY_PACKAGE, "layout", "creative_work_header_layout", new XC_LayoutInflated() {
                 @Override
                 public void handleLayoutInflated(LayoutInflatedParam liparam) {

@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-w3";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "wave3-0.3.1";
+    private static final String SUITE_SEED_REV = "phase2-metadata-probe-0.3.9";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final Handler main=new Handler(Looper.getMainLooper());
@@ -28,6 +28,13 @@ public final class Api2Runtime {
     private static volatile String stage="initializing", failure="";
     private Api2Runtime(){}
     public static boolean isEnabled(){return enabled;}
+    public static boolean isStarted(){return started;}
+    public static String diagnosticStatus(){
+        if(started)return "running";
+        if(enabled)return starting.get()?"starting":"enabled; waiting for Spotify activity";
+        if(!failure.isEmpty())return "failed at "+stage;
+        return "not initialized";
+    }
     public static void startFailed(Throwable error){
         started=false;enabled=false;
         Throwable cause=error;

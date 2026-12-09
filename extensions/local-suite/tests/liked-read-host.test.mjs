@@ -35,6 +35,7 @@ function fixture(t, read) {
   Object.defineProperty(session, "accessToken", { get: forbidden });
   const runtime = {
     registry, platformData: {}, session,
+    getHostVersion: () => "9.2.0-test",
     ui: { forExtension(script, generation) { assert.equal(script, identity); assert.equal(generation, 1); return {}; } },
     callApiSync: forbidden, request: forbidden,
     requestApi: async (operation, args) => {
@@ -70,7 +71,7 @@ test("actual pinned API factory delegates native Liked Songs capability and read
   ]);
 });
 
-test("DataClient reads a complete multi-page context through the actual factory with no legacy or session-token read", async t => {
+test("DataClient reads a complete multi-page context through the actual factory with native account identity and no legacy or session-token read", async t => {
   const f = fixture(t, async args => {
     assert.equal(args.kind, "context");
     if (args.url === resolver) return jsonEnvelope({
@@ -84,6 +85,7 @@ test("DataClient reads a complete multi-page context through the actual factory 
   assert.deepEqual(result.tracks.map(row => row.uri), [uri(1), uri(2)]);
   assert.ok(result.tracks.every(row => row.liked));
   assert.deepEqual(f.calls, [
+    { operation: "liked.account", args: undefined },
     { operation: "liked.capabilities", args: undefined },
     { operation: "liked.read", args: { kind: "context", url: resolver } },
     { operation: "liked.read", args: { kind: "context", url: secondPage } },

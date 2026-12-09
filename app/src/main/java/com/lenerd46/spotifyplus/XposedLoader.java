@@ -47,25 +47,21 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
         XposedBridge.log("[SpotifyPlus] Loading SpotifyPlus v" + MODULE_VERSION);
 
         if (bridge == null) {
-            try {
-                bridge = DexKitBridge.create(lpparam.appInfo.sourceDir);
-            } catch (Exception e) {
-                XposedBridge.log(e);
-            }
+            StartupDiagnostics.initialize("DexKit bridge", () -> bridge = DexKitBridge.create(lpparam.appInfo.sourceDir));
         }
 
-        SpotifyUserHook.init(lpparam.classLoader);
-        new NowPlayingHeartHook().init(lpparam, bridge);
+        StartupDiagnostics.initialize("Spotify user hook", () -> SpotifyUserHook.init(lpparam.classLoader));
+        StartupDiagnostics.initialize("Now-playing heart hook", () -> new NowPlayingHeartHook().init(lpparam, bridge));
 
-        XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
+        StartupDiagnostics.initialize("Activity resume hook", () -> XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 Activity activity = (Activity) param.thisObject;
                 References.currentActivity = activity;
             }
-        });
+        }));
 
-        XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
+        StartupDiagnostics.initialize("Activity cleanup hook", () -> XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity activity = (Activity) param.thisObject;
@@ -73,9 +69,9 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                 if (com.lenerd.spotifyplus.module.SpotifyHook.currentActivity == activity)
                     com.lenerd.spotifyplus.module.SpotifyHook.currentActivity = null;
             }
-        });
+        }));
 
-        XposedHelpers.findAndHookMethod(Activity.class, "onActivityResult", int.class, int.class, Intent.class,
+        StartupDiagnostics.initialize("Activity result hook", () -> XposedHelpers.findAndHookMethod(Activity.class, "onActivityResult", int.class, int.class, Intent.class,
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) throws Throwable {
@@ -93,10 +89,10 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                             prefs.edit().putString("scripts_directory", tree.toString()).apply();
                         }
                     }
-                });
+                }));
 
         final boolean[] startupInitialized = {false};
-        XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
+        StartupDiagnostics.initialize("Startup page hook", () -> XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 Activity activity = (Activity) param.thisObject;
@@ -131,51 +127,57 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                 }
                 startupInitialized[0] = true;
 
-                navigateToStartupPage(activity);
+                try {
+                    navigateToStartupPage(activity);
+                } catch (Throwable error) {
+                    StartupDiagnostics.recordRuntimeFailure("Startup page navigation", error);
+                }
 
                 // Compatibility builds use the fork-specific update link in Settings → About.
             }
-        });
+        }));
 
-        XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
+        StartupDiagnostics.initialize("Application attach hook", () -> XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 Context context = (Context) param.args[0];
-                cleanUpCache(context);
+                StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context));
 
-                File outDir = new File(context.getCodeCacheDir(), "spotifyplus-libs");
-                if (!outDir.exists() && !outDir.mkdirs())
-                    throw new IllegalStateException("Failed to create cache directory");
+                StartupDiagnostics.initialize("Runtime cache directory", () -> {
+                    File outDir = new File(context.getCodeCacheDir(), "spotifyplus-libs");
+                    if (!outDir.exists() && !outDir.mkdirs())
+                        throw new IllegalStateException("Failed to create cache directory");
+                });
 
 //                extractLibraries(modulePath, outDir);
 //                loadNativeLibraries(outDir);
 
-                SpotifyBottomSheet.initialize(bridge, lpparam.classLoader);
+                StartupDiagnostics.initialize("Settings overlay", () -> SpotifyBottomSheet.initialize(bridge, lpparam.classLoader));
                 // new ScriptManager().init(context, lpparam.classLoader);
-                ScriptManager.getInstance().init(context, lpparam.classLoader);
-                new BeautifulLyricsHook().init(lpparam, bridge);
-                new NowPlayingLyricsGradientHook().init(lpparam, bridge);
-                new NowPlayingViewHook(context).init(lpparam, bridge);
-                new RemoveCreateButtonHook(context).init(lpparam, bridge);
-                new NetworkHook(context).init(lpparam, bridge);
-                new LastFmHook().init(lpparam, bridge);
-                new ContextMenu_AddButton().init(lpparam, bridge);
+                StartupDiagnostics.initialize("Extension settings", () -> ScriptManager.getInstance().init(context, lpparam.classLoader));
+                StartupDiagnostics.initialize("Beautiful Lyrics", () -> new BeautifulLyricsHook().init(lpparam, bridge));
+                StartupDiagnostics.initialize("Lyrics gradient", () -> new NowPlayingLyricsGradientHook().init(lpparam, bridge));
+                StartupDiagnostics.initialize("Now-playing view", () -> new NowPlayingViewHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Spotify Plus settings", () -> new RemoveCreateButtonHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Network hooks", () -> new NetworkHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Last.fm", () -> new LastFmHook().init(lpparam, bridge));
+                StartupDiagnostics.initialize("Context menu", () -> new ContextMenu_AddButton().init(lpparam, bridge));
 //                new HomePageHook().init(lpparam, bridge);
-                new AnimatedAlbumArtwork().init(lpparam, bridge);
+                StartupDiagnostics.initialize("Animated artwork", () -> new AnimatedAlbumArtwork().init(lpparam, bridge));
 //                new TestingHook().init(lpparam, bridge);
-                new NewContextMenuHook().init(lpparam, bridge);
-                new SleepTimerHook(context).init(lpparam, bridge);
-                new PrivateSessionHook(context).init(lpparam, bridge);
-                new ThemeHook((Application) param.thisObject).init(lpparam, bridge);
-                new GlassStyleHook(context).init(lpparam, bridge);
-                com.lenerd46.spotifyplus.api2.Api2Runtime.initialize(context, lpparam.classLoader, bridge, modulePath);
-                new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge);
-                com.lenerd46.spotifyplus.hooks.ShareLinkSanitizerHook.install(lpparam);
+                StartupDiagnostics.initialize("Context menu compatibility", () -> new NewContextMenuHook().init(lpparam, bridge));
+                StartupDiagnostics.initialize("Sleep timer", () -> new SleepTimerHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Private session", () -> new PrivateSessionHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Theme", () -> new ThemeHook((Application) param.thisObject).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Glass styling", () -> new GlassStyleHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Extension host", () -> com.lenerd46.spotifyplus.api2.Api2Runtime.initialize(context, lpparam.classLoader, bridge, modulePath));
+                StartupDiagnostics.initialize("Playback history", () -> new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge));
+                StartupDiagnostics.initialize("Share link sanitizer", () -> com.lenerd46.spotifyplus.hooks.ShareLinkSanitizerHook.install(lpparam));
                 // new ThemeTest().init(lpparam, bridge);
                 // new LikedSongHook().init(lpparam, bridge);
                 // new KaraokeHook().init(lpparam, bridge);
             }
-        });
+        }));
     }
 
     @Override

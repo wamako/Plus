@@ -342,27 +342,30 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 });
 
         try {
-            Class<?> hzc = bridge
-                    .findClass(
-                            FindClass.create()
-                                    .matcher(ClassMatcher.create().usingStrings(
-                                            "spotify.player.esperanto.proto.ContextPlayer", "SetOptions")))
-                    .get(0).getInstance(lpparm.classLoader);
-            Class<?> seek = bridge.findClass(FindClass.create()
-                            .matcher(ClassMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).interfaceCount(1)
-                                    .methodCount(3).fields(FieldsMatcher.create()
-                                            .count(3)
-                                            .add(FieldMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).type(hzc))
-                                            .add(FieldMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL)
-                                                    .type(boolean.class)))))
-                    .get(0).getInstance(lpparm.classLoader);
-
-            XposedBridge.hookAllConstructors(seek, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                    seekInstance = param.thisObject;
+            var contextPlayerClasses = bridge.findClass(FindClass.create().matcher(ClassMatcher.create()
+                    .usingStrings("spotify.player.esperanto.proto.ContextPlayer", "SetOptions")));
+            if (contextPlayerClasses.size() != 1) {
+                XposedBridge.log("[SpotifyPlus] Legacy lyrics seek hook skipped: expected one ContextPlayer class, found " + contextPlayerClasses.size());
+            } else {
+                Class<?> contextPlayer = contextPlayerClasses.get(0).getInstance(lpparm.classLoader);
+                var seekClasses = bridge.findClass(FindClass.create()
+                        .matcher(ClassMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).interfaceCount(1)
+                                .methodCount(3).fields(FieldsMatcher.create().count(3)
+                                        .add(FieldMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).type(contextPlayer))
+                                        .add(FieldMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL)
+                                                .type(boolean.class)))));
+                if (seekClasses.size() != 1) {
+                    XposedBridge.log("[SpotifyPlus] Legacy lyrics seek hook skipped: expected one compatible seek class, found " + seekClasses.size());
+                } else {
+                    Class<?> seek = seekClasses.get(0).getInstance(lpparm.classLoader);
+                    XposedBridge.hookAllConstructors(seek, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            seekInstance = param.thisObject;
+                        }
+                    });
                 }
-            });
+            }
         } catch (Exception e) {
             XposedBridge.log(e);
         }

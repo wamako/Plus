@@ -22,6 +22,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /** Handles cross-extension shared suite storage (@suite/*) and full backup/restore (@backup/*). */
 public final class StorageBackupHelper {
@@ -42,6 +45,7 @@ public final class StorageBackupHelper {
     public static final String SUITE_SHARED_PREFS = "com.wamako.suite";
     public static final String SUITE_KEY_PREFIX = "@suite/";
     public static final String BACKUP_KEY_PREFIX = "@backup/";
+    private static final String EXTENSION_STATE_FILE = ".spotifyplus-extension-state.json";
     public static final int REQUEST_BACKUP_RESTORE_FILE = 0x5350424B;
 
     private static final String TAG = "SpotifyPlus:Backup";
@@ -49,6 +53,9 @@ public final class StorageBackupHelper {
 
     private static int resultSequence = 0;
     private static String lastResultJson = "{\"sequence\":0,\"ok\":true,\"action\":\"idle\",\"message\":\"Ready\"}";
+    private static String pendingRestoreJson = "";
+    private static JSONObject pendingRestorePreview;
+    private static String lastDiagnosticReport = "";
 
     private StorageBackupHelper() {}
 
@@ -174,7 +181,74 @@ public final class StorageBackupHelper {
         if (root.has("theme") && root.opt("theme") != JSONObject.NULL && root.optJSONObject("theme") == null) {
             throw new IllegalArgumentException("Backup theme block must be a JSON object.");
         }
+        if (root.has("extensionManagement")) {
+            JSONObject extensionManagement = root.optJSONObject("extensionManagement");
+            if (extensionManagement == null) throw new IllegalArgumentException("Backup extensionManagement block must be a JSON object.");
+            validateExtensionManagementState(extensionManagement);
+        }
         return root;
+    }
+
+    private static JSONObject validateExtensionManagementState(JSONObject state) throws Exception {
+        JSONObject normalized = new JSONObject();
+        Iterator<String> ids = state.keys();
+        while (ids.hasNext()) {
+            String id = ids.next();
+            if (!id.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) throw new IllegalArgumentException("Invalid extension ID in management backup.");
+            JSONObject raw = state.optJSONObject(id);
+            if (raw == null) throw new IllegalArgumentException("Invalid management state for extension " + id + ".");
+            JSONObject item = new JSONObject();
+            if (raw.has("enabled")) {
+                if (!(raw.opt("enabled") instanceof Boolean)) throw new IllegalArgumentException("Invalid enabled state for extension " + id + ".");
+                item.put("enabled", raw.getBoolean("enabled"));
+            }
+            if (raw.has("quarantined")) {
+                if (!(raw.opt("quarantined") instanceof Boolean)) throw new IllegalArgumentException("Invalid quarantine state for extension " + id + ".");
+                item.put("quarantined", raw.getBoolean("quarantined"));
+            }
+            if (raw.has("quarantineReason")) {
+                String reason = raw.optString("quarantineReason", "");
+                if (reason.length() > 500) throw new IllegalArgumentException("Quarantine reason is too long for extension " + id + ".");
+                item.put("quarantineReason", reason);
+            }
+            if (raw.has("quarantinedAt")) {
+                String time = raw.optString("quarantinedAt", "");
+                if (time.length() > 40) throw new IllegalArgumentException("Quarantine timestamp is invalid for extension " + id + ".");
+                item.put("quarantinedAt", time);
+            }
+            normalized.put(id, item);
+        }
+        return normalized;
+    }
+
+    private static JSONObject readExtensionManagementState(Context context) {
+        File stateFile = new File(new File(context.getFilesDir(), "spotifyplus-installed-extensions"), EXTENSION_STATE_FILE);
+        if (!stateFile.isFile()) return new JSONObject();
+        try {
+            String raw = new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8);
+            return validateExtensionManagementState(new JSONObject(raw));
+        } catch (Exception error) {
+            Log.w(TAG, "Skipping invalid extension management state during backup", error);
+            return new JSONObject();
+        }
+    }
+
+    private static void restoreExtensionManagementState(Context context, JSONObject rawState) throws Exception {
+        JSONObject state = validateExtensionManagementState(rawState);
+        File root = new File(context.getFilesDir(), "spotifyplus-installed-extensions");
+        if (!root.isDirectory() && !root.mkdirs()) throw new IllegalStateException("Could not create extension storage for restored settings.");
+        File destination = new File(root, EXTENSION_STATE_FILE);
+        File temporary = new File(root, EXTENSION_STATE_FILE + ".tmp");
+        byte[] bytes = state.toString(2).getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(temporary)) {
+            out.write(bytes);
+            out.flush();
+        }
+        try {
+            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ignored) {
+            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     public static synchronized String handleBackupGet(Context context, String key) {
@@ -184,6 +258,8 @@ public final class StorageBackupHelper {
                 case "@backup/stats" -> buildStatsJson(context).toString();
                 case "@backup/export-json" -> buildBackupObject(context).toString();
                 case "@backup/last-result" -> lastResultJson;
+                case "@backup/pending-preview" -> pendingRestorePreview == null ? null : pendingRestorePreview.toString();
+                case "@backup/diagnostic-preview" -> buildDiagnosticPreview(context).toString();
                 default -> null;
             };
         } catch (Exception e) {
@@ -200,6 +276,9 @@ public final class StorageBackupHelper {
                 case "@backup/save-downloads" -> saveBackupToDownloads(activity);
                 case "@backup/import-json" -> importBackupJson(activity, text, "import-json");
                 case "@backup/pick-file" -> launchFilePicker(activity);
+                case "@backup/confirm-pending" -> confirmPendingRestore(activity, text);
+                case "@backup/cancel-pending" -> cancelPendingRestore();
+                case "@backup/share-diagnostics" -> shareDiagnostics(activity);
                 default -> recordResult(false, key, "Unknown backup command: " + key, null);
             }
         } catch (Exception e) {
@@ -210,8 +289,14 @@ public final class StorageBackupHelper {
 
     public static synchronized boolean handleActivityResult(Context context, int requestCode, int resultCode, Intent data) {
         if (requestCode != REQUEST_BACKUP_RESTORE_FILE) return false;
-        if (context == null || resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-            recordResult(false, "pick-file", "File restore cancelled.", null);
+        if (context == null) {
+            clearPendingRestore();
+            recordResult(false, "pick-file", "Could not read the selected backup.", null);
+            return true;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            clearPendingRestore();
+            recordResult(true, "pick-file-cancel", "File picker cancelled; no settings were changed.", null);
             return true;
         }
         Uri uri = data.getData();
@@ -222,14 +307,107 @@ public final class StorageBackupHelper {
                 if (in == null) throw new IllegalStateException("Could not open selected file.");
                 jsonText = readBoundedUtf8(in, MAX_IMPORT_BYTES);
             }
-            importBackupJson(context, jsonText, "pick-file");
-            com.lenerd46.spotifyplus.features.FeatureSheets.toast("Spotify Plus backup restored. Restart Spotify to apply.");
+            previewBackupJson(context, jsonText, "file", safeFileName(uri));
+            recordResult(true, "preview-file", "Backup passed validation. Review the preview before restoring.", null);
+            com.lenerd46.spotifyplus.features.FeatureSheets.toast("Backup preview ready in Spotify Plus settings.");
         } catch (Exception e) {
             Log.e(TAG, "Failed restoring selected backup file", e);
+            clearPendingRestore();
             recordResult(false, "pick-file", "Restore failed: " + safeMsg(e), null);
-            com.lenerd46.spotifyplus.features.FeatureSheets.toast("Restore failed: " + safeMsg(e));
+            com.lenerd46.spotifyplus.features.FeatureSheets.toast("Backup preview failed: " + safeMsg(e));
         }
         return true;
+    }
+
+    private static JSONObject previewBackupJson(Context context, String rawJson, String source, String fileName) throws Exception {
+        if (rawJson == null || rawJson.isBlank()) throw new IllegalArgumentException("Backup JSON is empty.");
+        Object parsed = new JSONTokener(rawJson).nextValue();
+        if (!(parsed instanceof JSONObject backup)) throw new IllegalArgumentException("Backup JSON must be an object.");
+        validateBackupObject(backup, discoverExtensionIds(context));
+
+        JSONObject prefs = backup.getJSONObject("sharedPrefs");
+        int totalKeys = 0;
+        Iterator<String> names = prefs.keys();
+        while (names.hasNext()) {
+            JSONObject entries = prefs.getJSONObject(names.next());
+            totalKeys += entries.length();
+        }
+        JSONObject management = backup.optJSONObject("extensionManagement");
+        JSONObject preview = new JSONObject();
+        preview.put("token", UUID.randomUUID().toString());
+        preview.put("source", source);
+        preview.put("fileName", fileName == null ? "" : fileName);
+        preview.put("exportedAt", backup.optLong("exportedAt", 0));
+        preview.put("spotifyVersion", backup.optString("spotifyVersion", "Unknown"));
+        preview.put("moduleVersion", backup.optString("moduleVersion", "Unknown"));
+        preview.put("prefStores", prefs.length());
+        preview.put("totalKeys", totalKeys);
+        preview.put("hasTheme", backup.optJSONObject("theme") != null);
+        preview.put("managedExtensions", management == null ? 0 : management.length());
+        pendingRestoreJson = rawJson;
+        pendingRestorePreview = preview;
+        return preview;
+    }
+
+    private static String safeFileName(Uri uri) {
+        if (uri == null) return "";
+        String name = uri.getLastPathSegment();
+        if (name == null) return "";
+        int slash = name.lastIndexOf('/');
+        return slash >= 0 ? name.substring(slash + 1) : name;
+    }
+
+    private static void confirmPendingRestore(Context context, String requestJson) throws Exception {
+        if (pendingRestorePreview == null || pendingRestoreJson.isEmpty()) {
+            throw new IllegalStateException("The selected backup preview expired. Select the file again.");
+        }
+        JSONObject request = new JSONObject(requestJson);
+        String token = request.optString("token", "");
+        if (!pendingRestorePreview.optString("token", "").equals(token)) {
+            throw new IllegalArgumentException("The backup preview changed. Select the file again.");
+        }
+        String raw = pendingRestoreJson;
+        clearPendingRestore();
+        importBackupJson(context, raw, "file-restore");
+        com.lenerd46.spotifyplus.features.FeatureSheets.toast("Spotify Plus backup restored. Restart Spotify to apply.");
+    }
+
+    private static void cancelPendingRestore() {
+        clearPendingRestore();
+        recordResult(true, "cancel-preview", "Backup preview cancelled; no settings were changed.", null);
+    }
+
+    private static void clearPendingRestore() {
+        pendingRestoreJson = "";
+        pendingRestorePreview = null;
+    }
+
+    private static JSONObject buildDiagnosticPreview(Context context) throws Exception {
+        lastDiagnosticReport = com.lenerd46.spotifyplus.StartupDiagnostics.buildBoundedReport(context);
+        JSONObject preview = new JSONObject();
+        preview.put("text", lastDiagnosticReport);
+        preview.put("utf8Bytes", lastDiagnosticReport.getBytes(StandardCharsets.UTF_8).length);
+        preview.put("maxUtf8Bytes", DiagnosticDigest.DEFAULT_MAX_UTF8_BYTES);
+        preview.put("restorableBackup", false);
+        return preview;
+    }
+
+    private static void shareDiagnostics(Activity activity) {
+        if (lastDiagnosticReport == null || lastDiagnosticReport.isBlank()) {
+            recordResult(false, "share-diagnostics", "Preview the diagnostic report before sharing it.", null);
+            return;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "Spotify Plus diagnostic report");
+            send.putExtra(Intent.EXTRA_TEXT, lastDiagnosticReport);
+            activity.startActivity(Intent.createChooser(send, "Share diagnostic report"));
+            recordResult(true, "share-diagnostics", "Android share sheet opened. Choose a destination or cancel.", null);
+        } catch (Throwable error) {
+            Log.e(TAG, "Could not open the diagnostic share sheet", error);
+            recordResult(false, "share-diagnostics", "Could not open share sheet: " + safeMsg(error), null);
+        }
     }
 
     private static String unwrapJsonString(Object rawValue) throws Exception {
@@ -304,6 +482,7 @@ public final class StorageBackupHelper {
             }
         }
         File themeFile = new File(context.getFilesDir(), "spotifyplus-theme.json");
+        JSONObject extensionManagement = readExtensionManagementState(context);
         JSONObject out = new JSONObject();
         try {
             out.put("ok", true);
@@ -311,6 +490,7 @@ public final class StorageBackupHelper {
             out.put("prefStores", nonEmptyStores);
             out.put("totalKeys", totalKeys);
             out.put("hasTheme", themeFile.isFile());
+            out.put("managedExtensions", extensionManagement.length());
             out.put("timestamp", System.currentTimeMillis());
         } catch (Exception ignored) {}
         return out;
@@ -347,6 +527,7 @@ public final class StorageBackupHelper {
             }
         }
         root.put("sharedPrefs", sharedPrefs);
+        root.put("extensionManagement", readExtensionManagementState(context));
         return root;
     }
 
@@ -432,12 +613,20 @@ public final class StorageBackupHelper {
             themeRestored = true;
         }
 
+        boolean extensionManagementRestored = false;
+        if (obj.has("extensionManagement")) {
+            restoreExtensionManagementState(context, obj.getJSONObject("extensionManagement"));
+            extensionManagementRestored = true;
+        }
+
         String msg = "Restored " + restoredStores + " stores (" + restoredKeys + " keys)"
-                + (themeRestored ? " and theme settings" : "") + ". Restart Spotify to apply.";
+                + (themeRestored ? " and theme settings" : "")
+                + (extensionManagementRestored ? " and extension enable/quarantine settings" : "") + ". Restart Spotify to apply.";
         recordResult(true, action, msg, null);
     }
 
     private static void launchFilePicker(Activity activity) {
+        clearPendingRestore();
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");

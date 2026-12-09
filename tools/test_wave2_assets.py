@@ -21,6 +21,8 @@ class Wave2AssetTests(unittest.TestCase):
                 "app/src/main/java/com/lenerd/spotifyplus/module/hooks/StorageHook.java",
                 "app/src/main/java/com/lenerd/spotifyplus/module/hooks/SleepTimerHook.java",
                 "app/src/main/java/com/lenerd/spotifyplus/module/scripting/SpotifyServices.java",
+                "app/src/main/java/com/lenerd/spotifyplus/module/symbols/PageSymbols.java",
+                "app/src/main/java/com/lenerd/spotifyplus/module/hooks/PageUITargets.java",
                 "app/src/main/assets/nodejs-src/loader/script-loader.ts",
                 "scripts/settings/src/app.tsx",
             ):

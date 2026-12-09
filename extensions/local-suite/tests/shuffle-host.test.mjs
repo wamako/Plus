@@ -20,7 +20,7 @@ test('Shuffle+ bundle through real pinned loader: no writes on preview, native a
  let navigates=false,dropReview=false;const links=[];let tree,fail=null,failPrepare=null,prepareHold=null,context=album;const values=new Map(),calls=[],errors=[];
  const logger={child(){return this},info(){},warn(){},error(...args){errors.push(args)}};
  const registry=new ScriptRegistry(logger,()=>{});
- const runtime={registry,ui:{forExtension(){return {}}},platformData:{clientVersion:'9.1.94.1929',osName:'Android',osVersion:'17',sdkVersion:37},session:{accessToken:'token'},
+ const runtime={registry,getHostVersion(){return '9.2.0-test'},verifyInstalledExtensionIntegrity(){return 'unverified'},ui:{forExtension(){return {}}},platformData:{clientVersion:'9.1.94.1929',osName:'Android',osVersion:'17',sdkVersion:37},session:{accessToken:'token'},
   storageGet:(s,k)=>values.get(s+':'+k)??null,storageSet:(s,k,v)=>{if(!dropReview||v?.phase!=='reviewed')values.set(s+':'+k,structuredClone(v));},storageRemove:(s,k)=>values.delete(s+':'+k),
   registerSideDrawer(){},registerContextMenu(){},createWorkletContext(){return true},createAnimationAdapter(){return {}},disposeWorkletContext(){},
   unregisterScript:s=>registry.unregisterScript(s),logScript(_s,l,a){if(l==='error')errors.push(a)},

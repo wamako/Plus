@@ -165,6 +165,39 @@ def collect_startup_details(device, pid, details):
     except (RuntimeError, subprocess.SubprocessError):
         details["diagnostics_collected"] = False
 
+SAFE_ADB_OPS = {"install", "uninstall", "root", "unroot", "wait-for-device", "push", "logcat"}
+SAFE_SHELL_CMDS = {"pm", "dumpsys", "id", "mkdir", "cp", "rm", "chown", "restorecon", "cmd", "am", "cat", "stat", "getprop", "getconf", "test"}
+
+
+def safe_adb_error(args, returncode, output):
+    op = str(args[0]) if args else "unknown"
+    if op == "shell" and len(args) > 1:
+        sub = str(args[1]).split()[0] if str(args[1]).strip() else "unknown"
+        op = "shell:" + (sub if sub in SAFE_SHELL_CMDS else "other")
+    elif op not in SAFE_ADB_OPS:
+        op = "other"
+    text = output or ""
+    reasons = []
+    for match in re.findall(r"\bINSTALL_(?:PARSE_)?FAILED_[A-Z0-9_]+\b", text):
+        if match not in reasons:
+            reasons.append(match)
+    for label, pattern in (
+        ("adbd_cannot_run_as_root", r"adbd cannot run as root"),
+        ("insufficient_storage", r"No space left on device|Not enough space"),
+        ("permission_denied", r"Permission denied"),
+        ("read_only_fs", r"Read-only file system"),
+        ("no_such_file", r"No such file or directory"),
+        ("device_offline", r"device offline"),
+        ("device_not_found", r"device '[^']*' not found|no devices/emulators found"),
+        ("protocol_fault", r"protocol fault|closed"),
+    ):
+        if re.search(pattern, text, re.IGNORECASE):
+            reasons.append(label)
+    suffix = (", " + ", ".join(reasons[:4])) if reasons else ""
+    code = int(returncode) if isinstance(returncode, int) else -1
+    return f"ADB operation failed [{op}, exit {code}{suffix}] (output withheld from public reports)"
+
+
 class Device:
     def __init__(self):
         lines = subprocess.run(["adb", "devices"], check=True, capture_output=True, text=True).stdout.splitlines()[1:]
@@ -177,7 +210,7 @@ class Device:
         value = subprocess.run(["adb", "-s", self.serial, *map(str, args)],
                                capture_output=True, text=True, timeout=timeout)
         if value.returncode:
-            raise RuntimeError("ADB operation failed (output withheld from public reports)")
+            raise RuntimeError(safe_adb_error(args, value.returncode, (value.stdout or "") + "\n" + (value.stderr or "")))
         return value.stdout
 
     def shell(self, *args, **kwargs):

@@ -12,7 +12,7 @@ from unittest.mock import patch, Mock
 
 from prepare_lspatch_smoke import download, describe_input, apkmirror_file_link, HTTPSRedirects
 from google_drive_input import download_url as drive_download_url, confirmation_url as drive_confirmation_url
-from run_lspatch_smoke import Device, log_status, provision, check_environment, NATIVE, NATIVE_X86, TRANSLATED, TRANSLATED35, safe_startup_details, safe_exit_details, collect_startup_details, launch
+from run_lspatch_smoke import Device, log_status, provision, check_environment, NATIVE, NATIVE_X86, TRANSLATED, TRANSLATED35, safe_adb_error, safe_startup_details, safe_exit_details, collect_startup_details, launch
 from verify_lspatched_package import verify_origin, validate_module_identity, validate_signature_mode
 from check_android37_acceleration import assess
 from report_android37_scope import classify
@@ -272,6 +272,25 @@ class LogTests(unittest.TestCase):
         from run_lspatch_smoke import ERRORS
         for name, text in ERRORS.items():
             self.assertIn(name, log_status(text)[1])
+
+    def test_adb_errors_classify_fixed_categories_without_leaking_output(self):
+        message = safe_adb_error(
+            ("install", "--abi", "x86_64", "/tmp/private/spotify.apk"),
+            1,
+            "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE: /data/private/secret-path https://private.invalid/token]",
+        )
+        self.assertIn("[install, exit 1, INSTALL_FAILED_INSUFFICIENT_STORAGE]", message)
+        for private in ("/tmp/private", "spotify.apk", "/data/private", "private.invalid", "token"):
+            self.assertNotIn(private, message)
+
+        unknown = safe_adb_error(
+            ("shell", "custom_private_cmd /data/secret"),
+            255,
+            "secret-stdout-line",
+        )
+        self.assertEqual(unknown, "ADB operation failed [shell:other, exit 255] (output withheld from public reports)")
+        self.assertNotIn("custom_private_cmd", unknown)
+        self.assertNotIn("secret", unknown)
 
 
 class DeviceGuards(unittest.TestCase):

@@ -67,10 +67,9 @@ export function makeHttp(
     if (
       readOnly &&
       (parsed.hostname !== "spclient.wg.spotify.com" ||
-        parsed.pathname !== "/collection/v2/paging" ||
+        !["/collection/v2/paging", "/extended-metadata/v0/extended-metadata"].includes(parsed.pathname) ||
         method !== "POST")
-    )
-      throw new Error("Invalid read-only POST.");
+    ) throw new Error("Invalid read-only POST.");
     if (Date.now() < cooldown)
       throw new RequestError("Provider rate limit: wait before retrying.", 429);
     if (typeof fetcher !== "function")

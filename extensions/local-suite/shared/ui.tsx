@@ -1,6 +1,6 @@
 import { storedText, writeTextSetting, apiKeyIssue, usernameIssue } from "./settings.mjs";
 import { likedInput } from "./liked-songs.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SpotifyPlus as S } from "spotifyplus";
 import {
   SafeAreaView,
@@ -8,7 +8,6 @@ import {
   View,
   Text,
   TextInput,
-  Pressable,
 } from "spotifyplus/react";
 import { csv, spotifyUri, MAX_ITEMS, formatDuration, totalDurationMs } from "./model.mjs";
 import { RatingsStore } from "./suite-store.mjs";
@@ -51,10 +50,15 @@ export function Button({
   disabled?: boolean;
   active?: boolean;
 }) {
+  const latest = useRef({ disabled, onPress });
+  latest.current = { disabled, onPress };
+  const press = useCallback(() => {
+    if (!latest.current.disabled) latest.current.onPress();
+  }, []);
   return (
-    <Pressable
+    <View enabled={!disabled}
       disabled={disabled}
-      onPress={onPress}
+      onPress={press}
       style={{
         backgroundColor: active ? "#294c40" : palette.card,
         borderRadius: 18,
@@ -68,7 +72,7 @@ export function Button({
       >
         {title}
       </Text>
-    </Pressable>
+    </View>
   );
 }
 export function Field({
@@ -103,10 +107,12 @@ export function Field({
 }
 export function Choices({
   items,
+  disabled,
   value,
   onChange,
 }: {
   items: Array<[string, string]>;
+  disabled?: boolean;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -114,6 +120,7 @@ export function Choices({
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {items.map(([id, label]) => (
         <Button
+          disabled={disabled}
           key={id}
           title={label}
           active={value === id}
@@ -185,6 +192,7 @@ export function useTask() {
   async function run(
     fn: (job: any, progress: (text: string) => void) => Promise<any>,
     done?: (value: any) => void,
+    options: { deliverCancelled?: boolean } = {},
   ) {
     if (current.current) return;
     const job = { cancelled: false };
@@ -196,13 +204,13 @@ export function useTask() {
     };
     try {
       const result = await fn(job, progress);
-      if (mounted.current && !job.cancelled) {
-        done?.(result);
-        setStatus("Done.");
+      if (mounted.current) {
+        if (!job.cancelled || options.deliverCancelled) done?.(result);
+        setStatus(job.cancelled ? "Stopped." : "Done.");
       }
     } catch (error) {
       if (mounted.current)
-        setStatus(error instanceof Error ? error.message : "Operation failed.");
+        setStatus(job.cancelled ? "Stopped." : error instanceof Error ? error.message : "Operation failed.");
     } finally {
       if (current.current === job) current.current = null;
       if (mounted.current) setBusy(false);
@@ -213,12 +221,12 @@ export function useTask() {
     status,
     setStatus,
     run,
-    cancel: () => {
+    cancel: useCallback(() => {
       if (current.current) {
         current.current.cancelled = true;
         setStatus("Stopping after the current request…");
       }
-    },
+    }, []),
   };
 }
 export function Status({ task }: { task: ReturnType<typeof useTask> }) {
@@ -277,23 +285,36 @@ export function TrackRatingRow({
 export function Results({
   tracks,
   onRate,
+  currentPage, onPageChange, resetKey,
 }: {
   tracks: any[];
   onRate?: () => void;
+  currentPage?: number;
+  resetKey?: string | number;
+  onPageChange?: (page: number) => void;
 }) {
-  const [page, setPage] = useState(0);
-  useEffect(() => setPage(0), [tracks]);
+  const [localPage, setLocalPage] = useState(0);
+  const page = currentPage ?? localPage, setPage = onPageChange ?? setLocalPage;
+  const previousResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (previousResetKey.current === resetKey) return;
+    previousResetKey.current = resetKey;
+    if (onPageChange) onPageChange(0);
+    else setLocalPage(0);
+  }, [resetKey]);
   const last = Math.max(0, Math.ceil(tracks.length / 40) - 1),
     index = Math.min(page, last),
     dur = totalDurationMs(tracks);
   return (
     <View>
       <Label>{tracks.length} tracks in preview</Label>
-      {dur.totalMs > 0 ? (
+      {dur.known > 0 ? (
         <Label muted>
-          Total duration: {formatDuration(dur.totalMs)}
-          {dur.known < dur.total ? ` (${dur.known}/${dur.total} known)` : ""}
+          {dur.known < dur.total ? "Known duration subtotal" : "Total duration"}: {formatDuration(dur.totalMs)}
+          {dur.known < dur.total ? ` (${dur.known} of ${dur.total} tracks known)` : ""}
         </Label>
+      ) : tracks.length ? (
+        <Label muted>Track durations unavailable for this preview (0 of {dur.total} known).</Label>
       ) : null}
       {tracks.slice(index * 40, (index + 1) * 40).map((t, i) => (
         <View
@@ -716,8 +737,9 @@ export function LikedSongsSource({
     <View>
       <Button title="Load Liked Songs" disabled={busy} onPress={onLoad} />
       <Label muted>
-        Reads your saved tracks directly. Sorting this preview keeps your likes
-        unchanged.
+        Shows the last complete saved snapshot immediately when available, then
+        refreshes it from Spotify. The first load fetches the full library.
+        Sorting this preview keeps your likes unchanged.
       </Label>
       <Button
         title="Liked Songs account options"

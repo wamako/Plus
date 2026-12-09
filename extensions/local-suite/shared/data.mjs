@@ -1,4 +1,5 @@
 import { MusicBrainz } from "./musicbrainz.mjs";
+import { LikedSongsSnapshotStore, likedAccountKey } from "./library-snapshot.mjs";
 import { beginJournal, checkpointJournal, recordFailure } from "./write-journal.mjs";
 import {
   LIKED_URI,
@@ -11,6 +12,7 @@ import {
   contextPageUrl,
 } from "./liked-songs.mjs";
 import { Cache, makeHttp, mapLimit, RequestError, failureReason, nativePlaylistFailure } from "./net.mjs";
+import { MAX_TRACK_METADATA_BATCH, encodeTrackV4Batch, decodeTrackV4Batch, decodeTrackMetadata } from "./extended-metadata.mjs";
 import {
   MAX_ITEMS,
   clean,
@@ -46,6 +48,7 @@ const reason = (error) =>
       : failureReason(error);
 export class DataClient {
   constructor(api, request = makeHttp()) {
+    this.unavailableMetadata = new Set();
     this.api = api;
     this.request = request;
     // v2 invalidates negative genre results and track rows that lost artist IDs in 0.1.0.
@@ -54,8 +57,13 @@ export class DataClient {
     this.webUnavailable = new Map();
     this.inflight = new Map();
     this.accountReads = new WeakMap();
+    this.likedSnapshots = new LikedSongsSnapshotStore(api.Platform.Storage?.Cache);
     this.lastfmGenreFailure = null;
     this.nativeLikedSupport = null;
+    this.clock = () => {
+      const value = globalThis.performance?.now?.();
+      return Number.isFinite(value) ? value : Date.now();
+    };
   }
   async nativeLiked(args, job) {
     check(job);
@@ -222,6 +230,142 @@ export class DataClient {
     const track = { ...rawTrack(raw, uri), uri };
     this.cache.set(key, track);
     return track;
+  }
+  async probeExtendedMetadata(uris, job) {
+    check(job);
+    if (!Array.isArray(uris) || !uris.length || uris.length > MAX_TRACK_METADATA_BATCH)
+      throw new ReadError(`Metadata batch accepts 1–${MAX_TRACK_METADATA_BATCH} tracks.`);
+    const token = this.api.Platform.Session.accessToken;
+    if (!token) throw new ReadError("Spotify session unavailable");
+    const response = await this.request(
+      "https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/x-protobuf",
+          "Content-Type": "application/x-protobuf",
+        },
+        body: encodeTrackV4Batch(uris),
+        responseType: "bytes",
+        readOnly: true,
+      },
+    );
+    const entries = decodeTrackV4Batch(response, uris);
+    return {
+      requested: uris.length,
+      responseBytes: response.length,
+      matched: entries.size,
+      entries: [...entries.entries()].map(([uri, value]) => {
+        let metadata = null;
+        try { metadata = decodeTrackMetadata(value); } catch {}
+        return {
+          uri,
+          typeUrl: value.typeUrl,
+          payloadBytes: value.payload?.length || 0,
+          statusCode: value.statusCode,
+          providerStatus: value.providerStatus,
+          metadata,
+        };
+      }),
+    };
+  }
+  async enrichMissingMetadata(tracks, options = {}) {
+    const { accountKey = "", job = {}, progress, onUpdate } = options;
+    const batchSize = Number.isSafeInteger(options.batchSize) && options.batchSize > 0 && options.batchSize <= MAX_TRACK_METADATA_BATCH
+      ? options.batchSize
+      : MAX_TRACK_METADATA_BATCH;
+    const { maxTracks = Infinity, paceMs = 0, scopeUris } = options;
+    if (maxTracks !== Infinity && (!Number.isSafeInteger(maxTracks) || maxTracks < 0)) throw new RangeError("Invalid metadata budget");
+    if (!Number.isSafeInteger(paceMs) || paceMs < 0) throw new RangeError("Invalid metadata delay");
+    const sessionKey = uri => JSON.stringify([accountKey, uri]);
+    if (!Array.isArray(tracks)) throw new ReadError("Metadata recovery needs a track list.");
+    const output = tracks.slice();
+    const missingByUri = new Map();
+    output.forEach((track, index) => {
+      if (!isTrack(track?.uri) || (!track.metadataUnavailable && Number.isSafeInteger(track.durationMs) && track.durationMs > 0)) return;
+      if ((scopeUris && !scopeUris.has(track.uri)) || this.unavailableMetadata.has(sessionKey(track.uri))) return;
+      const current = missingByUri.get(track.uri) || { track, indices: [] };
+      current.indices.push(index);
+      missingByUri.set(track.uri, current);
+    });
+    const missing = [...missingByUri.values()];
+    const patches = [];
+    let updated = 0, checked = 0, persisted = 0, snapshotStatus = accountKey ? "not-saved" : "not-applicable", stopReason = "";
+    let lastPublishedAt = -Infinity, publishedCount = 0;
+    const publish = (final = false) => {
+      const now = this.clock();
+      if (!onUpdate || updated === publishedCount || (!final && now - lastPublishedAt < 1000)) return;
+      lastPublishedAt = now;
+      publishedCount = updated;
+      try { onUpdate(output.slice(), { updated, requested: missing.length }); } catch {}
+    };
+    const persist = async () => {
+      if (!accountKey || patches.length <= persisted) return;
+      const result = await this.likedSnapshots.mergeMetadata(accountKey, patches.slice(persisted));
+      snapshotStatus = result.status;
+      if (result.saved) persisted = patches.length;
+    };
+    try {
+      for (let offset = 0; offset < Math.min(maxTracks, missing.length); offset += batchSize) {
+        check(job);
+        for (let wait = offset ? paceMs : 0; wait > 0; wait -= 50) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(50, wait)));
+          check(job);
+        }
+        const group = missing.slice(offset, Math.min(offset + batchSize, maxTracks));
+        let response;
+        try {
+          response = await this.probeExtendedMetadata(group.map(({ track }) => track.uri), job);
+        } catch (error) {
+          if (job?.cancelled) break;
+          stopReason = status(error) ? `Stopped after HTTP ${status(error)}.` : "Stopped after a Spotify metadata request failed.";
+          break;
+        }
+        checked += group.length;
+        const byUri = new Map(response.entries.map(entry => [entry.uri, entry]));
+        for (const { track, indices } of group) {
+          const entry = byUri.get(track.uri), metadata = entry?.metadata;
+          if ([404, 410].includes(entry?.statusCode)) {
+            this.unavailableMetadata.add(sessionKey(track.uri));
+            if (this.unavailableMetadata.size > 20000)
+              this.unavailableMetadata.delete(this.unavailableMetadata.values().next().value);
+          }
+          if (entry?.statusCode !== 200 || !Number.isSafeInteger(metadata?.durationMs) || metadata.durationMs <= 0) continue;
+          for (const index of indices) output[index] = {
+              ...output[index],
+              ...(metadata.title ? { title: metadata.title } : {}),
+              ...(metadata.artist ? { artist: metadata.artist } : {}),
+              ...(metadata.artists ? { artists: metadata.artists } : {}),
+              ...(metadata.album ? { album: metadata.album } : {}),
+              durationMs: metadata.durationMs,
+              metadataUnavailable: false,
+              metadataSource: "Spotify batch metadata",
+            };
+          patches.push({ uri: track.uri, metadata });
+          updated += indices.length;
+        }
+        publish();
+        progress?.(`Fetched metadata for ${updated} of ${missing.length} tracks; ${offset + group.length} checked.`);
+        if (patches.length - persisted >= 100) await persist();
+      }
+    } catch (error) {
+      if (!job?.cancelled) throw error;
+    } finally {
+      publish(true);
+      await persist();
+    }
+    return {
+      tracks: output,
+      requested: missing.length,
+      checked,
+      updated,
+      unavailable: checked - patches.length,
+      remaining: missing.length - checked,
+      cancelled: Boolean(job?.cancelled),
+      stopReason,
+      snapshotStatus,
+    };
   }
   async webTrack(uri, job) {
     check(job);
@@ -501,49 +645,43 @@ export class DataClient {
       );
     return username;
   }
-  async hydrateLikes(rows, job, progress) {
-    let completed = 0;
-    return mapLimit(
-      rows,
-      2,
-      async (row, index) => {
-        check(job);
-        let track;
-        try {
-          if (row.metadataTrack) track = row.metadataTrack;
-          else [track] = await this.hydrate([row], job);
-        } catch (error) {
-          check(job);
-          // Membership was fully paged and checked before enrichment. Retain an
-          // unreadable row rather than failing the whole library or losing a like.
-          // Cancellation and provider rate limits still stop the operation.
-          if (status(error) === 429) throw error;
-          track = {
-            ...normalizeTrack({
-              uri: row.uri,
-              name: "Track metadata unavailable",
-              artists: [],
-            }),
-            addedAt: Number.isFinite(row.addedAt) ? row.addedAt : null,
+  async hydrateLikes(rows, job, progress, savedMetadata = new Map()) {
+    // Liked Songs context/paging often contains membership and timestamps but
+    // intentionally omits per-track metadata. Looking up every missing item
+    // one by one took many minutes for large libraries. Keep this path local:
+    // preserve any metadata already supplied by Spotify or the saved snapshot,
+    // and represent the rest as URI-backed rows. Callers can still sort/play by
+    // membership/URI; metadata recovery must be an explicit, bounded operation.
+    const tracks = [];
+    for (let index = 0; index < rows.length; index++) {
+      check(job);
+      const row = rows[index];
+      const saved = savedMetadata.get(row.uri);
+      const source = row.metadataTrack || (saved && !saved.metadataUnavailable ? saved : null);
+      const track = source
+        ? normalizeTrack({ ...source, uri: row.uri })
+        : {
+            ...normalizeTrack({ uri: row.uri, name: "Track metadata unavailable", artists: [] }),
             metadataUnavailable: true,
-            metadataStatus: `Metadata lookup failed. ${
-              error instanceof ReadError && Array.isArray(error.readFailures)
-                ? error.readFailures.filter(value => !value.startsWith("Current player:")).join("; ")
-                : reason(error)
-            } The saved song remains in this preview; playability is unknown.`,
+            metadataStatus: "Spotify's Liked Songs feed did not include track details. The saved URI is retained; per-track lookups were skipped to keep this library load fast.",
           };
-        }
-        completed++;
-        if (completed <= 10 || completed % 100 === 0 || completed === rows.length)
-          progress?.(`Read metadata ${completed} of ${rows.length} liked songs`);
-        return { ...track, addedAt: Number.isFinite(row.addedAt) ? row.addedAt : track.addedAt, sourceIndex: index, liked: true };
-      },
-      job,
-    );
+      tracks.push({
+        ...track,
+        uri: row.uri,
+        addedAt: Number.isFinite(row.addedAt) ? row.addedAt : track.addedAt,
+        sourceIndex: index,
+        liked: true,
+      });
+    }
+    progress?.(`Prepared ${tracks.length} liked songs without per-track metadata requests`);
+    return tracks;
   }
-  async likedCollection(hint, job, progress) {
-    const username = await this.spotifyUsername(hint, job),
-      rows = [],
+  async likedCollection(hint, job, progress, savedMetadata) {
+    const accountStarted = this.clock();
+    const username = await this.spotifyUsername(hint, job);
+    const accountMs = this.elapsedMs(accountStarted);
+    const pageReadStarted = this.clock();
+    const rows = [],
       seen = new Set(),
       cursors = new Set();
     let token = "",
@@ -611,16 +749,20 @@ export class DataClient {
         );
       token = page.next;
     }
-    const tracks = await this.hydrateLikes(rows, job, progress);
+    const pageReadMs = this.elapsedMs(pageReadStarted);
+    const metadataStarted = this.clock();
+    const tracks = await this.hydrateLikes(rows, job, progress, savedMetadata);
     return {
       uri: LIKED_URI,
       name: "Liked Songs",
       tracks,
       source: "Spotify saved collection",
       skipped: 0,
+      loadTiming: { accountMs, pageReadMs, metadataEnrichmentMs: this.elapsedMs(metadataStarted) },
     };
   }
   async likedWeb(job, progress) {
+    const pageReadStarted = this.clock();
     const rows = await this.paged("/me/tracks", job, progress, MAX_LIKED_ITEMS),
       tracks = trackRows(rows).map((t) => ({ ...t, liked: true }));
     return {
@@ -629,11 +771,14 @@ export class DataClient {
       tracks,
       source: "Spotify saved-tracks API",
       skipped: rows.length - tracks.length,
+      loadTiming: { pageReadMs: this.elapsedMs(pageReadStarted), metadataEnrichmentMs: 0 },
     };
   }
-  async likedContext(hint, job, progress) {
-    const username = await this.spotifyUsername(hint, job),
-      contextUri = `spotify:user:${encodeURIComponent(username)}:collection`;
+  async likedContext(hint, job, progress, onMembership, savedMetadata = new Map()) {
+    const accountStarted = this.clock();
+    const username = await this.spotifyUsername(hint, job);
+    const accountMs = this.elapsedMs(accountStarted);
+    const contextUri = `spotify:user:${encodeURIComponent(username)}:collection`;
     const request = async (url) => {
       check(job);
       url = contextPageUrl(url);
@@ -656,7 +801,9 @@ export class DataClient {
         },
       });
     };
+    const contextStarted = this.clock();
     const context = await request(`/context-resolve/v1/${contextUri}`);
+    const contextResolveMs = this.elapsedMs(contextStarted);
     check(job);
     if (
       context.loading ||
@@ -676,6 +823,7 @@ export class DataClient {
       const u = p.page_url || p.pageUrl;
       if (u) scheduled.add(contextPageUrl(u));
     }
+    const pageReadStarted = this.clock();
     for (let i = 0; i < pages.length; i++) {
       check(job);
       if (i >= MAX_LIKED_PAGES)
@@ -716,26 +864,240 @@ export class DataClient {
     const count = context.metadata?.track_count;
     if (/^\d+$/.test(String(count)) && Number(count) !== rows.length)
       throw new ReadError("Incomplete Liked Songs context track count");
-    const tracks = await this.hydrateLikes(rows, job, progress);
+    onMembership?.(rows.map(row => row.uri), rows);
+    const pageReadMs = this.elapsedMs(pageReadStarted);
+    const metadataStarted = this.clock();
+    const tracks = await this.hydrateLikes(rows, job, progress, savedMetadata);
     return {
       uri: LIKED_URI,
       name: "Liked Songs",
       tracks,
       source: "Spotify Liked Songs context",
       skipped: 0,
+      loadTiming: {
+        accountMs,
+        contextResolveMs,
+        pageReadMs,
+        metadataEnrichmentMs: this.elapsedMs(metadataStarted),
+      },
     };
   }
-  async likedSongs(job = {}, progress, hint = "") {
+
+  elapsedMs(started) {
+    return Math.max(0, Math.round((this.clock() - started) * 10) / 10);
+  }
+
+  async likedSnapshotAccount(job, hint) {
+    const hintedAccount = likedAccountKey(hint);
+    if (!hint) {
+      try { return likedAccountKey(await this.spotifyUsername("", job)); }
+      catch { check(job); return ""; }
+    }
+    const readers = [
+      [this.api.LikedSongs?.getAccount, this.api.LikedSongs],
+      [this.api.User?.getCurrent, this.api.User],
+    ];
+    for (const [read, owner] of readers) {
+      if (typeof read !== "function") continue;
+      let timer;
+      try {
+        const user = await Promise.race([
+          Promise.resolve().then(() => read.call(owner)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("account read timed out")), 3000);
+          }),
+        ]);
+        check(job);
+        let username = "";
+        if (typeof user?.uri === "string") {
+          try { username = decodeURIComponent(/^spotify:user:([^:]+)$/.exec(user.uri)?.[1] || ""); } catch {}
+        }
+        if (!validUsername(username)) username = user?.username || user?.id || "";
+        if (validUsername(username)) return likedAccountKey(username);
+      } catch {
+        check(job);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // A saved username is the selected owner for this read. Keep it as the
+    // cache key when this host cannot expose a current-account identity; if a
+    // reader did identify a different account, the caller still rejects the
+    // mismatch below.
+    return hintedAccount;
+  }
+
+  async likedSongs(job = {}, progress, hint = "", options = {}) {
+    const started = this.clock();
+    const attempts = [];
+    let cacheReadMs = 0, cacheWriteMs = 0, cached = null;
+    let snapshotSave = "unavailable";
+    let snapshotSaveReport = null;
+    const cacheAvailable =
+      typeof this.likedSnapshots.storage?.read === "function" &&
+      typeof this.likedSnapshots.storage?.write === "function";
+    let accountKey = cacheAvailable
+      ? await this.likedSnapshotAccount(job, hint)
+      : "";
+    if (accountKey && hint && likedAccountKey(hint) !== accountKey) accountKey = "";
+    if (accountKey) {
+      const cacheStarted = this.clock();
+      try { cached = await this.likedSnapshots.read(accountKey); } catch {}
+      check(job);
+      cacheReadMs = this.elapsedMs(cacheStarted);
+      if (cached) {
+        const cacheTiming = {
+          version: 1,
+          totalMs: this.elapsedMs(started),
+          cacheHit: true,
+          cacheReadMs,
+          cacheWriteMs: 0,
+          snapshotSave: "saved",
+          selectedRoute: "local snapshot",
+          attempts: [],
+          details: {},
+        };
+        try {
+          options.onSnapshot?.({
+            ...cached,
+            source: `Cached snapshot${cached.source ? ` · ${cached.source}` : ""}`,
+            cacheSnapshot: true,
+            cacheFetchedAt: cached.fetchedAt,
+            loadTiming: cacheTiming,
+          });
+        } catch {}
+        progress?.(`Showing ${cached.tracks.length} cached liked songs while refreshing`);
+      }
+    }
+    const timed = (stage, read) => async () => {
+      const stageStarted = this.clock();
+      let outcome = "complete";
+      try {
+        return await read();
+      } catch (error) {
+        outcome = "failed";
+        throw error;
+      } finally {
+        attempts.push({ stage, outcome, durationMs: this.elapsedMs(stageStarted) });
+      }
+    };
+    const timing = () => ({
+      version: 1,
+      totalMs: this.elapsedMs(started),
+      cacheHit: Boolean(cached),
+      cacheReadMs,
+      cacheWriteMs,
+      snapshotSave,
+      snapshotSaveReport,
+      attempts: [...attempts],
+    });
+    const savedMetadata = new Map((cached?.tracks || []).map(track => [track.uri, track]));
+    let contextUris = null, contextFallbackRows = null, contextMetadataIncomplete = false;
+    const alignToContext = async read => {
+      const result = await read();
+      // A membership mismatch must not discard metadata already read from the
+      // same account. Only context membership authorizes the final preview.
+      for (const track of result.tracks) {
+        if (!track.metadataUnavailable) savedMetadata.set(track.uri, track);
+      }
+      if (!contextUris) return result;
+      const byUri = new Map(result.tracks.map(track => [track.uri, track]));
+      if (byUri.size !== contextUris.length || contextUris.some(uri => !byUri.has(uri)))
+        throw new ReadError("Alternate Liked Songs route did not match the selected account's complete context");
+      return {
+        ...result,
+        tracks: contextUris.map((uri, sourceIndex) => ({ ...byUri.get(uri), sourceIndex })),
+      };
+    };
     try {
-      return await this.routes(
-        "Liked Songs",
-        [
-          ["Liked Songs context", () => this.likedContext(hint, job, progress)],
-          ["Saved collection", () => this.likedCollection(hint, job, progress)],
-          ["Saved tracks API", () => this.likedWeb(job, progress)],
-        ],
+      let result;
+      const contextRead = timed("context", () => this.likedContext(
+        hint,
         job,
+        progress,
+        (uris, rows) => {
+          contextUris = uris;
+          contextFallbackRows = rows;
+          contextMetadataIncomplete = rows.some(row => !row.metadataTrack);
+        },
+        savedMetadata,
+      ));
+      const webRead = timed("web", () => alignToContext(() => this.likedWeb(job, progress)));
+      const collectionRead = timed("collection", () => alignToContext(() => this.likedCollection(hint, job, progress, savedMetadata)));
+      const failures = [];
+      const reportProgress = progress;
+      // Keep controlled route failures visible during a long metadata fallback.
+      // reason() removes provider response bodies, credentials and account data.
+      progress = message => reportProgress?.(
+        failures.length ? `${message}. Earlier read routes: ${failures.join("; ")}` : message,
       );
+      const attempt = async (name, read) => {
+        try {
+          const value = await read();
+          check(job);
+          return value;
+        } catch (error) {
+          check(job);
+          if (status(error) === 429)
+            throw new ReadError(`Liked Songs: provider rate limit (HTTP 429). Wait before retrying.`);
+          failures.push(`${name}: ${reason(error)}`);
+          progress?.(`Trying the next Liked Songs read route`);
+          return null;
+        }
+      };
+
+      result = await attempt("Liked Songs context", contextRead);
+      const fastRoutes = contextMetadataIncomplete
+        ? [["Saved tracks API", webRead], ["Saved collection", collectionRead]]
+        : [["Saved collection", collectionRead], ["Saved tracks API", webRead]];
+      for (const [name, read] of fastRoutes) {
+        if (result) break;
+        result = await attempt(name, read);
+      }
+      if (!result && contextFallbackRows) {
+        // Keep the context reader as a last resort for hosts that cannot access
+        // either paged source. The fast routes get a chance first, so an
+        // incomplete context no longer starts one request per song when a
+        // complete paged source is available.
+        const metadataStarted = this.clock();
+        const tracks = await timed("context-metadata", () => this.hydrateLikes(contextFallbackRows, job, progress, savedMetadata))();
+        result = {
+          uri: LIKED_URI,
+          name: "Liked Songs",
+          tracks,
+          source: "Spotify Liked Songs context metadata fallback",
+          skipped: 0,
+          loadTiming: { metadataEnrichmentMs: this.elapsedMs(metadataStarted) },
+        };
+      }
+      if (!result) {
+        const error = new ReadError(
+          `Liked Songs could not be read. ${failures.join("; ")}. Check that this item opens in Spotify. No partial preview was used.`,
+        );
+        error.readFailures = failures;
+        throw error;
+      }
+      if (accountKey) {
+        check(job);
+        const cacheStarted = this.clock();
+        try {
+          snapshotSave = await this.likedSnapshots.save({
+            accountKey,
+            tracks: result.tracks,
+            skipped: result.skipped,
+            source: result.source,
+          }) ? "saved" : "failed";
+          snapshotSaveReport = this.likedSnapshots.lastSaveReport;
+        } catch { snapshotSave = "failed"; }
+        cacheWriteMs = this.elapsedMs(cacheStarted);
+      }
+      result.loadTiming = { ...timing(), selectedRoute: result.source, details: result.loadTiming ?? {} };
+      if (accountKey) result.metadataAccountKey = accountKey;
+      try { options.onLoaded?.(result); } catch {}
+      return result;
+    } catch (error) {
+      if (error && typeof error === "object") error.loadTiming = timing();
+      throw error;
     } finally {
       this.cache.save();
     }
@@ -743,7 +1105,7 @@ export class DataClient {
   async collection(input, job, progress, options = {}) {
     const liked = likedInput(input);
     if (liked)
-      return this.likedSongs(job, progress, options.username || liked.username);
+      return this.likedSongs(job, progress, options.username || liked.username, options);
     const uri = spotifyUri(input),
       { kind } = idFromUri(uri);
     try {
@@ -1289,4 +1651,39 @@ export class DataClient {
       );
     }
   }
+}
+
+/** Formats internal Liked Songs timings for the loaded collection's status row. */
+export function formatLikedLoadTiming(timing) {
+  if (!timing || typeof timing !== "object") return "";
+  const details = timing.details && typeof timing.details === "object" ? timing.details : {};
+  const parts = [];
+  const add = (label, value) => {
+    if (Number.isFinite(Number(value))) parts.push(label + " " + Math.round(Number(value)) + " ms");
+  };
+  add("read", timing.totalMs);
+  if (timing.cacheHit === true) parts.push("cache hit");
+  if (timing.snapshotSave === "saved") parts.push("snapshot saved");
+  else if (timing.snapshotSave === "failed") {
+    const report = timing.snapshotSaveReport;
+    const size = Number.isFinite(report?.serializedBytes) && report.serializedBytes > 0
+      ? `, ${Math.ceil(report.serializedBytes / 1024)} KB`
+      : "";
+    parts.push(`snapshot save failed${report?.status ? ` (${report.status}${size})` : ""}`);
+  }
+  else if (timing.snapshotSave === "unavailable") parts.push("snapshot unavailable");
+  add("cache", timing.cacheReadMs);
+  add("cache save", timing.cacheWriteMs);
+  add("end-to-end", timing.endToEndMs);
+  if (timing.selectedRoute) parts.push("source " + timing.selectedRoute);
+  add("account", details.accountMs);
+  add("resolve", details.contextResolveMs);
+  add("pages", details.pageReadMs);
+  add("metadata", details.metadataEnrichmentMs);
+  add("genre", details.genreClassificationMs);
+  if (Array.isArray(timing.attempts) && timing.attempts.length) {
+    parts.push("routes " + timing.attempts.map((attempt) =>
+      attempt.stage + " " + Math.round(Number(attempt.durationMs) || 0) + " ms " + attempt.outcome).join(", "));
+  }
+  return parts.length ? "Liked Songs load timing: " + parts.join(" · ") : "";
 }

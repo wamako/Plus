@@ -175,6 +175,68 @@ test("explicit personal collection URI supplies the account without a profile re
     0,
   );
 });
+test("complete Liked Songs context returns immediately when Spotify omits per-track metadata", async () => {
+  const { client, api, respond } = fixture();
+  let perTrackReads = 0;
+  const progress = [];
+  api.Internal.getTrack = async (trackUri) => {
+    perTrackReads++;
+    return { uri: trackUri, title: "Hydrated one track at a time", artists: ["Artist"] };
+  };
+  respond(async (url) => {
+    if (url.includes("/context-resolve/"))
+      return {
+        uri: "spotify:user:self:collection",
+        metadata: { track_count: "3" },
+        pages: [{ tracks: [1, 2, 3].map((n) => ({ uri: uri(n) })) }],
+      };
+    if (url.includes("/me/tracks"))
+      return {
+        items: [1, 2, 3].map((n) => ({
+          added_at: `2026-01-0${n}T00:00:00Z`,
+          track: { uri: uri(n), name: `Saved ${n}`, artists: [{ name: "Artist" }] },
+        })),
+        total: 3,
+        next: null,
+      };
+    assert.fail(`Unexpected Liked Songs route: ${url}`);
+  });
+
+  const data = await client.collection(LIKED_URI, {}, message => progress.push(message), { username: "self" });
+
+  assert.equal(data.source, "Spotify Liked Songs context");
+  assert.deepEqual(data.tracks.map(track => track.uri), [uri(1), uri(2), uri(3)]);
+  assert.deepEqual(data.tracks.map(track => track.title), ["Track metadata unavailable", "Track metadata unavailable", "Track metadata unavailable"]);
+  assert.ok(data.tracks.every(track => track.metadataUnavailable));
+  assert.equal(perTrackReads, 0, "an incomplete context must not start one native request per liked song");
+  assert.ok(progress.some(message => message.includes("without per-track metadata requests")));
+  assert.deepEqual(data.loadTiming.attempts.map(({ stage, outcome }) => [stage, outcome]), [
+    ["context", "complete"],
+  ]);
+});
+test("complete context membership remains authoritative when alternate routes are unnecessary", async () => {
+  const { client, respond } = fixture();
+  const progress = [];
+  respond(async (url) => {
+    if (url.includes("/context-resolve/"))
+      return {
+        uri: "spotify:user:self:collection",
+        metadata: { track_count: "1" },
+        pages: [{ tracks: [{ uri: uri(1) }] }],
+      };
+    assert.fail(`A complete context should not be replaced by ${url}`);
+  });
+
+  const data = await client.collection(LIKED_URI, {}, message => progress.push(message), { username: "self" });
+
+  assert.ok(Array.isArray(data.tracks), JSON.stringify(data));
+  assert.deepEqual(data.tracks.map(track => track.uri), [uri(1)]);
+  assert.equal(data.source, "Spotify Liked Songs context");
+  assert.equal(data.tracks[0].metadataUnavailable, true);
+  assert.deepEqual(data.loadTiming.attempts.map(({ stage, outcome }) => [stage, outcome]), [
+    ["context", "complete"],
+  ]);
+});
 test("saved-tracks API is tried independently when native collection paging is unavailable", async () => {
   const { client, calls, respond } = fixture();
   respond(async (url) => {
@@ -221,6 +283,15 @@ test("saved-tracks API pagination loads 101 likes in order rather than stopping 
   assert.equal(data.tracks.length, 101);
   assert.equal(data.tracks.at(-1).uri, uri(101));
   assert.equal(pages, 3);
+  assert.equal(data.loadTiming.version, 1);
+  assert.equal(data.loadTiming.selectedRoute, "Spotify saved-tracks API");
+  assert.ok(data.loadTiming.totalMs >= 0);
+  assert.deepEqual(data.loadTiming.attempts.map(({ stage, outcome }) => [stage, outcome]), [
+    ["context", "failed"],
+    ["collection", "failed"],
+    ["web", "complete"],
+  ]);
+  assert.equal(typeof data.loadTiming.details.pageReadMs, "number");
 });
 test("Liked Songs context fallback follows next-page URLs when the Web API returns 404", async () => {
   const { client, respond } = fixture();
@@ -230,13 +301,13 @@ test("Liked Songs context fallback follows next-page URLs when the Web API retur
         uri: "spotify:user:self:collection",
         pages: [
           {
-            tracks: [{ uri: uri(1) }],
+            tracks: [{ uri: uri(1), metadata: { title: "Song 1", artist_name: "Artist" } }],
             next_page_url: "hm://collection-resolve/page2",
           },
         ],
       };
     if (url.includes("collection-resolve/page2"))
-      return { tracks: [{ uri: uri(2) }] };
+      return { tracks: [{ uri: uri(2), metadata: { title: "Song 2", artist_name: "Artist" } }] };
     throw new RequestError("404", 404);
   });
   const data = await client.collection(LIKED_URI, {});
@@ -254,10 +325,10 @@ test("preloaded context pages referenced by a next link are not fetched or count
         pages: [
           {
             page_url: "hm://collection/page1",
-            tracks: [{ uri: uri(1) }],
+            tracks: [{ uri: uri(1), metadata: { title: "Song 1", artist_name: "Artist" } }],
             next_page_url: "hm://collection/page2",
           },
-          { page_url: "hm://collection/page2", tracks: [{ uri: uri(2) }] },
+          { page_url: "hm://collection/page2", tracks: [{ uri: uri(2), metadata: { title: "Song 2", artist_name: "Artist" } }] },
         ],
       };
     throw new RequestError("404", 404);
@@ -320,14 +391,25 @@ test("collection rate limits stop rather than switching to another transport", a
   assert.equal(calls.length, 1);
 });
 test("read-only protobuf POSTs parse bytes and never report an uncertain write", async () => {
+  let batchOptions;
   const request = makeHttp(
-    async () => new Response(collectionResponse([]), { status: 200 }),
+    async (_url, options) => {
+      batchOptions = options;
+      return new Response(collectionResponse([]), { status: 200 });
+    },
   );
   const bytes = await request(
     "https://spclient.wg.spotify.com/collection/v2/paging",
     { method: "POST", readOnly: true, responseType: "bytes" },
   );
   assert.equal(decodeCollectionPage(bytes).items.length, 0);
+  const batchBody = Uint8Array.from([0x12, 0x00]);
+  const batch = await request(
+    "https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata",
+    { method: "POST", readOnly: true, responseType: "bytes", body: batchBody },
+  );
+  assert.deepEqual([...batch], [...collectionResponse([])]);
+  assert.deepEqual([...batchOptions.body], [...batchBody]);
   const timeout = makeHttp(
     () => new Promise(() => {}),
     { set: setTimeout, clear: clearTimeout },
@@ -345,6 +427,12 @@ test("read-only protobuf POSTs parse bytes and never report an uncertain write",
     request("https://api.spotify.com/v1/me/playlists", {
       method: "POST",
       readOnly: true,
+    }),
+    /Invalid read-only POST/,
+  );
+  await assert.rejects(
+    request("https://spclient.wg.spotify.com/other/private-endpoint", {
+      method: "POST", readOnly: true, responseType: "bytes",
     }),
     /Invalid read-only POST/,
   );
@@ -430,4 +518,99 @@ test('new large-library guard rejects more than 100,000 likes before metadata en
   const {client,api,respond}=fixture();api.Internal.getTrack=async()=>assert.fail('Oversized reads must not start metadata requests');
   respond(async()=>({pages:[{tracks:Array.from({length:100001},(_,i)=>({uri:uri(i+1)}))}]}));
   await assert.rejects(client.likedContext('self',{},()=>{}),/100000/);
+});
+
+test('context membership remains authoritative without network metadata lookups', async () => {
+  const { client, api, respond } = fixture(async () => assert.fail('complete context must not trigger per-track metadata'));
+  const reads = [];
+  client.cache.get = () => null;
+  const getTrack = api.Internal.getTrack;
+  api.Internal.getTrack = async value => { reads.push(value); return getTrack(value); };
+  respond(async url => {
+    if (url.includes('/context-resolve/')) return {
+      metadata: { track_count: '2' }, pages: [{ tracks: [{ uri: uri(1) }, { uri: uri(2) }] }],
+    };
+    if (url.includes('/collection/v2/paging'))
+      return collectionResponse([{ uri: uri(1) }, { uri: uri(3) }], '', '');
+    throw new RequestError('HTTP 404', 404);
+  });
+  const result = await client.collection(LIKED_URI, {}, () => {}, { username: 'self' });
+  assert.deepEqual(result.tracks.map(track => track.uri), [uri(1), uri(2)]);
+  assert.deepEqual(reads, []);
+  assert.equal(result.source, 'Spotify Liked Songs context');
+  assert.ok(result.tracks.every(track => track.metadataUnavailable));
+});
+
+test('context metadata preserves liked-song URIs and saves a valid snapshot', async () => {
+  const { client, api, respond } = fixture();
+  const files = new Map();
+  api.Platform.Storage.Cache = {
+    read: async path => files.get(path),
+    write: async (path, value) => files.set(path, value),
+  };
+  client.likedSnapshots.storage = api.Platform.Storage.Cache;
+  client.cache.get = () => null;
+  // Spotify may return the same playable/relinked URI for distinct saved URIs.
+  respond(async url => {
+    if (url.includes('/context-resolve/')) return {
+      metadata: { track_count: '2' },
+      pages: [{ tracks: [1, 2].map(n => ({ uri: uri(n), metadata: { title: `Track ${n}`, artist_name: 'Artist' } })) }],
+    };
+    if (url.includes('/collection/v2/paging'))
+      return collectionResponse([{ uri: uri(1) }, { uri: uri(2) }], '', '');
+    throw new RequestError('HTTP 404', 404);
+  });
+
+  const result = await client.collection(LIKED_URI, {}, () => {}, { username: 'self' });
+
+  assert.deepEqual(result.tracks.map(track => track.uri), [uri(1), uri(2)]);
+  assert.equal(result.loadTiming.selectedRoute, 'Spotify Liked Songs context');
+  assert.equal(result.loadTiming.snapshotSave, 'saved');
+  const saved = await client.likedSnapshots.read('self');
+  assert.deepEqual(saved.tracks.map(track => track.uri), [uri(1), uri(2)]);
+});
+
+test('complete snapshot refresh follows fresh membership and reuses only known snapshot metadata', async () => {
+  const { client, api, respond } = fixture();
+  const files = new Map(), reads = [];
+  api.Platform.Storage.Cache = {
+    read: async path => files.get(path),
+    write: async (path, value) => files.set(path, value),
+  };
+  client.likedSnapshots.storage = api.Platform.Storage.Cache;
+  // Force the ordinary 1,200-entry metadata cache to miss, as a large library does.
+  client.cache.get = () => null;
+  const getTrack = api.Internal.getTrack;
+  api.Internal.getTrack = async value => { reads.push(value); return getTrack(value); };
+  let membership = [1, 2];
+  respond(async url => {
+    if (url.includes('/context-resolve/')) return {
+      metadata: { track_count: String(membership.length) },
+      pages: [{ tracks: membership.map(n => ({ uri: uri(n), metadata: { title: `Song ${n}`, artist_name: 'Artist' } })) }],
+    };
+    if (url.includes('/collection/v2/paging'))
+      return collectionResponse(membership.map(n => ({ uri: uri(n) })), '', '');
+    throw new RequestError('HTTP 404', 404);
+  });
+  await client.collection(LIKED_URI, {}, () => {}, { username: 'self' });
+  assert.deepEqual(reads, []);
+  membership = [2, 3];
+  let snapshot;
+  const refreshed = await client.collection(LIKED_URI, {}, () => {}, {
+    username: 'self', onSnapshot: value => { snapshot = value; },
+  });
+  assert.deepEqual(snapshot.tracks.map(track => track.uri), [uri(1), uri(2)]);
+  assert.deepEqual(refreshed.tracks.map(track => track.uri), [uri(2), uri(3)]);
+  assert.deepEqual(reads, []);
+  respond(async url => {
+    if (url.includes('/context-resolve/')) return {
+      metadata: {track_count: '2'}, pages: [{tracks: membership.map(n => ({uri: uri(n)}))}],
+    };
+    throw new RequestError('HTTP 404', 404);
+  });
+  const reloaded = await client.collection(LIKED_URI, {}, () => {}, {username: 'self'});
+  assert.equal(reloaded.loadTiming.selectedRoute, 'Spotify Liked Songs context');
+  assert.equal(reloaded.tracks[0].title, 'Song 2');
+  assert.equal((await client.likedSnapshots.read('self')).tracks[0].title, 'Song 2');
+  assert.equal(refreshed.loadTiming.snapshotSave, 'saved');
 });

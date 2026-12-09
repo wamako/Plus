@@ -1,12 +1,14 @@
 import { LIKED_URI } from "../../shared/liked-songs.mjs";
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
-import { DataClient } from "../../shared/data.mjs";
+import { DataClient, formatLikedLoadTiming } from "../../shared/data.mjs";
 import {
+  applyRecoveredMetadata,
   filterTracks,
   genreCounts,
   smartShuffle,
+  unknownGenreCount,
 } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import {
@@ -47,6 +49,9 @@ function App() {
       () => S.Platform.Storage.get("genre-presets") || {},
     ),
     [shuffle, setShuffle] = useState<any[] | null>(null),
+    [metadataProbe, setMetadataProbe] = useState<any>(null),
+    [metadataBatchSize, setMetadataBatchSize] = useState("50"), batchRef = useRef("50"),
+    [metadataRecovery, setMetadataRecovery] = useState<any>(null),
     task = useTask(),
     settings = useGenreSettings();
   const hydratedTracks = useMemo(
@@ -64,6 +69,23 @@ function App() {
     });
   }, [data, hydratedTracks, selected, match, minRating, forgotten]);
   const tracks = shuffle || preview;
+  const [page, setPage] = useState(0);
+  const pageStart = Math.min(page, Math.max(0, Math.ceil(tracks.length / 40) - 1)) * 40;
+  const missingCount = useMemo(() => data?.tracks?.filter((t: any) => t.metadataUnavailable || !(Number.isSafeInteger(t.durationMs) && t.durationMs > 0)).length || 0, [data]);
+  const recoverDisabled = task.busy || Boolean(data?.cacheSnapshot) || !missingCount;
+  function recover(maxTracks: number, scope?: any[]) {
+    setMetadataRecovery(null);
+    task.run((job, progress) => client.enrichMissingMetadata(data.tracks, {
+      accountKey: data.uri === LIKED_URI ? (data.metadataAccountKey || "") : "",
+      maxTracks, batchSize: Number(batchRef.current), paceMs: 100, job, progress,
+      scopeUris: scope && new Set(scope.map(track => track.uri)),
+      onUpdate: (updated: any[]) => {
+        setData((current: any) => current?.tracks && current.uri === data.uri ? { ...current, tracks: updated } : current);
+        const patches = new Map(updated.filter((track, i) => track !== data.tracks[i]).map(track => [track.uri, track]));
+        setShuffle(current => current?.map(track => applyRecoveredMetadata(track, patches.get(track.uri))) ?? null);
+      },
+    }), setMetadataRecovery, { deliverCancelled: true });
+  }
   function pick(name: string) {
     setSelected((old) =>
       old.includes(name) ? old.filter((g) => g !== name) : [...old, name],
@@ -71,20 +93,35 @@ function App() {
     setShuffle(null);
   }
 
-  function load(input = uri) {
+  function load(input = uri, classifyGenres = false) {
+    setPage(0);
     setData(null);
     setShuffle(null);
     task.run(async (job, progress) => {
+      const started = globalThis.performance?.now?.() ?? Date.now();
       const collection = await client.collection(input, job, progress, {
         username: liked.savedUsername,
+        onSnapshot: setData,
+        onLoaded: setData,
       });
+      if (!classifyGenres) return collection;
+      const enrichmentStarted = globalThis.performance?.now?.() ?? Date.now();
       const tracks = await client.classify(
         collection.tracks,
         { key: settings.apiKey, lastfmFirst: true, musicbrainz: settings.musicbrainz },
         job,
         progress,
       );
-      return { ...collection, tracks };
+      const finished = globalThis.performance?.now?.() ?? Date.now();
+      const loadTiming = collection.loadTiming ? {
+        ...collection.loadTiming,
+        endToEndMs: Math.max(0, Math.round((finished - started) * 10) / 10),
+        details: {
+          ...collection.loadTiming.details,
+          genreClassificationMs: Math.max(0, Math.round((finished - enrichmentStarted) * 10) / 10),
+        },
+      } : undefined;
+      return { ...collection, tracks, ...(loadTiming ? { loadTiming } : {}) };
     }, setData);
   }
   return (
@@ -114,12 +151,13 @@ function App() {
       <Button
         title="Load and classify genres"
         disabled={task.busy}
-        onPress={() => load()}
+        onPress={() => load(uri, true)}
       />
       <Status task={task} />
       {data ? (
         <View>
           <Label large>{data.name}</Label>
+          {data.cacheSnapshot ? <Label muted>Showing a complete saved snapshot while Spotify refreshes Liked Songs. Copy and queue actions stay disabled until refresh succeeds.</Label> : null}
           {data.tracks.some((track: any) => track.metadataUnavailable) ? (
             <Label muted>
               {
@@ -135,10 +173,50 @@ function App() {
           ) : null}
           <Label muted>
             {data.source}.{" "}
-            {data.tracks.filter((t: any) => !t.genres.length).length} tracks
+            {unknownGenreCount(data.tracks)} tracks
             have unknown genres. Unknown tracks cannot match genre filters. With no genres selected, all loaded songs are shown.{" "}
             {data.skipped} non-track rows omitted.
           </Label>
+          {data.loadTiming ? <Label muted>{formatLikedLoadTiming(data.loadTiming)}</Label> : null}
+          <Label muted>Metadata batch size for probe and recovery</Label>
+          <Choices
+            value={metadataBatchSize}
+            disabled={task.busy} onChange={value => { batchRef.current = value; setMetadataBatchSize(value); }}
+            items={[["3", "3 per request"], ["5", "5 per request"], ["10", "10 per request"], ["25", "25 per request"], ["50", "50 per request"]]}
+          />
+          <Button
+            title={`Probe Spotify batch metadata (${metadataBatchSize} tracks)`}
+            disabled={task.busy || !data.tracks.length}
+            onPress={() => {
+              setMetadataProbe(null);
+              task.run(async (job, progress) => {
+                progress("Checking Spotify batch metadata…");
+                return client.probeExtendedMetadata(
+                  [...new Set(data.tracks.map((track: any) => track.uri))].slice(0, Number(batchRef.current)),
+                  job,
+                );
+              }, setMetadataProbe);
+            }}
+          />
+          {metadataProbe ? (
+            <Label muted>
+              Batch response: {metadataProbe.matched}/{metadataProbe.requested} tracks, {metadataProbe.responseBytes} bytes.{" "}
+                {metadataProbe.entries.slice(0, 5).map((entry: any) => {
+                  const metadata = entry.metadata;
+                  const details = metadata
+                    ? [metadata.title, metadata.artist, metadata.durationMs ? `${Math.round(metadata.durationMs / 1000)}s` : ""].filter(Boolean).join(" — ")
+                    : "Track fields not recognized";
+                  return `${entry.statusCode || "no item status"} · ${details} · ${entry.payloadBytes} bytes · ${entry.typeUrl || "no type URL"}`;
+                }).join("; ")}
+              {metadataProbe.entries.length > 5 ? ` · ${metadataProbe.entries.length - 5} more entries` : ""}
+            </Label>
+          ) : null}
+          <Button title="Fetch current page (up to 40)" disabled={recoverDisabled} onPress={() => recover(40, tracks.slice(pageStart, pageStart + 40))} />
+          <Button title={`Fetch next ${Number(metadataBatchSize) * 10} missing (up to 10 requests)`} disabled={recoverDisabled} onPress={() => recover(Number(batchRef.current) * 10)} />
+          <Button title={`Fetch all missing metadata (about ${Math.ceil(missingCount / Number(metadataBatchSize))} requests)`} disabled={recoverDisabled} onPress={() => recover(Infinity)} />
+          {metadataRecovery ? <Label muted>
+            Metadata recovery: {metadataRecovery.updated} updated, {metadataRecovery.checked} checked, {metadataRecovery.unavailable} unavailable, {metadataRecovery.remaining} remaining{metadataRecovery.cancelled ? "; stopped" : ""}{metadataRecovery.stopReason ? `; ${metadataRecovery.stopReason}` : ""}. Liked Songs snapshot: {metadataRecovery.snapshotStatus}.
+          </Label> : null}
           <Choices
             value={match}
             onChange={(v) => {
@@ -270,9 +348,9 @@ function App() {
             client={client}
             tracks={tracks}
             name={`${data.name} · genres`}
-            blocked={task.busy}
+            blocked={task.busy || Boolean(data.cacheSnapshot)}
           />
-          <Results tracks={tracks} onRate={() => setRatingTick((n) => n + 1)} />
+          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, selected, match, minRating, forgotten, Boolean(shuffle)])} currentPage={page} onPageChange={setPage} onRate={() => setRatingTick((n) => n + 1)} />
         </View>
       ) : null}
     </Page>

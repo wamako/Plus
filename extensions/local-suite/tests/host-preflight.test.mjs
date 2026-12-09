@@ -1,3 +1,4 @@
+import { applyRecoveredMetadata } from "../shared/model.mjs";
 import nodeUtil from "node:util";
 import { collectionResponse } from "./fixtures/collection.mjs";
 import { LIKED_URI } from "../shared/liked-songs.mjs";
@@ -67,6 +68,8 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
       http = [],
       native = [],
       worklets = new Set();
+    let metadataScenario = false, releaseMetadata;
+    const metadataRequests = [];
     let tree, failSettingsWrite = false, ignoreSettingsWrite = false;
     const logger = {
       child() {
@@ -81,6 +84,12 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
     const registry = new ScriptRegistry(logger, (...args) => errors.push(args));
     const runtime = {
       registry,
+      getHostVersion() {
+        return "9.2.0-test";
+      },
+      verifyInstalledExtensionIntegrity() {
+        return "unverified";
+      },
       ui: {
         forExtension() {
           return {};
@@ -237,6 +246,26 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
       new Request(String(input), options);
       http.push({ url, options });
       let result;
+      if (metadataScenario && url.pathname.includes("/context-resolve/")) {
+        return Response.json({metadata: {track_count: "44"}, pages: [{tracks: Array.from({length: 44}, (_, i) => ({uri: uri(i + 1)}))}]});
+      }
+      if (metadataScenario && url.pathname.includes("/extended-metadata/")) {
+        await new Promise(resolve => { releaseMetadata = resolve; });
+        const entity = trackId => {
+          const field = (tag, bytes) => [tag * 8 + 2, bytes.length, ...bytes];
+          return field(3, [
+            ...field(1, [8, 200, 1]), ...field(2, Buffer.from(trackId)),
+            ...field(3, [
+              ...field(1, Buffer.from("type.googleapis.com/spotify.metadata.Track")),
+              ...field(2, [18, 4, ...Buffer.from("Song"), 56, 160, 194, 21]),
+            ]),
+          ]);
+        };
+        const requested = Buffer.from(options.body).toString().match(/spotify:track:[0-9]{22}/g);
+        metadataRequests.push(requested);
+        const batch = [16, 10, ...entity(requested[0])];
+        return new Response(Uint8Array.from([18, batch.length, ...batch]));
+      }
       if (url.hostname === "api.spotify.com") {
         assert.equal(options.headers.Authorization, "Bearer secret-token");
         if (nativeReads && options.method !== "POST")
@@ -287,7 +316,7 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         (url.pathname.startsWith("/context-resolve/") || url.pathname.startsWith("/large-likes/"))) {
         assert.equal(options.headers.Authorization, "Bearer secret-token");
         if (recovery) {
-          result = {uri:"spotify:user:self:collection",metadata:{track_count:"3"},pages:[{tracks:[{uri:uri(1)},{uri:uri(2)},{uri:uri(3)}]}]};
+          result = {uri:"spotify:user:self:collection",metadata:{track_count:"3"},pages:[{tracks:[{uri:uri(1)},{uri:uri(2)},{uri:uri(3),metadata:{title:"Recovered Song 3",artist_name:"Artist 3"}}]}]};
         } else {
         if (!largeLikes) return new Response(null, { status: 404 });
         contextPages++;
@@ -479,9 +508,16 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         assert.equal(values.get("com.wamako.listeningstats:lastfm-key"), keyA);
       } else if (recovery) {
         await until(() => text(tree).includes("3 tracks in preview"), "complete recovered membership");
-        assert.match(text(tree), /1 saved tracks have unavailable metadata/);
+        assert.match(text(tree), /2 saved tracks have unavailable metadata/);
         assert.match(text(tree), /Recovered Song 3/);
-        assert.equal(http.filter(c => c.options.method === "POST").length, 0);
+        const postRequests = http.filter(c => c.options.method === "POST");
+        assert.ok(
+          postRequests.every(c =>
+            c.url.hostname === "spclient.wg.spotify.com" &&
+            c.url.pathname === "/collection/v2/paging",
+          ),
+          `the metadata fallback may read saved-collection pages but must not perform writes: ${JSON.stringify(postRequests.map(c => ({ host: c.url.hostname, path: c.url.pathname, method: c.options.method })))}`,
+        );
         press("Preview native Spotify copy");
         await until(() => text(tree).includes("visibility follows Spotify defaults"), "native copy confirmation");
         press("Confirm this action");
@@ -491,7 +527,7 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         assert.equal(writes[0].operation, "playlists.create");
         assert.equal(writes[1].operation, "playlists.addTracks");
         assert.equal(writes[1].args.uri, copy);
-        assert.deepEqual(writes[1].args.uris, [uri(3),uri(1),uri(2)], "title-sorted preview with unavailable metadata last");
+        assert.deepEqual([...writes[1].args.uris], [uri(3),uri(1),uri(2)], "title-sorted preview with unavailable metadata last");
         await open("What’s That Genre?");
         assert.equal(http.filter(c => c.url.hostname === "musicbrainz.org").length, 0);
         press("○ Use MusicBrainz fallback (no API key)");
@@ -504,7 +540,13 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         press("Load Liked Songs");
         await until(() => text(tree).includes("3 tracks in preview"), "all songs preview without genre filters");
         assert.match(text(tree), /3 tracks have unknown genres/);
-        assert.equal(http.filter(c => c.options.method === "POST").length, 0, "native saves never fall through to Web writes");
+        assert.equal(
+          http.filter(c => c.options.method === "POST").filter(c =>
+            c.url.hostname !== "spclient.wg.spotify.com" || c.url.pathname !== "/collection/v2/paging",
+          ).length,
+          0,
+          "native saves never fall through to Web writes; only read-only saved-collection POSTs are allowed",
+        );
       } else if (largeLikes) {
         await until(() => text(tree).includes("20001 tracks in preview"), "full large-library preview");
         assert.equal(contextPages, 3);
@@ -601,24 +643,44 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         native.some((c) => c.operation === "navigate" && c.uri === playlist),
       );
       await open("Playlist Plus");
+      const genreReadsBeforeLoad = native.filter(c => c.operation === "artist.get").length;
+      const httpBeforeLoad = http.length;
       press(likedReads ? "Load Liked Songs" : "Load and classify genres");
-      await until(
-        () => text(tree).includes("hip hop · 3 (100%)"),
-        "genre classification",
-      );
-      press("hip hop · 3 (100%)");
-      await until(
-        () => text(tree).includes("3 tracks in preview"),
-        "selected genre preview",
-      );
-      assert.equal(
-        http.filter(
-          (c) =>
-            c.options.method === "POST" && c.url.hostname === "api.spotify.com",
-        ).length,
-        5,
-        "classifying and filtering cause no writes",
-      );
+      if (likedReads) {
+        await until(() => text(tree).includes("Done"), "liked collection load completes without classification");
+        assert.equal(native.filter(c => c.operation === "artist.get").length, genreReadsBeforeLoad);
+        assert.equal(http.slice(httpBeforeLoad).filter(c =>
+          c.url.hostname === "ws.audioscrobbler.com" || c.url.hostname === "musicbrainz.org"
+        ).length, 0, "loading likes does not request genre enrichment");
+        assert.ok(!text(tree).includes("hip hop · 3 (100%)"));
+        press("Load and classify genres");
+      }
+      if (likedReads) {
+        await until(() => text(tree).includes("3 tracks have unknown genres"), "unknown genres retained for metadata-missing likes");
+        assert.match(text(tree), /Track durations unavailable for this preview \(0 of 3 known\)/);
+        assert.equal(http.filter(c => ["ws.audioscrobbler.com", "musicbrainz.org"].includes(c.url.hostname)).length, 0,
+          "metadata-missing liked rows do not issue empty-title or empty-artist genre requests");
+        assert.equal(http.filter(c => c.options.method === "POST" && c.url.hostname === "api.spotify.com").length, 5,
+          "only the explicitly confirmed copy and queue actions write to Spotify");
+      } else {
+        await until(
+          () => text(tree).includes("hip hop · 3 (100%)"),
+          "genre classification",
+        );
+        press("hip hop · 3 (100%)");
+        await until(
+          () => text(tree).includes("3 tracks in preview"),
+          "selected genre preview",
+        );
+        assert.equal(
+          http.filter(
+            (c) =>
+              c.options.method === "POST" && c.url.hostname === "api.spotify.com",
+          ).length,
+          5,
+          "classifying and filtering cause no writes",
+        );
+      }
       if (nativeReads && !likedReads) {
         assert.match(text(tree), /Native album metadata/);
         assert.ok(
@@ -632,7 +694,7 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
       }
       if (likedReads) {
         assert.match(text(tree), /Spotify saved collection/);
-        assert.equal(likedPages, 4);
+        assert.equal(likedPages, 4, "cached Sort Play plus Playlist Plus load and explicit classification read two collection pages each");
         assert.ok(
           http.every(
             (c) =>
@@ -641,6 +703,31 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
           ),
           "likes previews do not use playlist or Web API readers",
         );
+      }
+      if (mode === "likes") {
+        metadataScenario = true;
+        values.set("com.wamako.playlistplus:liked-username", "other-account");
+        await open("Playlist Plus");
+        press("Load Liked Songs");
+        await until(() => text(tree).includes("44 tracks in preview") && text(tree).includes("Done."), "other-account membership");
+        press("Next page");
+        await until(() => /Page\s+2\s+of\s+2/.test(text(tree)), "second preview page");
+        press("3 per request");
+        press("Fetch current page (up to 40)");
+        const button = label => nodes(tree).find(n => n.props?.onPress?.id && text(n) === label);
+        await until(() => releaseMetadata && button("Stop after current request"), "pending batch");
+        const stopId = button("Stop after current request").props.onPress.id;
+        for (const size of [3,5,10,25,50]) assert.equal(button(size + " per request").props.enabled, false);
+        press("Liked Songs account options");
+        await until(() => text(tree).includes("Save username option"), "rerender during request");
+        assert.equal(button("Stop after current request").props.onPress.id, stopId);
+        dispatchReactEvent(stopId, {surfaceId: "sideDrawer"});
+        releaseMetadata();
+        await until(() => text(tree).includes("Stopped."), "stop completion");
+        assert.match(text(tree), /1 updated, 3 checked, 2 unavailable, 1 remaining\s*; stopped/);
+        assert.match(text(tree), /Page 2 of 2/);
+        assert.deepEqual(metadataRequests, [[uri(41), uri(42), uri(43)]]);
+        assert.match(text(tree), /Liked Songs snapshot: not-applicable/);
       }
       const removed = "com.wamako.genres";
       runtime.unregisterScript(removed);
@@ -683,3 +770,13 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
     assert.deepEqual(errors, []);
   });
 }
+
+test("Shuffle+ metadata projection preserves duplicate occurrence identity", () => {
+  const rows = [
+    {uri: uri(1), rowId: "first", sourceIndex: 2, addedAt: 100},
+    {uri: uri(1), rowId: "second", sourceIndex: 7, addedAt: 200},
+  ];
+  const patch = {...rows[0], title: "Recovered", durationMs: 180000};
+  assert.deepEqual(rows.map(row => applyRecoveredMetadata(row, patch)),
+    rows.map(row => ({...row, title: "Recovered", durationMs: 180000})));
+});

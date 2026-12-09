@@ -130,6 +130,9 @@ export class StatsBridge {
       const rating = finite(typeof rateEntry === "number" ? rateEntry : rateEntry?.rating);
       return {
         ...track,
+        // A liked-song snapshot intentionally omits empty metadata arrays.
+        // Keep the UI track shape stable when hydrating those compact rows.
+        genres: Array.isArray(track.genres) ? track.genres : [],
         playCount: track.playCount ?? (stat ? finite(stat.count) : null),
         lastPlayed: track.lastPlayed ?? (stat ? finite(stat.lastPlayed) : null),
         rating: track.rating ?? (rating != null && rating >= 1 && rating <= 10 ? rating : null),

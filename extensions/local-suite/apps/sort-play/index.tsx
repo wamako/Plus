@@ -2,7 +2,7 @@ import { LIKED_URI } from "../../shared/liked-songs.mjs";
 import React, { useMemo, useState } from "react";
 import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
-import { DataClient } from "../../shared/data.mjs";
+import { DataClient, formatLikedLoadTiming } from "../../shared/data.mjs";
 import {
   filterTracks,
   findDuplicates,
@@ -80,6 +80,8 @@ function App() {
       (job, progress) =>
         client.collection(input, job, progress, {
           username: liked.savedUsername,
+          onSnapshot: setData,
+          onLoaded: setData,
         }),
       setData,
     );
@@ -114,9 +116,11 @@ function App() {
         onPress={() => load()}
       />
       <Status task={task} />
+      {data?.loadTiming ? <Label muted>{formatLikedLoadTiming(data.loadTiming)}</Label> : null}
       {data ? (
         <View>
           <Label large>{data.name}</Label>
+          {data.cacheSnapshot ? <Label muted>Showing a complete saved snapshot while Spotify refreshes Liked Songs. Copy and queue actions stay disabled until refresh succeeds.</Label> : null}
           {data.tracks.some((track: any) => track.metadataUnavailable) ? (
             <Label muted>
               {
@@ -245,9 +249,9 @@ function App() {
             client={client}
             tracks={tracks}
             name={data.name}
-            blocked={task.busy}
+            blocked={task.busy || Boolean(data.cacheSnapshot)}
           />
-          <Results tracks={tracks} onRate={() => setRatingTick((n) => n + 1)} />
+          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, query, metric, desc, dedupe, showDupes, one, explicit, minRating, forgotten, Boolean(shuffled)])} onRate={() => setRatingTick((n) => n + 1)} />
         </View>
       ) : null}
     </Page>

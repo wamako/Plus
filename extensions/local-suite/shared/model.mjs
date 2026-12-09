@@ -82,7 +82,7 @@ export function normalizeTrack(raw, index = 0) {
   return {
     uri: item.uri || "",
     title: item.title || item.name || raw?.name || "Unknown track",
-    artist: artists
+    artist: (typeof item.artist === "string" && item.artist.trim()) || artists
       .map((artist) => artist.name)
       .filter(Boolean)
       .join(", "),
@@ -108,6 +108,12 @@ export function normalizeTrack(raw, index = 0) {
     lastPlayed: finite(item.lastPlayed),
     rating: finite(item.rating),
   };
+}
+
+export function unknownGenreCount(tracks) {
+  return (Array.isArray(tracks) ? tracks : []).filter(
+    (track) => !Array.isArray(track?.genres) || track.genres.length === 0,
+  ).length;
 }
 const TITLE_ARTIST_PUNCT =
   /[\u0021-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u007e\u00a1-\u00bf\u2000-\u206f\u3000-\u303f\uff00-\uffef]/g;
@@ -409,4 +415,13 @@ export function csv(rows, columns) {
 export function requireConfirmation(token, expected) {
   if (token !== expected || !token)
     throw new Error("Preview and confirm this action first.");
+}
+
+// Apply recovered fields without replacing the identity of a preview occurrence.
+export function applyRecoveredMetadata(track, patch) {
+  if (!patch) return track;
+  const next = { ...track };
+  for (const field of ["title", "artist", "artists", "album", "durationMs", "metadataUnavailable", "metadataSource"])
+    if (patch[field] !== undefined) next[field] = patch[field];
+  return next;
 }

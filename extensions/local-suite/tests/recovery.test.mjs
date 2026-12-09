@@ -46,12 +46,17 @@ test("complete liked membership survives metadata runtime/network failures, pres
   assert.ok(!JSON.stringify(result).includes("private-token"));
   assert.deepEqual((await client.genres(result.tracks[0],{},{})).genres,[]);
 });
-test("metadata rate limiting still stops liked-song enrichment rather than relabelling the rows as unreadable",async()=>{
+test("liked-song membership loading does not request per-track metadata",async()=>{
+  let perTrackRequests = 0;
   const {client}=fixture(async url=>{
-    if(url.includes("context-resolve"))return {pages:[{tracks:[{uri:uri(1)}]}]};
+    if(url.includes("context-resolve"))return {metadata:{track_count:"1"},pages:[{tracks:[{uri:uri(1)}]}]};
+    perTrackRequests++;
     throw new RequestError("HTTP 429",429);
   });
-  await assert.rejects(client.likedSongs({},()=>{}),/429/);
+  const result = await client.likedSongs({},()=>{});
+  assert.equal(perTrackRequests,0);
+  assert.deepEqual(result.tracks.map(track=>track.uri),[uri(1)]);
+  assert.equal(result.tracks[0].metadataUnavailable,true);
 });
 test("read diagnostics classify network failures without copying raw exception credentials",async()=>{
   const request=makeHttp(async()=>{const e=new TypeError("fetch secret-token?api_key=private");e.cause={code:"ENOTFOUND"};throw e;});
@@ -150,22 +155,33 @@ test("a successful Web create response without a playlist ID remains an unknown 
 });
 
 
-test("retained liked-song metadata failures are accurate, DNS-specific and recover on a new read",async()=>{
- let online=false;
- const {client,writes}=fixture(makeHttp(async()=>{
-  if(!online){const error=new Error("private-token in URL");error.cause={code:"ENOTFOUND"};throw error;}
-  return {status:200,json:async()=>({name:"Recovered",artist:[{name:"Artist"}]})};
- }));
- const rows=[{uri:uri(1),addedAt:42},{uri:uri(2),addedAt:43}];
- const failed=await client.hydrateLikes(rows,{},()=>{});
- assert.deepEqual(failed.map(t=>t.uri),rows.map(t=>t.uri));
- for(const t of failed){
-  assert.equal(t.metadataUnavailable,true);assert.equal(t.available,null);
-  assert.match(t.metadataStatus,/DNS lookup failed/);
-  assert.doesNotMatch(t.metadataStatus,/Track 1|No partial preview|private-token/);
-  assert.match(t.metadataStatus,/saved song remains/i);
- }
- online=true;const recovered=await client.hydrateLikes(rows,{},()=>{});
- assert.ok(recovered.every(t=>t.title==="Recovered"&&!t.metadataUnavailable));
- assert.deepEqual(recovered.map(t=>t.addedAt),[42,43]);assert.deepEqual(writes,[]);
+test("large liked libraries preserve every URI without serial metadata requests", async () => {
+  let requests = 0;
+  const {client} = fixture(async () => { requests++; throw new Error("per-track metadata must not run during library load"); });
+  const rows = Array.from({length: 17581}, (_, i) => ({uri: uri(i), addedAt: i}));
+  const progress = [];
+  const result = await client.hydrateLikes(rows, {}, message => progress.push(message));
+  assert.equal(requests, 0);
+  assert.equal(result.length, rows.length);
+  assert.deepEqual(result.map(t => t.uri), rows.map(row => row.uri));
+  assert.deepEqual(result.map(t => t.addedAt), rows.map(row => row.addedAt));
+  assert.ok(result.every(track => track.metadataUnavailable));
+  assert.match(result[0].metadataStatus, /lookups were skipped to keep this library load fast/);
+  assert.deepEqual(progress, [`Prepared ${rows.length} liked songs without per-track metadata requests`]);
+});
+
+test("Liked Songs fast path reuses response and saved metadata while leaving missing rows URI-backed", async () => {
+  const {client} = fixture(async () => assert.fail("collection metadata recovery must not issue network requests"));
+  const rows = [
+    {uri: uri(1), addedAt: 42, metadataTrack: {uri: uri(1), name: "In response", artists: [{name: "Artist"}], duration_ms: 181000}},
+    {uri: uri(2), addedAt: 43},
+    {uri: uri(3), addedAt: 44},
+  ];
+  const saved = new Map([[uri(3), {uri: uri(3), title: "From snapshot", artists: ["Artist"], duration_ms: 200000}]]);
+  const result = await client.hydrateLikes(rows, {}, undefined, saved);
+  assert.deepEqual(result.map(track => track.title), ["In response", "Track metadata unavailable", "From snapshot"]);
+  assert.equal(result[0].durationMs, 181000);
+  assert.equal(result[1].metadataUnavailable, true);
+  assert.equal(result[2].metadataUnavailable, undefined);
+  assert.deepEqual(result.map(track => track.addedAt), [42, 43, 44]);
 });

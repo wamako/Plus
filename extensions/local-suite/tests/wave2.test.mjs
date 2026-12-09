@@ -10,6 +10,7 @@ import {
   sortTracks,
   isForgottenFavorite,
   weightedForgottenShuffle,
+  unknownGenreCount,
 } from "../shared/model.mjs";
 import {
   RatingsStore,
@@ -42,6 +43,14 @@ test("normalizeTitleArtistKey catches remasters, deluxe tags, and featuring suff
   const b = { title: "Everlong (Deluxe Edition) (feat. Someone)", artist: "Foo Fighters" };
   assert.equal(normalizeTitleArtistKey(a), "everlong::foo fighters");
   assert.equal(normalizeTitleArtistKey(a), normalizeTitleArtistKey(b));
+});
+
+test("unknownGenreCount tolerates compact cached rows without genre arrays", () => {
+  assert.equal(unknownGenreCount([
+    { uri: "spotify:track:cached" },
+    { uri: "spotify:track:empty", genres: [] },
+    { uri: "spotify:track:known", genres: ["soul"] },
+  ]), 2);
 });
 
 test("findDuplicates and title-artist dedupe preserve first occurrence and report duplicates", () => {
@@ -109,6 +118,14 @@ test("RatingsStore, StatsBridge, and sorting/filtering by rating, playCount, and
   assert.equal(ffList.length, 1);
   assert.equal(ffList[0].uri, "spotify:track:1");
   assert.equal(ffList[0].daysAgo, 44);
+});
+
+test("StatsBridge restores an empty genres array on compact cached liked-song rows", () => {
+  const bridge = new StatsBridge(memStorage());
+  const [track] = bridge.hydrateTracks([
+    { uri: "spotify:track:cached", title: "Cached track", artist: "Artist" },
+  ]);
+  assert.deepEqual(track.genres, []);
 });
 
 test("weightedForgottenShuffle preserves all items without duplication", () => {

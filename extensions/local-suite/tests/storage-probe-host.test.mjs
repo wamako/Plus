@@ -54,6 +54,8 @@ function fixture({ dropWrites = false, ignoreRemovals = false } = {}) {
     const forbidden = () => { throw new Error("Unexpected service or account access"); };
     const runtime = {
       registry, ui: { forExtension() { return {}; } }, platformData: {}, session: {},
+      getHostVersion() { return "9.2.0-test"; },
+      verifyInstalledExtensionIntegrity() { return "unverified"; },
       createWorkletContext() { return true; }, createAnimationAdapter() { return {}; },
       disposeWorkletContext() {}, unregisterScript: script => registry.unregisterScript(script),
       logScript(script, level, args) { assert.equal(script, id); assert.equal(level, "log"); messages.push(...args); },

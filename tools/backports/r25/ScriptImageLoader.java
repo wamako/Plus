@@ -25,6 +25,11 @@ final class ScriptImageLoader {
     static Drawable decode(Context context, String src) throws IOException {
         File asset = ExtensionAssetRegistry.resolveFile(src);
         if (asset != null) {
+            if (SvgDrawable.isSvg(asset)) {
+                Drawable drawable = SvgDrawable.load(asset);
+                if (drawable == null) throw new IOException("Unable to decode extension SVG; only filled <path> elements are supported");
+                return drawable;
+            }
             try (InputStream stream = new FileInputStream(asset)) { return decodeBytes(context, readBounded(stream)); }
         }
         if (src.startsWith("http://") || src.startsWith("https://")) {

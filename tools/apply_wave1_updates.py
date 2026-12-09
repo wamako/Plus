@@ -91,6 +91,10 @@ def apply_java(source: Path, upstream: Path) -> None:
 
     for package in WAVE1_PACKAGES:
         shutil.copytree(src_module / package, dst_module / package, dirs_exist_ok=True)
+    shutil.copy2(
+        HERE / 'backports/r25/ScriptImageLoader.java',
+        dst_module / 'scripting/ScriptImageLoader.java',
+    )
 
     # Spotify 9.2.0 retains the typed Esperanto API but removes the client's
     # SetOptions string anchor and the dispatcher's boolean constructor argument.

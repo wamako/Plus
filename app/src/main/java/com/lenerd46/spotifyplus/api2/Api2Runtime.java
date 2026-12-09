@@ -22,6 +22,10 @@ public final class Api2Runtime {
     private static final String SUITE_SEED_REV = "phase2-metadata-probe-0.3.9";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
+    private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();
+    private static volatile ClassLoader hookLoader;
+    private static volatile DexKitBridge hookDex;
+    private static volatile String hookDataDir;
     private static final Handler main=new Handler(Looper.getMainLooper());
     private static String token="";
     private static volatile String moduleIdentity="";
@@ -51,6 +55,9 @@ public final class Api2Runtime {
             Utils.platformData=new PlatformData(Utils.spotifyVersion,"android",Build.VERSION.RELEASE,Build.VERSION.SDK_INT);
             String sourceDir=context.getApplicationInfo().sourceDir;
             String dataDir=context.getApplicationInfo().dataDir;
+            hookLoader=loader;
+            hookDex=dex;
+            hookDataDir=dataDir;
             File moduleApk=new File(modulePath);
             String resolvedIdentity=com.lenerd46.spotifyplus.BuildConfig.VERSION_NAME+"-"+com.lenerd46.spotifyplus.BuildConfig.VERSION_CODE+":"+moduleApk.length()+":"+moduleApk.lastModified();
             moduleIdentity=resolvedIdentity;
@@ -60,21 +67,11 @@ public final class Api2Runtime {
             // through this handler. Register it before the Node host can start.
             new StorageHook().init(loader,dex);
             new SystemHook().init(loader,dex);
-            new ThemeHook().init(dataDir,loader,dex);
             new AndroidBackHook().init(loader,dex);
-            new UiInspectorHook().init(loader,dex);
             new ServicesHook().init(loader,dex);new PlayerHook().init(loader,dex);
-            new SongChangeHook().init(loader,dex);
             new SideDrawerHook().init(loader,dex);new ContextMenuHook().init(loader,dex);
-            new SleepTimerHook().init(loader,dex);
-            new ComposeHeaderTarget().init(loader,dex);
-            new MenuUITargets().init(loader,dex);
             new NowPlayingUITarget().init(loader,dex);
-            new PageUITargets().init(loader,dex);
-            new RegionUITargets().init(loader,dex);
-            new ComposeRegionTargets().init(loader,dex);
             new ReactManager().init(loader,dex);new LocalExtensionHook().init(loader,dex);
-            com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
             enabled=true;
             XposedHelpers.findAndHookMethod(Activity.class,"onResume",new XC_MethodHook(){protected void afterHookedMethod(MethodHookParam p){
                 Activity activity=(Activity)p.thisObject;com.lenerd.spotifyplus.module.SpotifyHook.currentActivity=activity;
@@ -90,8 +87,27 @@ public final class Api2Runtime {
             }});
         }catch(Throwable e){startFailed(e);}
     }
+    private static void initializeDeferredHooks(){
+        if(!deferredHooksInitialized.compareAndSet(false,true))return;
+        ClassLoader loader=hookLoader;
+        DexKitBridge dex=hookDex;
+        String dataDir=hookDataDir;
+        if(loader==null||dex==null||dataDir==null)return;
+        new ThemeHook().init(dataDir,loader,dex);
+        new UiInspectorHook().init(loader,dex);
+        new SongChangeHook().init(loader,dex);
+        new SleepTimerHook().init(loader,dex);
+        new ComposeHeaderTarget().init(loader,dex);
+        new MenuUITargets().init(loader,dex);
+        new PageUITargets().init(loader,dex);
+        new RegionUITargets().init(loader,dex);
+        new ComposeRegionTargets().init(loader,dex);
+        com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
+    }
     private static void start(Activity activity){
         try{
+            stage="deferred hook initialization";
+            initializeDeferredHooks();
             stage="bundled extension assets";
             seedBundledExtensions(activity);
             Utils.token=References.accessToken;Utils.clientToken=References.clientToken;

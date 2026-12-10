@@ -104,29 +104,56 @@ def main():
         text=text.replace('com.lenerd.spotifyplus.BuildConfig','com.lenerd46.spotifyplus.BuildConfig')
         path.write_text(text, encoding='utf-8')
     dispatcher=generated/'com/lenerd/spotifyplus/module/scripting/NativeEventDispatcher.java'
-    replace(dispatcher, 'import java.util.concurrent.Executor;\n', 'import java.util.ArrayDeque;\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.concurrent.Executor;\n')
+    replace(dispatcher, 'import java.util.concurrent.Executor;\n', 'import java.util.ArrayDeque;\nimport java.util.concurrent.Executor;\n')
     replace(dispatcher, '    private final BiConsumer<String, String> sink;\n', '''    private final BiConsumer<String, String> sink;
+    private static final int STATE_BUFFERING = 0;
+    private static final int STATE_DRAINING = 1;
+    private static final int STATE_READY = 2;
     private final Object readinessLock = new Object();
     private final ArrayDeque<String[]> pending = new ArrayDeque<>();
-    private boolean nativeReady;
+    private int state = STATE_BUFFERING;
     private static final int MAX_PENDING_EVENTS = 128;
 
     void markNativeReady() {
-        List<String[]> queued;
         synchronized (readinessLock) {
-            if (nativeReady) return;
-            nativeReady = true;
-            queued = new ArrayList<>(pending);
-            pending.clear();
+            if (state != STATE_BUFFERING) return;
+            state = STATE_DRAINING;
         }
-        for (String[] event : queued) dispatch(event[0], event[1]);
+        try {
+            while (true) {
+                String[] event;
+                synchronized (readinessLock) {
+                    event = pending.pollFirst();
+                    if (event == null) {
+                        state = STATE_READY;
+                        return;
+                    }
+                }
+                dispatch(event[0], event[1]);
+            }
+        } catch (Throwable error) {
+            // Abandon remaining buffered events so a dispatch failure still unblocks post-ready delivery.
+            synchronized (readinessLock) {
+                if (state == STATE_DRAINING) {
+                    state = STATE_READY;
+                    pending.clear();
+                }
+            }
+            throw error;
+        }
     }
 ''')
     replace(dispatcher, '    void send(String name, String payload) {\n        // Menu construction may be blocking the main thread waiting for visibility.\n        if (name.equals("menu.visibility")) sink.accept(name, payload);\n        else mainExecutor.execute(() -> sink.accept(name, payload));\n    }', '''    void send(String name, String payload) {
+        boolean visibility = "menu.visibility".equals(name);
         synchronized (readinessLock) {
-            if (!nativeReady) {
+            if (state == STATE_BUFFERING) {
                 // A visibility query has a short synchronous timeout; replaying it later is stale.
-                if (!name.equals("menu.visibility") && pending.size() < MAX_PENDING_EVENTS)
+                if (!visibility && pending.size() < MAX_PENDING_EVENTS)
+                    pending.addLast(new String[] { name, payload });
+                return;
+            }
+            if (state == STATE_DRAINING && !visibility) {
+                if (pending.size() < MAX_PENDING_EVENTS)
                     pending.addLast(new String[] { name, payload });
                 return;
             }
@@ -136,7 +163,7 @@ def main():
 
     private void dispatch(String name, String payload) {
         // Menu construction may be blocking the main thread waiting for visibility.
-        if (name.equals("menu.visibility")) sink.accept(name, payload);
+        if ("menu.visibility".equals(name)) sink.accept(name, payload);
         else mainExecutor.execute(() -> sink.accept(name, payload));
     }''')
     utils=generated/'com/lenerd/spotifyplus/module/Utils.java'

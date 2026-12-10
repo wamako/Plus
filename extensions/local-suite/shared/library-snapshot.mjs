@@ -7,6 +7,125 @@ const SNAPSHOT_PATHS = [
   "liked-songs-snapshot-b-v1.json",
 ];
 const TRACK_URI = /^spotify:track:[A-Za-z0-9]{22}$/;
+const PLACEHOLDER_TITLES = new Set(["", "Unknown track", "Track metadata unavailable"]);
+const hasRealTitle = (title) => typeof title === "string" && !PLACEHOLDER_TITLES.has(title.trim());
+const hasText = (value) => typeof value === "string" && value.trim().length > 0;
+
+function normalizeArtistEntry(artist) {
+  if (typeof artist === "string") return { name: artist, uri: "" };
+  if (!artist || typeof artist !== "object") return { name: "", uri: "" };
+  return {
+    name: typeof artist.name === "string" ? artist.name : "",
+    uri: typeof artist.uri === "string" ? artist.uri : "",
+  };
+}
+
+export function reconcileTrackMetadata(incoming, stored) {
+  if (!incoming || typeof incoming !== "object" || !stored || typeof stored !== "object") {
+    return incoming;
+  }
+  const merged = { ...incoming };
+  if (!Number.isFinite(merged.addedAt) && Number.isFinite(stored.addedAt)) {
+    merged.addedAt = stored.addedAt;
+  }
+  if (!hasRealTitle(merged.title) && hasRealTitle(stored.title)) {
+    merged.title = stored.title;
+  }
+  const storedArtists = Array.isArray(stored.artists)
+    ? stored.artists.map(normalizeArtistEntry).filter((artist) => hasText(artist.name) || hasText(artist.uri))
+    : [];
+  const rawLiveArtists = Array.isArray(merged.artists) ? merged.artists : [];
+  const liveArtists = rawLiveArtists.map(normalizeArtistEntry);
+  const liveHasArtistIdentity = liveArtists.some((artist) => hasText(artist.name) || hasText(artist.uri));
+  if (!liveHasArtistIdentity) {
+    if (storedArtists.length) {
+      merged.artists = storedArtists.map((artist) => ({
+        name: artist.name,
+        ...(hasText(artist.uri) ? { uri: artist.uri } : {}),
+      }));
+    }
+  } else if (storedArtists.length) {
+    const usedUris = new Set(liveArtists.map((artist) => artist.uri.trim()).filter(Boolean));
+    const usedNames = new Set(liveArtists.map((artist) => artist.name.trim()).filter(Boolean));
+    const isIdentityUsed = (entry) =>
+      (hasText(entry.uri) && usedUris.has(entry.uri.trim())) ||
+      (hasText(entry.name) && usedNames.has(entry.name.trim()));
+    const markUsed = (entry) => {
+      if (hasText(entry?.uri)) usedUris.add(entry.uri.trim());
+      if (hasText(entry?.name)) usedNames.add(entry.name.trim());
+    };
+    merged.artists = liveArtists.map((artist, index) => {
+      if (!hasText(artist.name) && !hasText(artist.uri)) {
+        const storedAt = storedArtists[index];
+        if (!storedAt || isIdentityUsed(storedAt)) return rawLiveArtists[index];
+        markUsed(storedAt);
+        return { name: storedAt.name, ...(hasText(storedAt.uri) ? { uri: storedAt.uri } : {}) };
+      }
+      if (hasText(artist.name) && !hasText(artist.uri)) {
+        const match = storedArtists.find(
+          (entry) =>
+            hasText(entry.uri) &&
+            hasText(entry.name) &&
+            entry.name.trim() === artist.name.trim() &&
+            !usedUris.has(entry.uri.trim()),
+        );
+        if (!match) return rawLiveArtists[index];
+        markUsed(match);
+        return { name: artist.name, uri: match.uri };
+      }
+      if (!hasText(artist.name) && hasText(artist.uri)) {
+        const match = storedArtists.find(
+          (entry) => hasText(entry.name) && entry.uri.trim() === artist.uri.trim(),
+        );
+        if (!match) return rawLiveArtists[index];
+        markUsed(match);
+        return { name: match.name, uri: artist.uri };
+      }
+      return rawLiveArtists[index];
+    });
+  }
+  if (!hasText(merged.artist)) {
+    if (!liveHasArtistIdentity && hasText(stored.artist)) {
+      merged.artist = stored.artist;
+    } else if (Array.isArray(merged.artists)) {
+      const joined = merged.artists
+        .map((artist) => (typeof artist === "string" ? artist : artist?.name))
+        .filter(hasText)
+        .join(", ");
+      if (joined) merged.artist = joined;
+    }
+  }
+  for (const field of ["album", "releaseDate"]) {
+    if (!hasText(merged[field]) && hasText(stored[field])) {
+      merged[field] = stored[field];
+    }
+  }
+  if ((!Number.isFinite(merged.durationMs) || merged.durationMs <= 0) && Number.isFinite(stored.durationMs) && stored.durationMs > 0) {
+    merged.durationMs = stored.durationMs;
+  }
+  for (const field of ["popularity", "rating", "playCount", "lastPlayed"]) {
+    if (!Number.isFinite(merged[field]) && Number.isFinite(stored[field])) {
+      merged[field] = stored[field];
+    }
+  }
+  for (const field of ["explicit", "available"]) {
+    if (typeof merged[field] !== "boolean" && typeof stored[field] === "boolean") {
+      merged[field] = stored[field];
+    }
+  }
+  if ((!Array.isArray(merged.genres) || !merged.genres.length) && Array.isArray(stored.genres) && stored.genres.length) {
+    merged.genres = [...stored.genres];
+  }
+  if (
+    merged.metadataUnavailable === true &&
+    stored.metadataUnavailable !== true &&
+    ((Number.isFinite(merged.durationMs) && merged.durationMs > 0) || hasRealTitle(merged.title) || hasText(merged.artist))
+  ) {
+    delete merged.metadataUnavailable;
+    delete merged.metadataStatus;
+  }
+  return merged;
+}
 
 export function likedAccountKey(username) {
   if (typeof username !== "string") return "";
@@ -31,21 +150,23 @@ function compactTrack(track, index) {
   if (!track || typeof track !== "object" || !TRACK_URI.test(track.uri || ""))
     return null;
   const artists = Array.isArray(track.artists)
-    ? track.artists.slice(0, 1).map((artist) => {
+    ? track.artists.map((artist) => {
         if (typeof artist === "string") {
           const name = boundedText(artist, 160);
-          return name ? { name } : null;
+          return hasText(name) ? { name } : null;
         }
         const name = boundedText(artist?.name, 160);
-        if (!name) return null;
         const uri = boundedText(artist?.uri, 80);
-        return { name, ...(uri ? { uri } : {}) };
-      }).filter(Boolean)
+        const cleanName = hasText(name) ? name : "";
+        const cleanUri = hasText(uri) ? uri : "";
+        if (!cleanName && !cleanUri) return null;
+        return { ...(cleanName ? { name: cleanName } : {}), ...(cleanUri ? { uri: cleanUri } : {}) };
+      }).filter(Boolean).slice(0, 1)
     : [];
   const result = {
     uri: track.uri,
     title: boundedText(track.title, 256) || "Unknown track",
-    artist: boundedText(track.artist, 512) || artists.map(({ name }) => name).join(", "),
+    artist: boundedText(track.artist, 512) || artists.map(({ name }) => name).filter(Boolean).join(", "),
   };
   if (artists.length) result.artists = artists;
 
@@ -161,8 +282,8 @@ export class LikedSongsSnapshotStore {
     return this.enqueueWrite(() => this.saveSnapshot(input, now));
   }
 
-  async saveSnapshot(input, now, slots) {
-    const { accountKey: account, tracks, skipped = 0, source = "", revision = null } =
+  async saveSnapshot(input, now, slots, reconcile = true) {
+    const { accountKey: account, tracks, skipped = 0, source = "", revision = null, onReconciled } =
       input && typeof input === "object" ? input : {};
     const trackCount = Array.isArray(tracks) ? tracks.length : 0;
     const fail = (status, serializedBytes = 0) => {
@@ -174,9 +295,20 @@ export class LikedSongsSnapshotStore {
     if (!Array.isArray(tracks)) return fail("invalid-input");
     if (typeof this.storage?.write !== "function" || typeof this.storage?.read !== "function")
       return fail("storage-unavailable");
-    const compactTracks = tracks.map(compactTrack);
-    if (compactTracks.some((track) => !track)) return fail("invalid-entry");
+    if (tracks.some((track) => !track || typeof track !== "object" || !TRACK_URI.test(track.uri || "")))
+      return fail("invalid-entry");
     const existing = slots ?? await this.readSlots();
+    const matching = existing
+      .filter(({ snapshot: value }) => likedAccountKey(value.accountKey) === accountKey)
+      .sort((a, b) => b.snapshot.fetchedAt - a.snapshot.fetchedAt);
+    let mergedTracks = tracks;
+    if (reconcile && matching.length) {
+      const storedByUri = new Map(matching[0].snapshot.tracks.map((track) => [track.uri, track]));
+      mergedTracks = tracks.map((track) => reconcileTrackMetadata(track, storedByUri.get(track.uri)));
+    }
+    const compactTracks = mergedTracks.map(compactTrack);
+    if (compactTracks.some((track) => !track)) return fail("invalid-entry");
+    try { onReconciled?.(compactTracks); } catch {}
     const latest = Math.max(-1, ...existing.map(({ snapshot }) => snapshot.fetchedAt));
     const fetchedAt = Math.max(Number.isFinite(now) ? now : Date.now(), latest + 1);
     const snapshot = {
@@ -196,9 +328,6 @@ export class LikedSongsSnapshotStore {
     if (serializedBytes > LIKED_SNAPSHOT_MAX_BYTES) return fail("too-large", serializedBytes);
     if (!hasSnapshotShape(snapshot)) return fail("invalid-snapshot", serializedBytes);
 
-    const matching = existing
-      .filter(({ snapshot: value }) => likedAccountKey(value.accountKey) === accountKey)
-      .sort((a, b) => b.snapshot.fetchedAt - a.snapshot.fetchedAt);
     const invalidSlot = SNAPSHOT_PATHS.findIndex((path, index) => !existing.some((slot) => slot.index === index));
     const targetIndex = matching.length
       ? 1 - matching[0].index
@@ -271,7 +400,7 @@ export class LikedSongsSnapshotStore {
       skipped: snapshot.skipped,
       source: snapshot.source,
       revision: snapshot.revision,
-    }, Date.now(), slots);
+    }, Date.now(), slots, false);
     return { saved, updated: saved ? updated : 0, status: saved ? "saved" : this.lastSaveReport.status };
   }
 }

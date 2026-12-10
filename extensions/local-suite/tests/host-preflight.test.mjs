@@ -724,7 +724,7 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         dispatchReactEvent(stopId, {surfaceId: "sideDrawer"});
         releaseMetadata();
         await until(() => text(tree).includes("Stopped."), "stop completion");
-        assert.match(text(tree), /1 updated, 3 checked, 2 unavailable, 1 remaining\s*; stopped/);
+        assert.match(text(tree), /1 updated, 1 checked, 0 unavailable, 3 remaining\s*; stopped/);
         assert.match(text(tree), /Page 2 of 2/);
         assert.deepEqual(metadataRequests, [[uri(41), uri(42), uri(43)]]);
         assert.match(text(tree), /Liked Songs snapshot: not-applicable/);

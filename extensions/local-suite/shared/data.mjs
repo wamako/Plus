@@ -1,5 +1,5 @@
 import { MusicBrainz } from "./musicbrainz.mjs";
-import { LikedSongsSnapshotStore, likedAccountKey } from "./library-snapshot.mjs";
+import { LikedSongsSnapshotStore, likedAccountKey, reconcileTrackMetadata } from "./library-snapshot.mjs";
 import { beginJournal, checkpointJournal, recordFailure } from "./write-journal.mjs";
 import {
   LIKED_URI,
@@ -12,7 +12,14 @@ import {
   contextPageUrl,
 } from "./liked-songs.mjs";
 import { Cache, makeHttp, mapLimit, RequestError, failureReason, nativePlaylistFailure } from "./net.mjs";
-import { MAX_TRACK_METADATA_BATCH, encodeTrackV4Batch, decodeTrackV4Batch, decodeTrackMetadata } from "./extended-metadata.mjs";
+import {
+  MAX_TRACK_METADATA_BATCH,
+  encodeTrackV4Batch,
+  decodeTrackV4BatchResponse,
+  decodeTrackMetadata,
+  fatalMetadataStatus,
+  isUsableTrackMetadata,
+} from "./extended-metadata.mjs";
 import {
   MAX_ITEMS,
   clean,
@@ -251,20 +258,27 @@ export class DataClient {
         readOnly: true,
       },
     );
-    const entries = decodeTrackV4Batch(response, uris);
+    const decoded = decodeTrackV4BatchResponse(response, uris);
+    const entries = decoded.entries;
     return {
       requested: uris.length,
       responseBytes: response.length,
       matched: entries.size,
+      fatalStatus: decoded.fatalStatus,
+      providerStatus: decoded.providerStatus,
+      providerStatuses: decoded.providerStatuses,
       entries: [...entries.entries()].map(([uri, value]) => {
         let metadata = null;
-        try { metadata = decodeTrackMetadata(value); } catch {}
+        let malformed = Boolean(value.malformed);
+        try { metadata = decodeTrackMetadata(value); } catch { malformed = true; }
         return {
           uri,
           typeUrl: value.typeUrl,
           payloadBytes: value.payload?.length || 0,
           statusCode: value.statusCode,
+          fatalStatus: value.fatalStatus || 0,
           providerStatus: value.providerStatus,
+          malformed,
           metadata,
         };
       }),
@@ -322,31 +336,87 @@ export class DataClient {
           stopReason = status(error) ? `Stopped after HTTP ${status(error)}.` : "Stopped after a Spotify metadata request failed.";
           break;
         }
-        checked += group.length;
-        const byUri = new Map(response.entries.map(entry => [entry.uri, entry]));
+        const entries = Array.isArray(response?.entries)
+          ? response.entries.filter(entry => entry && typeof entry === "object")
+          : [];
+        const providerStatuses = Array.isArray(response?.providerStatuses) ? response.providerStatuses : [];
+        const byUri = new Map();
+        for (const entry of entries) {
+          if (typeof entry.uri !== "string") continue;
+          const prev = byUri.get(entry.uri);
+          if (!prev) {
+            byUri.set(entry.uri, entry);
+            continue;
+          }
+          const prevUsable = !prev.malformed && prev.statusCode === 200 && isUsableTrackMetadata(prev.metadata);
+          const nextUsable = !entry.malformed && entry.statusCode === 200 && isUsableTrackMetadata(entry.metadata);
+          const preferred = nextUsable && !prevUsable
+            ? entry
+            : prevUsable
+              ? prev
+              : (!entry.malformed && entry.statusCode === 200 && entry.metadata)
+                ? entry
+                : (!prev.malformed && prev.statusCode === 200 && prev.metadata)
+                  ? prev
+                  : entry;
+          byUri.set(entry.uri, {
+            ...preferred,
+            fatalStatus:
+              fatalMetadataStatus(prev.fatalStatus) ||
+              fatalMetadataStatus(entry.fatalStatus) ||
+              fatalMetadataStatus(prev.statusCode) ||
+              fatalMetadataStatus(entry.statusCode),
+            malformed: (prevUsable || nextUsable) ? false : Boolean(prev.malformed || entry.malformed),
+          });
+        }
+        const batchFatalStatus =
+          fatalMetadataStatus(response?.fatalStatus) ||
+          fatalMetadataStatus(response?.providerStatus) ||
+          providerStatuses.reduce((found, code) => found || fatalMetadataStatus(code), 0) ||
+          entries.reduce(
+            (found, entry) =>
+              found ||
+              fatalMetadataStatus(entry?.fatalStatus) ||
+              fatalMetadataStatus(entry?.providerStatus) ||
+              fatalMetadataStatus(entry?.statusCode),
+            0,
+          );
         for (const { track, indices } of group) {
           const entry = byUri.get(track.uri), metadata = entry?.metadata;
-          if ([404, 410].includes(entry?.statusCode)) {
-            this.unavailableMetadata.add(sessionKey(track.uri));
-            if (this.unavailableMetadata.size > 20000)
-              this.unavailableMetadata.delete(this.unavailableMetadata.values().next().value);
+          const itemFatal = fatalMetadataStatus(entry?.statusCode);
+          const resolved = !itemFatal && !entry?.malformed && entry?.statusCode === 200 && isUsableTrackMetadata(metadata);
+          if (resolved) {
+            checked += 1;
+            for (const index of indices) output[index] = {
+                ...output[index],
+                ...(metadata.title ? { title: metadata.title } : {}),
+                ...(metadata.artist ? { artist: metadata.artist } : {}),
+                ...(metadata.artists ? { artists: metadata.artists } : {}),
+                ...(metadata.album ? { album: metadata.album } : {}),
+                durationMs: metadata.durationMs,
+                metadataUnavailable: false,
+                metadataSource: "Spotify batch metadata",
+              };
+            patches.push({ uri: track.uri, metadata });
+            updated += indices.length;
+          } else if (!batchFatalStatus && entry) {
+            const definitiveMiss = [404, 410].includes(entry.statusCode);
+            if (!(entry.malformed && definitiveMiss)) {
+              checked += 1;
+              if (definitiveMiss) {
+                this.unavailableMetadata.add(sessionKey(track.uri));
+                if (this.unavailableMetadata.size > 20000)
+                  this.unavailableMetadata.delete(this.unavailableMetadata.values().next().value);
+              }
+            }
           }
-          if (entry?.statusCode !== 200 || !Number.isSafeInteger(metadata?.durationMs) || metadata.durationMs <= 0) continue;
-          for (const index of indices) output[index] = {
-              ...output[index],
-              ...(metadata.title ? { title: metadata.title } : {}),
-              ...(metadata.artist ? { artist: metadata.artist } : {}),
-              ...(metadata.artists ? { artists: metadata.artists } : {}),
-              ...(metadata.album ? { album: metadata.album } : {}),
-              durationMs: metadata.durationMs,
-              metadataUnavailable: false,
-              metadataSource: "Spotify batch metadata",
-            };
-          patches.push({ uri: track.uri, metadata });
-          updated += indices.length;
         }
         publish();
-        progress?.(`Fetched metadata for ${updated} of ${missing.length} tracks; ${offset + group.length} checked.`);
+        progress?.(`Fetched metadata for ${updated} of ${missing.length} tracks; ${checked} checked.`);
+        if (batchFatalStatus) {
+          stopReason = `Stopped after HTTP ${batchFatalStatus}.`;
+          break;
+        }
         if (patches.length - persisted >= 100) await persist();
       }
     } catch (error) {
@@ -1080,16 +1150,24 @@ export class DataClient {
       if (accountKey) {
         check(job);
         const cacheStarted = this.clock();
+        let reconciledTracks = null;
         try {
           snapshotSave = await this.likedSnapshots.save({
             accountKey,
             tracks: result.tracks,
             skipped: result.skipped,
             source: result.source,
+            onReconciled: (tracks) => { reconciledTracks = tracks; },
           }) ? "saved" : "failed";
           snapshotSaveReport = this.likedSnapshots.lastSaveReport;
         } catch { snapshotSave = "failed"; }
         cacheWriteMs = this.elapsedMs(cacheStarted);
+        if (Array.isArray(reconciledTracks) && reconciledTracks.length === result.tracks.length) {
+          result.tracks = result.tracks.map((track, index) => {
+            const synced = reconciledTracks[index];
+            return synced?.uri === track.uri ? reconcileTrackMetadata(track, synced) : track;
+          });
+        }
       }
       result.loadTiming = { ...timing(), selectedRoute: result.source, details: result.loadTiming ?? {} };
       if (accountKey) result.metadataAccountKey = accountKey;

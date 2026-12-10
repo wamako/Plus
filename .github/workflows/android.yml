@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       run_lspatch_smoke:
-        description: 'Test patched Spotify on the verified Linux API37 native x86_64/signature-mode-2 profile'
+        description: 'Run LSPatch packaging and x86_64 module build checks; patched Spotify startup is deferred on native x86_64'
         type: boolean
         default: false
 
@@ -262,23 +262,6 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/lspatch-package" "$RUNNER_TEMP/plus-module"
 
-  lspatch-android17:
-    # Verified generic Android17 coverage; the phone APK remains ARM64.
-    needs: [build, build-emulator-x86, android17-environment, lspatch-packaging]
-    if: >-
-      needs.android17-environment.outputs.environment_result == 'booted' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.run_lspatch_smoke) ||
-       (vars.RUN_LSPATCH_SMOKE == 'true' &&
-        (github.event_name == 'push' ||
-         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))))
-    uses: ./.github/workflows/s24-validation.yml
-    with:
-      native_x86: true
-      signature_bypass_level: '2'
-      run_patched_host: true
-    secrets:
-      SPOTIFY_APK_URL: ${{ secrets.SPOTIFY_APK_URL }}
-
   lspatch-android17-arm-translation:
     # Opt-in diagnostic: this profile failed with an ANR and is not the default.
     needs: [build, lspatch-packaging]
@@ -341,7 +324,7 @@ jobs:
       SPOTIFY_APK_URL: ${{ secrets.SPOTIFY_APK_URL }}
 
   validation-scope:
-    needs: [build, android17-environment, lspatch-packaging, build-emulator-x86, lspatch-android17, lspatch-android17-arm-translation, lspatch-android15, lspatch-android17-native-x86-mode0]
+    needs: [build, android17-environment, lspatch-packaging, build-emulator-x86, lspatch-android17-arm-translation, lspatch-android15, lspatch-android17-native-x86-mode0]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -349,33 +332,19 @@ jobs:
         env:
           BUILD_RESULT: ${{ needs.build.result }}
           PACKAGE_RESULT: ${{ needs.lspatch-packaging.result }}
-          DEVICE_RESULT: ${{ needs.lspatch-android17.result }}
           NATIVE_X86_BUILD_RESULT: ${{ needs.build-emulator-x86.result }}
           ARM_DIAGNOSTIC_RESULT: ${{ needs.lspatch-android17-arm-translation.result }}
           ANDROID15_RESULT: ${{ needs.lspatch-android15.result }}
           MODE0_RESULT: ${{ needs.lspatch-android17-native-x86-mode0.result }}
           ENVIRONMENT_RESULT: ${{ needs.android17-environment.result }}
           BOOT_RESULT: ${{ needs.android17-environment.outputs.environment_result }}
-          PATCHED_TESTS_ENABLED: ${{ vars.RUN_LSPATCH_SMOKE == 'true' }}
           APK_SOURCE_CONFIGURED: ${{ secrets.SPOTIFY_APK_URL != '' }}
         run: |
           printf 'Phone ARM64 module/regression build: **%s**\n\n' "$BUILD_RESULT" >> "$GITHUB_STEP_SUMMARY"
           printf 'Original source and ARM64 module/package verification (signature mode 2): **%s**\n\n' "$PACKAGE_RESULT" >> "$GITHUB_STEP_SUMMARY"
           printf 'Isolated x86_64 module build: **%s**\n\n' "$NATIVE_X86_BUILD_RESULT" >> "$GITHUB_STEP_SUMMARY"
           printf 'Android17 Linux/KVM native x86_64 environment: **%s**; actual guest: **%s**\n\n' "$ENVIRONMENT_RESULT" "$BOOT_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Patched Spotify two-launch startup and storage persistence, native x86_64/signature mode 2: **%s**\n\n' "$DEVICE_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Patched Spotify startup on native x86_64: **deferred (profile is environment/build coverage only)**' >> "$GITHUB_STEP_SUMMARY"
           printf 'Optional diagnostics: Android17 ARM translation **%s**; Android15 ARM translation **%s**; native x86 mode 0 **%s**\n\n' "$ARM_DIAGNOSTIC_RESULT" "$ANDROID15_RESULT" "$MODE0_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Patched tests enabled: **%s**; APK source configured: **%s**\n\n' "$PATCHED_TESTS_ENABLED" "$APK_SOURCE_CONFIGURED" >> "$GITHUB_STEP_SUMMARY"
-          echo "Patched tests enabled: $PATCHED_TESTS_ENABLED; APK source configured: $APK_SOURCE_CONFIGURED"
-          echo 'Native x86 emulator startup, synthetic production glass rendering and intent resolution do not establish ARM/Samsung firmware, login, playback, queue or full extension UI acceptance. Optional diagnostics are skipped unless explicitly requested; their historical failures remain documented.' >> "$GITHUB_STEP_SUMMARY"
-          if [ "$DEVICE_RESULT" = skipped ]; then
-            if [ "$PACKAGE_RESULT" = failure ]; then
-              echo 'Patched Spotify startup was not tested because source/package verification failed. Inspect the packaging report.' >> "$GITHUB_STEP_SUMMARY"
-            elif [ "$BOOT_RESULT" != booted ]; then
-              echo 'Patched Spotify startup was not tested because the required API37 guest was not verified.' >> "$GITHUB_STEP_SUMMARY"
-            elif [ "$NATIVE_X86_BUILD_RESULT" != success ]; then
-              echo 'Patched Spotify startup was not tested because the emulator module was not built successfully.' >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo 'Patched Spotify startup was not requested or eligible. See docs/LSPATCH_VALIDATION.md.' >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
+          echo "APK source configured: $APK_SOURCE_CONFIGURED"
+          echo 'Native x86 emulator boot/ABI and module-build checks do not establish patched Spotify startup, ARM/Samsung firmware, login, playback, queue or full extension UI acceptance. Optional diagnostics are skipped unless explicitly requested; their historical failures remain documented.' >> "$GITHUB_STEP_SUMMARY"

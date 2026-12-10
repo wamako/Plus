@@ -79,8 +79,38 @@ export class StatsBridge {
     };
   }
   syncFromEvents(events, nowMs = Date.now()) {
+    const list = Array.isArray(events) ? events : [];
+    const burstIndices = new Set();
+    let runStart = -1;
+    const flushBurstRun = (endExclusive) => {
+      if (runStart >= 0 && endExclusive - runStart >= 3) {
+        for (let k = runStart; k < endExclusive; k++) burstIndices.add(k);
+      }
+      runStart = -1;
+    };
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      const ms = Number(e?.listenedMs) || 0;
+      const isMicroSkip = Boolean(e?.uri) && !e.play && ms < 2000;
+      if (!isMicroSkip) {
+        flushBurstRun(i);
+        continue;
+      }
+      if (runStart < 0) {
+        runStart = i;
+        continue;
+      }
+      const prevStarted = Number(list[i - 1]?.startedAt) || 0;
+      const curStarted = Number(e?.startedAt) || 0;
+      if (Math.abs(curStarted - prevStarted) <= 6000) continue;
+      flushBurstRun(i);
+      runStart = i;
+    }
+    flushBurstRun(list.length);
+
     const byUri = new Map();
-    for (const row of events || []) {
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i];
       const uri = row?.uri;
       if (!uri || !/^spotify:track:/.test(uri)) continue;
       const ms = Number(row.listenedMs) || 0;
@@ -90,23 +120,41 @@ export class StatsBridge {
         title: row.title || "",
         artist: row.artist || "",
         count: 0,
+        skipCount: 0,
         lastPlayed: 0,
         listenedMs: 0,
       };
-      if (row.play) prev.count += 1;
+      if (row.play) {
+        prev.count += 1;
+        if (started > prev.lastPlayed) prev.lastPlayed = started;
+      } else {
+        const isCompletedSession =
+          i < list.length - 1 || (started > 0 && nowMs - (started + ms) > 60000);
+        const splitSameTrack = i < list.length - 1 && list[i + 1]?.uri === uri;
+        if (
+          isCompletedSession &&
+          !splitSameTrack &&
+          !row.seeked &&
+          ms < 30000 &&
+          !burstIndices.has(i)
+        ) {
+          prev.skipCount += 1;
+        }
+      }
       prev.listenedMs += ms;
-      if (started > prev.lastPlayed) prev.lastPlayed = started;
+      if (!prev.lastPlayed && started > 0 && row.play) prev.lastPlayed = started;
       if (!prev.title && row.title) prev.title = row.title;
       if (!prev.artist && row.artist) prev.artist = row.artist;
       byUri.set(uri, prev);
     }
     const sorted = [...byUri.values()]
-      .sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed)
+      .sort((a, b) => b.count - a.count || b.skipCount - a.skipCount || b.lastPlayed - a.lastPlayed)
       .slice(0, MAX_STATS_TRACKS);
     const tracks = {};
     for (const item of sorted) {
       tracks[item.uri] = {
         count: item.count,
+        skipCount: item.skipCount,
         lastPlayed: item.lastPlayed || null,
         listenedMs: item.listenedMs,
         title: item.title,
@@ -134,6 +182,7 @@ export class StatsBridge {
         // Keep the UI track shape stable when hydrating those compact rows.
         genres: Array.isArray(track.genres) ? track.genres : [],
         playCount: track.playCount ?? (stat ? finite(stat.count) : null),
+        skipCount: track.skipCount ?? (stat ? finite(stat.skipCount) : null),
         lastPlayed: track.lastPlayed ?? (stat ? finite(stat.lastPlayed) : null),
         rating: track.rating ?? (rating != null && rating >= 1 && rating <= 10 ? rating : null),
       };

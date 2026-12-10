@@ -151,3 +151,337 @@ Liked Songs performance acceptance requires five comparable cold and warm phone 
 
 Defaults: Quick Load on; external providers and Friend Activity off until enabled; Genius and SponsorBlock disclose external requests; SponsorBlock begins with manual segment skipping; haptics, filters, scrobbling and network integrations are opt-in. Migrations preserve existing preferences/bookmarks and have an export/rollback route.
 
+---
+
+# Phase 3 Implementation Plan & APK Signing Diagnosis
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Per owner instructions for this session, do **not** create commits, alter branches, or install APKs on a device.
+
+**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (branch `main`, HEAD `543c3d5`, clean working tree tracking `origin/main`).
+
+**Phase Scope & Deferral Record:**
+- **Phase 0, Phase 1, and Phase 2A** (checklist items `1–10`): Present on `main` (see [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md)); Marketplace, Connect discovery, and live Spotify `9.2.0.2053` seek interaction remain explicitly deferred/unverified.
+- **Phase 2B** (checklist items `11–15`: bookmark folders/tags/notes/migration beyond `BookmarksStore`, named queue snapshots `queue-snapshots.mjs`, JSON/CSV/M3U8 collection transfer `collection-transfer.mjs`, playlist audit `playlist-audit.mjs`, duplicate-aware playlist merge `playlist-merge.mjs`, and batch-like planning): **Explicitly DEFERRED by owner.** Zero Phase 2B files or behaviors are implemented in this phase.
+- **Phase 3** (checklist items `16–19`): **Active implementation target.** Covers Shuffle+ order preservation, planned/skipped/observed readback and guarded queue undo (`16`); deterministic local taste/radio with "why this track" and artist caps (`17`); six local collections with opt-in explicit/version filters and user-managed artist exclusions (`18`); and the Experimental podcast SponsorBlock parser, validation, bounded cache, visible segment display, manual skip, undo suppression, and gated automatic skip (`19`).
+- **Phases 4–7 & Research Gates** (checklist items `20–35`): Unchanged and untouched in this phase; all confidence labels in Section 1 remain intact.
+
+**Goal:** Deliver Phase 3 (Shuffle+ order readback & guarded queue undo, deterministic local taste/radio & six local collections with opt-in filters/exclusions, and Experimental podcast SponsorBlock segment inspection & manual skip/undo) with full offline test coverage while diagnosing the `app-debug.apk` signing certificate mismatch prior to device testing.
+
+**Architecture:** Keep Shuffle+'s verified R25 native playback/queue protocol (`ShuffleEngine` / `ShufflePlusBridge`) untouched on the wire while adding occurrence-aware planned/skipped/observed readback and CAS-guarded queue undo in `extensions/local-suite/shared/shuffle.mjs`. Build a pure, deterministic local discovery engine (`extensions/local-suite/shared/local-discovery.mjs`) backed by shared `@suite/*` storage (`StatsBridge`, `RatingsStore`, `BookmarksStore`, `SmartSkipStore`, `playlist-index.mjs`, and `DiscoveryPrefsStore`) with zero social/private endpoint dependencies. Implement podcast SponsorBlock as a pure Java parser/validator/tracker (`PodcastSponsorSegments.java`) paired with an opt-in native `FeatureSheets` controller (`PodcastSponsorSkip.java`) whose preferences live in `spotifyplus_sponsorblock` (compatible with `StorageBackupHelper`) and whose automatic seeking stays strictly gated off until Spotify `9.2.0.2053` live seek is verified on device.
+
+**Tech Stack:** JavaScript ES2020 / TypeScript 5.9 / React 19 (`spotifyplus` API-2 SDK, `node:test`), Java 21 / Android SDK 35 / JUnit 4 / Gson 2.13 / OkHttp 4.12 / Xposed (`de.robv.android.xposed`), Python 3.12 packaging verifiers.
+
+**Spec:** Sections 1–5 of `PLAN.md` (items `16–19`) and `docs/ROADMAP_ACCEPTANCE.md`.
+
+## Global Constraints
+
+- Do not modify files outside `C:/Users/wmako/Documents/GitHub/Plus`.
+- Do not discard or overwrite pre-existing work; keep all Section 1–5 roadmap items and confidence labels (`High`, `Medium`, `Experimental`, `Low confidence/research gate`) intact.
+- Do not implement any Phase 2B (`items 11–15`) or Phase 4–7 (`items 20–35`) features.
+- Do not commit, push, merge, or alter branches unless explicitly requested.
+- Do not uninstall Spotify, clear app data, generate/substitute signing keys, or install APKs / run device tests.
+- Do not expose credentials, tokens, account identifiers, private track lists, or secrets.
+- Defaults (`PLAN.md` line 152): external providers off until enabled; SponsorBlock discloses external 4-hex prefix requests and begins with manual segment skipping (automatic skip gated on opt-in + phone seek verification); explicit/version filters are opt-in (off by default).
+
+## APK Signing Certificate Mismatch Diagnosis (Pre-Device Gate)
+
+### 1. Observed Certificates Across Project Artifacts and Local Setup
+
+Inspection with `apksigner verify --print-certs` and `keytool -list -v` established four distinct signing states across the two Android packages involved in non-root LSPatch deployments:
+
+| Artifact / Package | Package Name | Variant / Origin | Signer DN | Certificate SHA-256 Digest |
+| --- | --- | --- | --- | --- |
+| Local `~/.android/debug.keystore` & local `app-debug.apk` (`scratch/integrate-920-main/app/build/outputs/apk/debug/app-debug.apk`, `scratch/spotify-920-work/.../app-debug.apk`) | `com.lenerd46.spotifyplus` (`versionCode=42`) | Local `assembleDebug` (default AGP debug signing) | `C=US, O=Android, CN=Android Debug` | `0d442eaf59e6e398313191ff15e71e7735e783ee8f1b41bccc9ee2eac41e76c9` |
+| Recovered phone standalone module (`scratch/spotifyplus-module-current.apk`, `scratch/spotify-920-work/scratch/phase1-installed-module.apk`) | `com.lenerd46.spotifyplus` (`versionCode=42`) | Pulled from phone (`2026-11-16`) | `C=US, O=Android, CN=Android Debug` | `0d442eaf59e6e398313191ff15e71e7735e783ee8f1b41bccc9ee2eac41e76c9` |
+| CI `SpotifyPlus-Debug-APK` (`imported-chat/recovered/deliverables/app-debug.apk` and every GitHub Actions `assembleDebug` run) | `com.lenerd46.spotifyplus` (`versionCode=42`) | Ephemeral `ubuntu-latest` runner `~/.android/debug.keystore` | `C=US, O=Android, CN=Android Debug` | `97f5c1528aa855d3ba33a4e572d7d433d54124de8217d04586a408c700bca012` (changes on every CI run) |
+| Local `app-release-unsigned.apk` (`scratch/integrate-920-main/app/build/outputs/apk/release/app-release-unsigned.apk`) | `com.lenerd46.spotifyplus` (`versionCode=42`) | Local `assembleRelease` without `SIGNING_KEYSTORE_FILE` | *(Unsigned — no v1/v2 signature)* | *(Unsigned; not directly installable)* |
+| CI `SpotifyPlus-Release-APK` (`app-release.apk` on `push` to `main`) | `com.lenerd46.spotifyplus` (`versionCode=42`) | `assembleRelease` with `secrets.SIGNING_KEYSTORE_BASE64` | *(Project release certificate in GitHub Actions secret)* | *(Key not present locally; `SIGNING_KEYSTORE_FILE` is unset)* |
+| Installed & patched Spotify host (`scratch/spotify-current-9.2.0.2053.apk`, `scratch/phase2-p1-device/spotify-original-9.2.0.2053-492-lspatched.apk`) | `com.spotify.music` (`9.2.0.2053`, `versionCode=148387875`) | Integrated LSPatch (`useManager: false`, `sigBypassLevel: 2`, `scratch/lspatch-field-id-fixed.jar`) | `CN=xiawanli, OU=aa, O=aa, L=aa, ST=aa, C=CN` | `c081890cf2a1adf13e56d7b50a4f3d8edb35b7c46d6ccc732dd997b7e433be1d` |
+
+### 2. Root Cause & Variant Selection Analysis
+
+1. **How signing is selected in `app/build.gradle` (`14`, `30–49`) and `.github/workflows/android.yml` (`95–100`, `138–163`):**
+   - `app/build.gradle` defines **no explicit `signingConfigs.debug`**, so `assembleDebug` always signs `app-debug.apk` with whichever machine-local `~/.android/debug.keystore` exists on the build host. Every GitHub Actions `ubuntu-latest` runner generates a brand-new random debug certificate (`SpotifyPlus-Debug-APK`), which mismatches both the phone's `0d442eaf...` workstation debug certificate and the CI Release certificate.
+   - `signingConfigs.release` is activated **only** when `SIGNING_KEYSTORE_FILE` (paired with `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, and `SIGNING_KEY_PASSWORD`) is set in the environment. On `push` to `main`, CI decodes `secrets.SIGNING_KEYSTORE_BASE64` into `spotifyplus-release.jks` and produces `SpotifyPlus-Release-APK` (`app-release.apk`). Locally, `SIGNING_KEYSTORE_FILE` is unset, so `assembleRelease` produces `app-release-unsigned.apk`.
+2. **Which APK actually updates the running phone installation:**
+   - **Active non-root integrated LSPatch host (`com.spotify.music`):** As confirmed by `assets/lspatch/config.json` in `scratch/phase2-p1-device/spotify-original-9.2.0.2053-492-lspatched.apk` (`"useManager": false`, `"sigBypassLevel": 2`), Spotify runs in **integrated/portable LSPatch mode** with the module embedded at `assets/lspatch/modules/com.lenerd46.spotifyplus.apk`. Installing `com.lenerd46.spotifyplus` (`app-debug.apk` or `app-release.apk`) standalone does **not** update the embedded module inside `com.spotify.music`, and `app-debug.apk` cannot update `com.spotify.music` (different package and signer). Updating the running integrated host in place (`adb install -r`, preserving all Spotify app data and logins) requires repatching `scratch/spotify-original-9.2.0.2053.apk` with `scratch/lspatch-field-id-fixed.jar --sigbypasslv 2 -m <arm64-module.apk>`, which signs the output `com.spotify.music` APK with LSPatch's `c081890cf2a1adf13e56d7b50a4f3d8edb35b7c46d6ccc732dd997b7e433be1d` certificate matching the installed `com.spotify.music` package.
+   - **Standalone `com.lenerd46.spotifyplus` package (if installed separately on the phone):**
+     - If the installed `com.lenerd46.spotifyplus` package was installed from CI's **`SpotifyPlus-Release-APK` (`app-release.apk`)**, **no** `app-debug.apk` (neither CI's ephemeral debug key nor this workstation's `0d442eaf...` debug key) can update it. Updating it in place requires `app-release.apk` signed with the project's release keystore (`SIGNING_KEYSTORE_BASE64` / `SIGNING_KEYSTORE_FILE`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`), which is **not present in this local workspace** (do not generate or substitute a replacement key).
+     - If the installed `com.lenerd46.spotifyplus` package is still the `2026-11-16` workstation build (`scratch/spotifyplus-module-current.apk`, SHA-256 `0d442eaf...`), a CI-downloaded `SpotifyPlus-Debug-APK` fails with a certificate mismatch (`97f5c152...`/ephemeral vs `0d442eaf...`), whereas a locally built `app-debug.apk` on this workstation matches `0d442eaf...`.
+3. **Safe Next Steps Before Device Testing (No Uninstall / No Data Clear):**
+   - Keep `app/build.gradle` signing configuration unchanged (do not generate or substitute a fake release keystore).
+   - Before any future phone install, verify the target APK's package name and SHA-256 signer digest offline with the command below:
+     - To update **integrated Spotify (`com.spotify.music`)** in place without clearing Spotify data: embed the verified ARM64 module APK into `scratch/spotify-original-9.2.0.2053.apk` with `scratch/lspatch-field-id-fixed.jar` (`--sigbypasslv 2`) and confirm the patched APK's outer signer SHA-256 equals `c081890cf2a1adf13e56d7b50a4f3d8edb35b7c46d6ccc732dd997b7e433be1d`.
+     - To update standalone **`com.lenerd46.spotifyplus`** if it is release-signed on the phone: use the CI `SpotifyPlus-Release-APK` built on `main` (or supply `SIGNING_KEYSTORE_FILE` and its credentials securely outside Git). If it is workstation-debug-signed (`0d442eaf...`), only a local build using `~/.android/debug.keystore` (`0d442eaf...`) matches; never use CI's `SpotifyPlus-Debug-APK` for in-place updates.
+
+### 3. Repeatable Non-Device Signing Verification Command
+
+Run in Windows PowerShell from the repository root (touches zero devices and exposes zero secrets):
+
+```powershell
+$apksigner = "scratch\android-sdk\build-tools\35.0.0\apksigner.bat"
+foreach ($candidate in @(
+  "app\build\outputs\apk\debug\app-debug.apk",
+  "scratch\spotifyplus-module-current.apk",
+  "scratch\spotify-current-9.2.0.2053.apk",
+  "scratch\phase2-p1-device\spotify-original-9.2.0.2053-492-lspatched.apk"
+)) {
+  if (Test-Path $candidate) {
+    Write-Host "=== $candidate ==="
+    & $apksigner verify --print-certs $candidate | Select-String "Signer #1 certificate (DN|SHA-256 digest)"
+  }
+}
+```
+
+## Review Focus
+
+1. **Duplicate track occurrences in Shuffle+ queue undo & order readback:** A queue with `[Song A (occ 0), Song A (occ 1), Song B (occ 2)]` must preserve both occurrences of `Song A` in `inversePermutation`, `previewUndo`, and `comparePlannedObservedOrder` without collapsing by URI. *(Pinned in Task 1: `tests/roadmap-discovery.test.mjs` & `tests/shuffle.test.mjs`)*
+2. **External playback / Connect queue modification before Shuffle+ Undo:** If the user or another Spotify Connect device advances the current song, inserts a queued song, or skips/removes an upcoming song after a queue shuffle, `previewUndo` must reject the undo before staging confirmation rather than overwriting external changes. *(Pinned in Task 1: `tests/roadmap-discovery.test.mjs`)*
+3. **Auto-skip cascade / manual seek bursts polluting `frequently_skipped` and radio scoring:** Rapid `< 2000 ms` skip-loop bursts (e.g., 3+ tracks auto-skipped within 6 seconds) and within-track seeks (`ListeningTracker.markSeek()`) must not mark tracks as intentionally skipped in `StatsBridge` or `buildLocalCollections`. *(Pinned in Task 2: `tests/roadmap-discovery.test.mjs`)*
+4. **URI-only / missing-metadata liked rows and recording variants in `recommendLocal`:** Candidate pools from fast Liked Songs snapshots (`metadataUnavailable: true`, `explicit: null`, `popularity: null`) must score cleanly without `NaN` or crashes, while Album/Deluxe/ISRC variants of seed or higher-ranked tracks are deduplicated and artist caps (`maxPerArtist`) are strictly enforced even on small/insufficient pools. *(Pinned in Task 2: `tests/roadmap-discovery.test.mjs`)*
+5. **SponsorBlock 4-hex SHA-256 prefix collisions, dynamic-ad duration drift, and undo re-skip loops:** `PodcastSponsorSegments` must drop colliding `videoID`s and non-`Spotify` service rows, drop segments whose `videoDuration` drifts beyond `±3000 ms` from live episode duration, merge gaps `<= 1000 ms`, enforce `>= 1000 ms` segment duration, and suppress a segment after `undoSkip` until the playhead exits `[startMs - 1500, endMs)` or the episode changes. *(Pinned in Task 4: `PodcastSponsorSegmentsTest.java`)*
+
+---
+
+## Phase 3 File Structure & Responsibilities
+
+- **Modify:** `PLAN.md` — Record Phase 2B deferral, APK signing diagnosis + non-device verification command, and Phase 3 task-by-task TDD blueprint.
+- **Modify:** `extensions/local-suite/shared/shuffle.mjs` — Add `inversePermutation`, `comparePlannedObservedOrder`, `ShuffleClient.prototype.lastOrderRecord`, `ShuffleClient.prototype.readbackOrder` (preferring atomic `ShufflePlus.readback()`), and `ShuffleClient.prototype.previewUndo` while keeping verified `ShuffleEngine` wire calls and `"shuffle-write-v1"` journal behavior intact.
+- **Modify:** `extensions/local-suite/tools/patch-shuffle-sdk.mjs` — Expose read-only `ShufflePlus.readback()` (`shuffleplus.readback`) on the API-2 SDK.
+- **Modify:** `app/src/main/java/com/lenerd46/spotifyplus/api2/ShufflePlusBridge.java` — Add read-only atomic `shuffleplus.readback` snapshot returning `currentUri`, `currentUid`, and `upcoming` with real `ContextTrack.provider()` (`"autoplay"`, `"queue"`, `"context"`) and `isQueued` without consuming tickets or mutating playback.
+- **Modify:** `tools/test_shuffle_engine.py` — Verify `shuffleplus.readback` returns atomic upcoming entries and `"autoplay"` tail providers with zero writes.
+- **Modify:** `extensions/local-suite/shared/stats.mjs` — Tag active `ListeningTracker` sessions with `seeked: true` when `markSeek()` fires during playback.
+- **Modify:** `extensions/local-suite/shared/suite-store.mjs` — Extend `StatsBridge.syncFromEvents` and `hydrateTracks` with burst-filtered, seek-safe `skipCount` without altering existing `count`/`lastPlayed`/`listenedMs` fields.
+- **Create:** `extensions/local-suite/shared/local-discovery.mjs` — Pure deterministic PRNG (`seededRng`), `@suite/discovery-prefs-v1` store (`DiscoveryPrefsStore`), opt-in explicit/version/artist-exclusion matcher (`matchesDiscoveryFilters`), six local collections (`buildLocalCollections`), and deterministic local taste/radio recommender (`recommendLocal`, `recommendLocalWithDiagnostics`) with `"why this track"` reasons and artist caps.
+- **Modify:** `extensions/local-suite/shared/ui.tsx` — Render optional `t.discoveryWhy` (`"Why: ..."`) and `t.collectionDetail` metadata lines inside `Results` cards.
+- **Modify:** `extensions/local-suite/apps/shuffle-plus/index.tsx` — Surface `"Inspect observed playback order"` (planned/skipped/observed summary), `"Preview undo last queue shuffle"` / `"Confirm undo queue shuffle"`, and `"radio"` (`Local Taste Radio`) mode with deterministic seed & artist-cap controls while keeping all existing controls and preflight layout invariants intact.
+- **Modify:** `extensions/local-suite/apps/playlist-plus/index.tsx` — Add Local Discovery & Smart Collections view selector (`Loaded collection`, `Local Taste Radio`, and all six local collections), opt-in explicit/version filter toggles (off by default), and user-managed artist exclusions.
+- **Modify:** `extensions/local-suite/apps/listening-stats/index.tsx` — Expose local smart collection views (`Highly rated`, `Frequently skipped`, `Long-unheard favorites`) alongside `Forgotten favorites` under `This device`.
+- **Modify:** `extensions/local-suite/shared/phase3-panel.tsx` — Add per-artist Discovery Exclusion toggle (`Exclude from Discovery` / `Include in Discovery`) synced through `@suite/discovery-prefs-v1`.
+- **Modify:** `extensions/local-suite/package.json` — Register `tests/roadmap-discovery.test.mjs` in `npm test`.
+- **Create:** `extensions/local-suite/tests/roadmap-discovery.test.mjs` — Regression tests for Shuffle+ readback/guarded undo, deterministic local radio, six local collections, opt-in filters, artist exclusions, burst-skip protection, and recording-variant deduplication.
+- **Modify:** `extensions/local-suite/tests/shuffle.test.mjs` — Focused unit coverage for `inversePermutation`, `comparePlannedObservedOrder`, and `ShuffleClient` guarded undo/readback interaction with `"shuffle-write-v1"`.
+- **Create:** `app/src/main/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegments.java` — Pure Java SponsorBlock protocol & state engine (`extractEpisodeId`, `hashPrefix`, `buildLookupUrl`, `parseSegments`, `usableSegments`, `nextSkip`, `undoSkip`, `EpisodeTracker`, `SegmentCache`).
+- **Create:** `app/src/main/java/com/lenerd46/spotifyplus/features/PodcastSponsorSkip.java` — Opt-in native `FeatureSheets` drawer page & playback observer (`spotifyplus_sponsorblock` preferences, external-request disclosure, cancellable OkHttp lookup, visible segments, manual skip via `MediaController`, undo skip, and device-gated automatic skip).
+- **Create:** `app/src/test/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegmentsTest.java` — JUnit 4 tests for all SponsorBlock parsing, validation, duration-drift, merge-gap, cache/cooldown, undo-suppression, and gated auto-skip invariants.
+- **Modify:** `app/src/main/java/com/lenerd46/spotifyplus/hooks/SleepTimerHook.java` — Initialize `PodcastSponsorSkip.initialize(context)` in an isolated `try/catch` beside `CustomSleepTimer.initialize(context)`.
+- **Modify:** `app/src/main/java/com/lenerd46/spotifyplus/api2/Api2Runtime.java` — Forward `PodcastSponsorSkip.onPlayerState(state)` safely in `onPlayerState` and bump `SUITE_SEED_REV` to `"phase3-discovery-shuffle-0.4.0"`.
+- **Modify:** `app/src/main/res/values/strings.xml` — Add SponsorBlock experimental UI strings.
+- **Modify:** `docs/ROADMAP_ACCEPTANCE.md` — Record Phase 2B deferral, APK signing diagnosis, Phase 3 verification results, and remaining on-device validation steps.
+
+---
+
+### Task 1: Shuffle+ Planned/Skipped/Observed Readback & Guarded Queue Undo (Item 16)
+
+**Files:**
+- Modify: `extensions/local-suite/shared/shuffle.mjs`
+- Modify: `extensions/local-suite/tests/shuffle.test.mjs`
+- Test: `extensions/local-suite/tests/roadmap-discovery.test.mjs`
+
+**Interfaces:**
+- Consumes: `ShufflePlus.capabilities()`, `ShufflePlus.previewQueue()`, `ShufflePlus.apply(ticket, order)`, `Player.getState()`, `Queue.get()`, `UpNext.get()`, `beginJournal` / `checkpointJournal` (`write-journal.mjs`).
+- Produces:
+  - `inversePermutation(order: number[]): number[]`
+  - `comparePlannedObservedOrder(planned: { mode: "queue" | "collection"; currentUri?: string | null; tracks: Array<{ uri: string; title?: string; artist?: string; occurrence?: number }> }, observed: { currentUri?: string | null; upcoming: Array<{ uri: string; uid?: string; title?: string; artist?: string; provider?: string; isQueued?: boolean }> }): OrderComparison`
+  - `ShuffleClient.prototype.lastOrderRecord(): ShuffleOrderRecord | null`
+  - `ShuffleClient.prototype.readbackOrder(job?: { cancelled?: boolean }): Promise<OrderComparison>`
+  - `ShuffleClient.prototype.previewUndo(job?: { cancelled?: boolean }): Promise<ShuffleUndoPlan>`
+
+- [ ] **Step 1: Write failing unit tests in `extensions/local-suite/tests/shuffle.test.mjs` and `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
+
+Test assertions covering:
+1. `inversePermutation([2, 0, 1])` returns `[1, 2, 0]`, restores duplicate-URI `[Song1#0, Song1#1, Song2#2]` occurrences in exact original order, and throws on out-of-range/duplicate indices.
+2. `comparePlannedObservedOrder` distinguishes `"confirmed"` (full prefix/window match with optional trailing `provider: "autoplay"` items), `"partial"` (identifies exact `skipped` planned positions when item #2 is missing before item #3, or `currentMatches === false`, or `unexpected` insertions), and `"unknown"` (when observed state is null/unavailable).
+3. `ShuffleClient.previewUndo`:
+   - After a confirmed `queue` shuffle, calls `ShufflePlus.previewQueue()` without mutating playback, verifies `capturedCurrentUri` and 1-for-1 upcoming URI match against `plannedTracks`, and produces a fresh single-use plan whose `apply()` restores exact pre-shuffle occurrence order and marks the undo record `undone: true`.
+   - Rejects undo when `needsReview()` is true (`phase: "unknown"`), when `mode === "collection"`, when `undone === true`, when `Player.getState().trackUri` changed externally, or when an external device/user added, removed, or reordered any upcoming song.
+   - Best-effort `"shuffle-history-v1"` persistence never breaks `"shuffle-write-v1"` checkpoint failure handling.
+
+- [ ] **Step 2: Run focused Shuffle+ tests to verify RED failure**
+
+Run: `node --test extensions/local-suite/tests/shuffle.test.mjs extensions/local-suite/tests/roadmap-discovery.test.mjs`
+Expected: FAIL with missing exports `inversePermutation` / `comparePlannedObservedOrder` / `previewUndo`.
+
+- [ ] **Step 3: Implement readback comparison and guarded undo in `extensions/local-suite/shared/shuffle.mjs`**
+
+Preserve existing Fisher-Yates `permutation`, `shuffleTracks`, `playbackRange`, `safeDiagnostics`, and `"shuffle-write-v1"` journal semantics. Retain `originalTracks` (with 0-based `occurrence`) on `ShuffleClient.queue()` plans; after `checkpointJournal` marks `"shuffle-write-v1"` `"complete"`, best-effort save bounded `"shuffle-history-v1"` (capping stored track rows to `SHUFFLE_LIMIT` compact `{ uri, title, artist, occurrence }` entries). Implement `readbackOrder(job)` (reading live current track + upcoming entries via `Queue.get()` / `UpNext.get()`, or `ShufflePlus.previewQueue()` when `Queue`/`UpNext` are absent, without sending any write) and `previewUndo(job)`.
+
+- [ ] **Step 4: Run focused Shuffle+ tests to verify GREEN**
+
+Run: `node --test extensions/local-suite/tests/shuffle.test.mjs extensions/local-suite/tests/roadmap-discovery.test.mjs`
+Expected: PASS (0 failures).
+
+---
+
+### Task 2: Deterministic Local Discovery, Six Collections, Filters & Exclusions Engine (Items 17 & 18)
+
+**Files:**
+- Modify: `extensions/local-suite/shared/suite-store.mjs`
+- Create: `extensions/local-suite/shared/local-discovery.mjs`
+- Modify: `extensions/local-suite/package.json`
+- Test: `extensions/local-suite/tests/roadmap-discovery.test.mjs`
+
+**Interfaces:**
+- Consumes: `clean`, `finite`, `genreTags`, `normalizeTrack`, `normalizeTitleArtistKey` (`model.mjs`); `KEYWORD_PRESETS`, `extractTrackArtists` (`smart-skip.mjs`); `RatingsStore`, `StatsBridge`, `BookmarksStore` (`suite-store.mjs`).
+- Produces (`extensions/local-suite/shared/local-discovery.mjs`):
+  - `DISCOVERY_PREFS_KEY = "@suite/discovery-prefs-v1"`
+  - `LOCAL_COLLECTION_IDS` (`["unplayed_saves", "rediscoveries", "highly_rated", "frequently_skipped", "bookmarks", "long_unheard_favorites"]`)
+  - `seededRng(seed?: string | number): () => number`
+  - `DiscoveryPrefsStore` (`readState()`, `writeState(patch)`, `setExplicitFilter(mode)`, `toggleVersionFilter(presetId, enabled)`, `excludeArtist(artist)`, `includeArtist(keyOrName)`, `setMaxPerArtist(limit)`)
+  - `matchesDiscoveryFilters(track, prefs, smartSkipState?): { allowed: boolean; reason: string }`
+  - `buildLocalCollections(input: CollectionInput): Record<string, any[]>`
+  - `recommendLocal(input: DiscoveryInput): Recommendation[]`
+  - `recommendLocalWithDiagnostics(input: DiscoveryInput): { recommendations: Recommendation[]; poolSize: number; eligibleCount: number; variantDedupedCount: number; artistCappedCount: number; insufficientPool: boolean }`
+
+- [ ] **Step 1: Write failing tests in `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
+
+Test assertions covering:
+1. `seededRng("seed-alpha")` produces identical sequences across calls and distinct sequences for `"seed-beta"`.
+2. `StatsBridge.syncFromEvents` counts intentional short non-qualifying sessions (`!play && listenedMs < 30000`) in `skipCount`, ignores manual-seek single-track sessions from `ListeningTracker`, and ignores rapid auto-skip cascades (3+ consecutive `< 2000 ms` sessions within 6 seconds).
+3. `recommendLocal(input)`:
+   - Uses all six local signal families (`history`, `likes`, `playlists`, `genres`, `recency`, `popularity`), emits non-empty `"why this track"` `reasons` and `why` text plus numeric `scoreBreakdown`, and produces identical ordering for identical `(input, seed, nowMs)`.
+   - Enforces `maxPerArtist` (e.g. `2`), avoids back-to-back same-artist placement when alternatives exist, deduplicates recording variants (`isrc` and `normalizeTitleArtistKey`), excludes seed tracks and their recording variants, handles URI-only `metadataUnavailable` rows without `NaN`, and returns partial non-throwing results when the eligible pool is smaller than `limit`.
+4. `buildLocalCollections(input)` populates all six collections (`unplayed_saves`, `rediscoveries`, `highly_rated`, `frequently_skipped`, `bookmarks`, `long_unheard_favorites`) with accurate membership boundaries and respects opt-in `explicitFilter` (`"off"` default vs `"hide-explicit"` vs `"clean-only"`), opt-in `excludedVersionPresets` (never false-matching `"Alive"` or `"Live Forever"`), and user-managed `excludedArtists`.
+
+- [ ] **Step 2: Run discovery tests to verify RED failure**
+
+Run: `node --test extensions/local-suite/tests/roadmap-discovery.test.mjs`
+Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../shared/local-discovery.mjs`.
+
+- [ ] **Step 3: Implement burst-safe `skipCount` in `suite-store.mjs` and create `local-discovery.mjs` + register test in `package.json`**
+
+Keep all default filters opt-in (`explicitFilter: "off"`, `excludedVersionPresets: {}`, `excludedArtists: {}`, `maxPerArtist: 2`). Ensure `StatsBridge.syncFromEvents` preserves backward-compatible summary shape while adding `skipCount`, and `hydrateTracks` populates `skipCount`. Add `tests/roadmap-discovery.test.mjs` to `extensions/local-suite/package.json` `"test"`.
+
+- [ ] **Step 4: Run discovery and suite unit tests to verify GREEN**
+
+Run: `npm.cmd --prefix extensions/local-suite test`
+Expected: PASS across all unit test files including `roadmap-discovery.test.mjs`.
+
+---
+
+### Task 3: Extension UI Integration for Shuffle+, Playlist Plus, Listening Stats & Queue/Bookmarks+ (Items 16–18)
+
+**Files:**
+- Modify: `extensions/local-suite/shared/ui.tsx`
+- Modify: `extensions/local-suite/apps/shuffle-plus/index.tsx`
+- Modify: `extensions/local-suite/apps/playlist-plus/index.tsx`
+- Modify: `extensions/local-suite/apps/listening-stats/index.tsx`
+- Modify: `extensions/local-suite/shared/phase3-panel.tsx`
+- Test: `extensions/local-suite/tests/roadmap-discovery.test.mjs` (plus `shuffle-host.test.mjs`, `host-preflight.test.mjs`, `phase3-overlay-preflight.test.mjs`)
+
+**Interfaces:**
+- Consumes: Task 1 `ShuffleClient` (`readbackOrder`, `previewUndo`, `lastOrderRecord`) and Task 2 `local-discovery.mjs` (`DiscoveryPrefsStore`, `buildLocalCollections`, `recommendLocalWithDiagnostics`, `VERSION_FILTER_IDS`).
+- Produces:
+  - `Results` (`ui.tsx`) displays `Why: {t.discoveryWhy}` and optional `t.collectionDetail` when present on a track row.
+  - `Shuffle+` (`apps/shuffle-plus/index.tsx`) adds `"radio"` (`Local Taste Radio`) mode with seed & artist-cap controls, `"Inspect observed playback order"` readback panel (showing planned/skipped/observed counts and rows), and `"Preview undo last queue shuffle"` -> `"Confirm undo queue shuffle"`, without performing extra API calls on mount or shifting controls below the 40-track preview list.
+  - `Playlist Plus` (`apps/playlist-plus/index.tsx`) adds Discovery view selector (`Loaded collection`, `Local Taste Radio`, and the six local collections), opt-in explicit/version filter toggles, and user-managed excluded-artist add/remove controls.
+  - `Listening Stats` (`apps/listening-stats/index.tsx`) adds local collection views (`Highly rated`, `Frequently skipped`, `Long-unheard favorites`) beside `Forgotten favorites (30d+)`.
+  - `Phase3Panel` (`shared/phase3-panel.tsx`) adds per-artist `Exclude from Discovery` / `Include in Discovery` buttons synced with `@suite/discovery-prefs-v1`.
+
+- [ ] **Step 1: Add UI/integration assertions and verify TypeScript & host preflight requirements**
+
+Add integration test cases in `extensions/local-suite/tests/roadmap-discovery.test.mjs` verifying end-to-end state flow across shared `@suite/*` storage (excluding an artist in `DiscoveryPrefsStore` immediately filters both `Playlist Plus` collection/radio projections and `Shuffle+` radio ordering; `Results`-compatible track projection carries `discoveryWhy`).
+
+- [ ] **Step 2: Run test to verify RED failure before UI projection helper / wiring**
+
+Run: `node --test extensions/local-suite/tests/roadmap-discovery.test.mjs`
+Expected: FAIL on missing UI projection / cross-app helper assertion.
+
+- [ ] **Step 3: Implement UI updates in `ui.tsx`, `shuffle-plus/index.tsx`, `playlist-plus/index.tsx`, `listening-stats/index.tsx`, and `phase3-panel.tsx`**
+
+Ensure zero network or sync bridge calls run unprompted on component mount so all existing preflight harnesses (`host-preflight.test.mjs`, `shuffle-host.test.mjs`, `phase3-overlay-preflight.test.mjs`) pass unmodified.
+
+- [ ] **Step 4: Run `typecheck`, `test`, `build`, and `preflight` (once SDK is linked)**
+
+Run: `npm.cmd --prefix extensions/local-suite test`
+Expected: PASS.
+
+---
+
+### Task 4: Experimental Podcast SponsorBlock Parser, Cache, Manual Skip/Undo & Gated Auto-Skip (Item 19)
+
+**Files:**
+- Create: `app/src/main/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegments.java`
+- Create: `app/src/main/java/com/lenerd46/spotifyplus/features/PodcastSponsorSkip.java`
+- Create: `app/src/test/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegmentsTest.java`
+- Modify: `app/src/main/java/com/lenerd46/spotifyplus/hooks/SleepTimerHook.java`
+- Modify: `app/src/main/java/com/lenerd46/spotifyplus/api2/Api2Runtime.java`
+- Modify: `app/src/main/res/values/strings.xml`
+
+**Interfaces:**
+- Consumes: `com.google.gson.JsonParser`, `okhttp3.OkHttpClient`, `android.media.session.MediaController`, `FeatureSheets`, `RemoveCreateButtonHook.registerSideButton`, `Api2Runtime.onPlayerState`.
+- Produces (`PodcastSponsorSegments.java`):
+  - `extractEpisodeId(String uriOrUrl): String` (22-char base62 ID for `spotify:episode:` / `open.spotify.com/episode/` only; `null` for tracks, music videos, ads, malformed IDs)
+  - `hashPrefix(String episodeId): String` (4 lowercase SHA-256 hex chars)
+  - `buildLookupUrl(String baseUrl, String episodeId, Set<String> categories): String`
+  - `parseSegments(String jsonBody, String expectedEpisodeId): List<Segment>`
+  - `usableSegments(List<Segment> segments, long episodeDurationMs, Set<String> categories): List<Segment>` (`±3000 ms` duration tolerance, `1000 ms` minimum segment, `1000 ms` merge gap)
+  - `nextSkip(long positionMs, List<Segment> usableSegments, Set<String> suppressedKeys): Optional<SkipDecision>`
+  - `EpisodeTracker` (`onPosition(String episodeId, long positionMs)`, `recordAppliedSkip(SkipDecision decision, long nowMs)`, `undoSkip(long nowMs)`, `evaluateAutoSkip(...)`)
+  - `SegmentCache` (bounded 64-entry LRU; HTTP 404 cached as empty success; transient failures retry after `60_000 ms`)
+
+- [ ] **Step 1: Write failing JUnit 4 test suite in `app/src/test/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegmentsTest.java`**
+
+Test assertions covering:
+1. `extractEpisodeId` accepts valid episode URIs/URLs (including `intl-*` paths) and rejects `spotify:track:*`, music videos, `spotify:ad:*`, and wrong-length IDs.
+2. `hashPrefix` returns exact 4-char lowercase SHA-256 hex prefix; `buildLookupUrl` sends only `<base>/<4-hex>?service=Spotify&categories=[...]` with zero auth/account parameters.
+3. `parseSegments` rejects colliding `videoID` entries sharing the 4-hex prefix, rejects `service: "YouTube"`, ignores non-`"skip"` action types and `votes <= -2`, and handles malformed/empty JSON without throwing unchecked crashes (returns empty or typed `ParseException`).
+4. `usableSegments` drops segments with `|videoDurationMs - episodeDurationMs| > 3000`, drops `< 1000 ms` segments, clamps `endMs` within `episodeDurationMs` when within tolerance, and merges overlapping or `<= 1000 ms`-gap segments.
+5. `EpisodeTracker` + `nextSkip` + `undoSkip`: applying a skip records `fromPositionMs`; calling `undoSkip` returns `fromPositionMs` and suppresses that segment while the playhead stays inside `[startMs - 1500, endMs)`, re-enabling it only after the playhead exits the segment or `episodeId` changes; rapid seek cooldown prevents seek loops; `evaluateAutoSkip` stays false whenever `hostSeekVerified == false`, `autoSkipOptIn == false`, paused, buffering, or in an ad.
+6. `SegmentCache` caches HTTP 404 as definitive empty segments and enforces a `60_000 ms` cooldown on transient failures before permitting a retry.
+
+- [ ] **Step 2: Prepare API-2 generated sources (if not yet generated in root) and run JUnit test to verify RED failure**
+
+Run: `.\gradlew.bat :app:testDebugUnitTest --tests "com.lenerd46.spotifyplus.features.PodcastSponsorSegmentsTest" --no-daemon`
+Expected: FAIL (compilation error: `PodcastSponsorSegments` does not exist).
+
+- [ ] **Step 3: Implement `PodcastSponsorSegments.java`, `PodcastSponsorSkip.java`, strings, and guarded hooks in `SleepTimerHook.java` & `Api2Runtime.java`**
+
+Store preferences in `"spotifyplus_sponsorblock"` (automatically covered by `StorageBackupHelper`). Default `enabled = false` and `autoSkipOptIn = false`; keep `HOST_SEEK_DEVICE_VERIFIED = false` so zero automatic seeks run until Spotify `9.2.0.2053` seek is validated on device. Cancel in-flight OkHttp calls on episode switch or disable. Bump `Api2Runtime.SUITE_SEED_REV` to `"phase3-discovery-shuffle-0.4.0"`.
+
+- [ ] **Step 4: Run `PodcastSponsorSegmentsTest` and full `:app:testDebugUnitTest` to verify GREEN**
+
+Run: `.\gradlew.bat :app:testDebugUnitTest --no-daemon`
+Expected: BUILD SUCCESSFUL (all unit tests pass).
+
+---
+
+### Task 5: End-to-End Offline Validation, Packaging & Signing Verification, Acceptance Record & Code Review
+
+**Files:**
+- Modify: `docs/ROADMAP_ACCEPTANCE.md`
+
+**Interfaces:**
+- Consumes: All Phase 3 modules, tests, Python verifiers, Gradle debug/release builds, and `apksigner`.
+- Produces: Verified ARM64 `app-debug.apk`, `app-release-unsigned.apk`, local-suite bundles, updated `docs/ROADMAP_ACCEPTANCE.md`, and independent subagent code-review signoff.
+
+- [ ] **Step 1: Run complete extension, Python, Gradle, APK verifier, and non-device certificate checks**
+
+```powershell
+$env:ANDROID_SDK_ROOT = (Resolve-Path "scratch\android-sdk").Path
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+python tools/prepare_api2.py --binary-inputs scratch\integrate-920-main\.api2-cache\runtime-inputs\runtime-inputs.zip
+npm.cmd --prefix extensions/local-suite run check
+npm.cmd --prefix extensions/local-suite run check:storage-probe
+python -m unittest discover -s tools -p "test_*.py"
+.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
+python tools/verify_module_apk.py app/build/outputs/apk/debug/app-debug.apk
+python tools/verify_api2_assets.py app/build/outputs/apk/debug/app-debug.apk
+python tools/verify_variant_addon.py app/build/outputs/apk/debug/app-debug.apk --variant debug
+python tools/verify_module_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
+python tools/verify_api2_assets.py app/build/outputs/apk/release/app-release-unsigned.apk
+python tools/verify_variant_addon.py app/build/outputs/apk/release/app-release-unsigned.apk --variant release
+& "scratch\android-sdk\build-tools\35.0.0\apksigner.bat" verify --print-certs app\build\outputs\apk\debug\app-debug.apk
+```
+
+Expected: Every test suite, TypeScript check, production-loader preflight, Python verifier, and Gradle assembly exits `0`.
+
+- [ ] **Step 2: Update `docs/ROADMAP_ACCEPTANCE.md` with Phase 2B deferral, APK signing diagnosis, Phase 3 offline evidence, and exact remaining device validation steps**
+
+Record exact passing counts and list the manual phone checks required after repatching Spotify `9.2.0.2053` with `scratch/lspatch-field-id-fixed.jar` (Shuffle+ readback & queue undo, local radio & six collections, Spotify 9.2 seek check, and SponsorBlock manual skip/undo before enabling automatic skip).
+
+- [ ] **Step 3: Request independent code review subagent (`requesting-code-review`)**
+
+Dispatch read-only review subagent against the working-tree diff (`git status` + `git diff`) and `PLAN.md` (including `Review Focus`). Fix any Critical or Important findings via RED→GREEN TDD and re-run the full verification suite.
+
+

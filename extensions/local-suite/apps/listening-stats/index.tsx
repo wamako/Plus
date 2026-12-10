@@ -5,6 +5,7 @@ import { DataClient } from "../../shared/data.mjs";
 import { normalizeTrack, csv } from "../../shared/model.mjs";
 import { ListeningTracker, aggregate, playsCsv } from "../../shared/stats.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
+import { LOCAL_COLLECTION_LABELS, projectDiscoveryView } from "../../shared/local-discovery.mjs";
 import {
   Page,
   Label,
@@ -113,11 +114,20 @@ function App() {
         : [],
     [provider, kind, tick, active, ratingTick],
   );
+  const smartCollectionRows = useMemo(
+    () =>
+      provider === "local" && ["highly_rated", "frequently_skipped", "long_unheard_favorites"].includes(kind)
+        ? projectDiscoveryView(S.Platform.Storage, [], { view: kind, nowMs: Date.now() }).tracks.slice(0, 50)
+        : [],
+    [provider, kind, tick, active, ratingTick],
+  );
   const rows =
     provider === "local"
       ? kind === "forgotten"
         ? forgottenRows
-        : ((stats as any)[kind] || []).slice(0, 50)
+        : ["highly_rated", "frequently_skipped", "long_unheard_favorites"].includes(kind)
+          ? smartCollectionRows
+          : ((stats as any)[kind] || []).slice(0, 50)
       : remote || [];
   function exportData(json: boolean) {
     try {
@@ -175,7 +185,7 @@ function App() {
         onChange={(v) =>
           update(() => {
             setProvider(v);
-            if (v !== "local" && kind === "forgotten") setKind("tracks");
+            if (v !== "local" && ["forgotten", "highly_rated", "frequently_skipped", "long_unheard_favorites"].includes(kind)) setKind("tracks");
           })
         }
         items={[
@@ -201,7 +211,12 @@ function App() {
           ["artists", "Top artists"],
           ["albums", "Top albums"],
           ...(provider === "local"
-            ? ([["forgotten", "Forgotten favorites (30d+)"]] as [string, string][])
+            ? ([
+                ["forgotten", "Forgotten favorites (30d+)"],
+                ["highly_rated", "Highly rated (8★+)"],
+                ["frequently_skipped", "Frequently skipped"],
+                ["long_unheard_favorites", "Long-unheard (45d+)"],
+              ] as [string, string][])
             : []),
         ]}
       />
@@ -294,7 +309,9 @@ function App() {
       )}
       <Status task={task} />
       <Label large>
-        {kind === "forgotten" ? "Forgotten favorites (30+ days since last play)" : `Top ${kind}`}
+        {kind === "forgotten"
+          ? "Forgotten favorites (30+ days since last play)"
+          : (LOCAL_COLLECTION_LABELS as Record<string, string>)[kind] || `Top ${kind}`}
       </Label>
       {rows.length ? (
         rows.map((row: any, i: number) => {
@@ -303,6 +320,12 @@ function App() {
             (row.uri && /^spotify:track:/.test(row.uri)
               ? ratingsStore.get(row.uri)
               : null);
+          const playCount = row.count ?? row.playCount;
+          const isCollectionKind =
+            kind === "forgotten" ||
+            kind === "highly_rated" ||
+            kind === "frequently_skipped" ||
+            kind === "long_unheard_favorites";
           return (
             <View
               key={`${row.uri || row.title}:${i}`}
@@ -319,20 +342,23 @@ function App() {
               <Label muted>
                 {row.artist}
                 {row.artist ? " · " : ""}
-                {row.count == null
+                {playCount == null
                   ? "Play count not supplied"
-                  : `${row.count} plays`}
+                  : `${playCount} plays`}
                 {row.listenedMs == null ? "" : ` · ${minutes(row.listenedMs)}`}
                 {rating != null ? ` · ★ ${rating}/10` : ""}
                 {row.daysAgo != null ? ` · ${row.daysAgo}d ago` : ""}
               </Label>
+              {row.collectionDetail ? (
+                <Label muted>{row.collectionDetail}</Label>
+              ) : null}
               {row.uri ? (
                 <View>
                   <Button
                     title="Open in Spotify"
                     onPress={() => S.Navigation.openSpotify(row.uri)}
                   />
-                  {kind === "forgotten" ? (
+                  {isCollectionKind ? (
                     <Button
                       title="Queue track"
                       onPress={() => {
@@ -364,7 +390,13 @@ function App() {
           {provider === "local"
             ? kind === "forgotten"
               ? "No forgotten favorites yet. Rate tracks 7★+ or build local play history over 30 days."
-              : "No recorded listening in this range yet. Enable tracking and play music."
+              : kind === "highly_rated"
+                ? "No tracks rated 8★+ yet. Rate songs in Listening Stats, Playlist Plus, or Queue & Bookmarks+."
+                : kind === "frequently_skipped"
+                  ? "No frequently skipped songs recorded yet."
+                  : kind === "long_unheard_favorites"
+                    ? "No long-unheard favorites (45+ days) yet."
+                    : "No recorded listening in this range yet. Enable tracking and play music."
             : "Fetch a ranking to display results."}
         </Label>
       )}

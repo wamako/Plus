@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {permutation,shuffleTracks,ShuffleClient,shuffleError,safeDiagnostics,playbackRange,mismatchSummary} from '../shared/shuffle.mjs';
+import {permutation,inversePermutation,comparePlannedObservedOrder,shuffleTracks,ShuffleClient,shuffleError,safeDiagnostics,playbackRange,mismatchSummary} from '../shared/shuffle.mjs';
 const uri=n=>'spotify:track:'+String(n).padStart(22,'0');
 const tracks=[1,1,2].map((n,i)=>({uri:uri(n),title:'Song '+n,artist:'Artist',occurrence:i}));
 const ticket='12345678-1234-1234-1234-123456789abc';
@@ -149,4 +149,13 @@ test('mismatch evidence remains redacted and never relabels a mismatch as succes
  assert.match(mismatchSummary(report),/does not establish/);
  assert.equal(mismatchSummary({...report,firstMismatchUpcomingPosition:0}),"");
  assert.equal(safeDiagnostics({...report,mismatchProvider:'private',mismatchItemKind:'secret'}).mismatchProvider,undefined);
+});
+test('best-effort history persistence failure never invalidates a confirmed shuffle journal',async()=>{
+ const f=fixture(),p=await f.client.queue({},()=>0);
+ assert.deepEqual(inversePermutation(p.order).map(i=>p.tracks[i].uri),tracks.map(t=>t.uri));
+ const set=f.api.Platform.Storage.set;
+ f.api.Platform.Storage.set=(key,value)=>{if(key==='shuffle-history-v1')throw new Error('quota');set(key,value);};
+ await f.client.apply(p,'ok','ok',{});
+ assert.equal(f.client.previous().phase,'complete');
+ assert.equal(comparePlannedObservedOrder({mode:'queue',tracks:p.tracks},{upcoming:p.tracks}).status,'confirmed');
 });

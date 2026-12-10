@@ -16,6 +16,8 @@ if (!source.includes("    ShufflePlus: {")) {
         diagnostics(): Promise<unknown>;
         /** Copies Shuffle+ diagnostics to the system clipboard. */
         copyDiagnostics(): Promise<boolean>;
+        /** Reads an atomic non-mutating snapshot of the current song and upcoming queue with provider labels. */
+        readback(): Promise<unknown>;
         /** Reads a preview snapshot of the current Up next queue. */
         previewQueue(): Promise<unknown>;
         /** Validates and prepares a reorder ticket for the given context and track URIs. */
@@ -27,6 +29,7 @@ if (!source.includes("    ShufflePlus: {")) {
                 capabilities: () => runtime.requestApi('shuffleplus.capabilities'),
                 diagnostics: () => runtime.requestApi('shuffleplus.diagnostics'),
                 copyDiagnostics: () => runtime.requestApi('shuffleplus.copyDiagnostics'),
+                readback: () => runtime.requestApi('shuffleplus.readback'),
                 previewQueue: () => runtime.requestApi('shuffleplus.queue'),
                 prepare: (context, uris) => runtime.requestApi('shuffleplus.prepare', { context, uris }),
                 apply: (ticket, order) => runtime.requestApi('shuffleplus.apply', { ticket, order }),
@@ -75,6 +78,13 @@ if (!source.includes("    LikedSongs: {")) {
                 read: args => runtime.requestApi('liked.read', args),
             },
 ${factory}`);
+  fs.writeFileSync(file, source);
+}
+
+source = fs.readFileSync(file, "utf8");
+if (!source.includes("        readback(): Promise<unknown>;")) {
+  source = source.replace("        copyDiagnostics(): Promise<boolean>;", "        copyDiagnostics(): Promise<boolean>;\n        readback(): Promise<unknown>;");
+  source = source.replace("                copyDiagnostics: () => runtime.requestApi('shuffleplus.copyDiagnostics'),", "                copyDiagnostics: () => runtime.requestApi('shuffleplus.copyDiagnostics'),\n                readback: () => runtime.requestApi('shuffleplus.readback'),");
   fs.writeFileSync(file, source);
 }
 

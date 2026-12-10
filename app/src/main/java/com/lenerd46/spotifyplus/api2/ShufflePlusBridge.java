@@ -18,6 +18,7 @@ public final class ShufflePlusBridge {
     public static synchronized Object execute(ClassLoader loader,String operation,JSONObject args) throws Exception {
         if(operation.equals("shuffleplus.diagnostics")) return report();
         if(operation.equals("shuffleplus.copyDiagnostics")) return !lastReport.isEmpty()&&ShuffleDiagnosticsUi.copy(report().toString());
+        if(operation.equals("shuffleplus.readback")) return new NativeBackend(loader).readback();
         if(operation.equals("shuffleplus.capabilities")) return new JSONObject().put("queueMode","native-editor-options").put("version",1).put("host",com.lenerd46.spotifyplus.BuildConfig.SHUFFLE_HOST).put("queueRevision","observer-initial-cas").put("queueEntryProvider","native-factory-default").put("observerReadiness","await-initial-state").put("collectionVerification","provider-aware-autoplay").put("collectionMode","first-track-explicit-queue").put("route","native-play-and-setqueue").put("playerReady",PlayerHook.contextPlayer!=null).put("binding",PlayerHook.playBinding).put("limit",ShuffleEngine.LIMIT);
         if(engine==null || engineLoader!=loader) {
             engineLoader=loader;
@@ -65,6 +66,35 @@ public final class ShufflePlusBridge {
         final ClassLoader loader;
         NativeBackend(ClassLoader loader){this.loader=loader;}
         public ShuffleEngine.Snapshot read() {return read(5L);}
+        JSONObject readback() throws Exception {
+            ShuffleEngine.Snapshot snap=read();
+            Object cur=currentFromOptional(snap.current);
+            String currentUri=cur!=null?String.valueOf(call(cur,"uri")):"";
+            String currentUid=cur!=null?String.valueOf(call(cur,"uid")):"";
+            JSONArray upcoming=new JSONArray();
+            for(ShuffleEngine.Item item:snap.next) {
+                Object nt=item.nativeTrack;
+                String uid=String.valueOf(call(nt,"uid"));
+                Object rawProvObj=call(nt,"provider");
+                String rawProvider=rawProvObj==null?"":String.valueOf(rawProvObj);
+                Map<?,?> md=(Map<?,?>)call(nt,"metadata");
+                boolean manuallyQueued=md!=null&&Boolean.parseBoolean(String.valueOf(md.get("is_queued")));
+                boolean isQueued=manuallyQueued||"queue".equals(rawProvider);
+                String provider=isQueued?"queue":("autoplay".equals(rawProvider)?"autoplay":("context".equals(rawProvider)||rawProvider.isEmpty()?"context":rawProvider));
+                upcoming.put(new JSONObject()
+                        .put("uri",item.uri)
+                        .put("uid",uid)
+                        .put("title",item.title)
+                        .put("artist",item.artist)
+                        .put("provider",provider)
+                        .put("isQueued",isQueued));
+            }
+            return new JSONObject()
+                    .put("revision",snap.revision)
+                    .put("currentUri",currentUri)
+                    .put("currentUid",currentUid)
+                    .put("upcoming",upcoming);
+        }
         private ShuffleEngine.Snapshot read(long seconds) {return read(seconds,TimeUnit.SECONDS);}
         private ShuffleEngine.Snapshot read(long timeout,TimeUnit unit) {
             try {

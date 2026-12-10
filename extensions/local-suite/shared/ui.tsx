@@ -338,6 +338,8 @@ export function Results({
           {t.metadataUnavailable ? (
             <Label muted>{t.metadataStatus || "Metadata unavailable"}. Saved URI retained: {t.uri}</Label>
           ) : null}
+          {t.discoveryWhy ? <Label muted>Why: {t.discoveryWhy}</Label> : null}
+          {t.collectionDetail ? <Label muted>{t.collectionDetail}</Label> : null}
           {t.genreStatus ? <Label muted>{t.genreStatus}</Label> : null}
           {t.genreSource ? (
             <Label muted>

@@ -11,6 +11,7 @@ export class ListeningTracker {
   }
   markSeek() {
     this.seek = true;
+    if (this.active) this.active.seeked = true;
   }
   sample(sample, now) {
     const previous = this.previous,
@@ -47,6 +48,8 @@ export class ListeningTracker {
       this.data.events.push(this.active);
       if (this.data.events.length > 10000)
         this.data.events.splice(0, this.data.events.length - 10000);
+    } else if (this.active && this.seek) {
+      this.active.seeked = true;
     } else if (
       this.active &&
       previous.playing &&

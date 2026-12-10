@@ -438,5 +438,8 @@
     <string name="lyrics_keep_screen_on_desc">Prevent display sleep while the lyrics overlay is open.</string>
     <string name="strip_share_tracking_title">Strip share tracking (?si=)</string>
     <string name="strip_share_tracking_desc">Clean Spotify tracking parameters (?si=, utm_*) when sharing or copying links.</string>
+    <string name="sponsorblock_title">Podcast SponsorBlock (Experimental)</string>
+    <string name="sponsorblock_privacy_disclosure">Opt-in only. Sends only a 4-character SHA-256 hash prefix of podcast episode IDs with service=Spotify to sponsor.ajay.app. Never sends Spotify tokens, account identifiers, or music track IDs.</string>
+    <string name="sponsorblock_auto_skip_gated_notice">Automatic skip remains gated off pending Spotify 9.2.0.2053 live seek validation on device. Manual segment view, Skip, and Undo Skip are available.</string>
     <string name="module_description">Enhance Spotify with cool stuff</string>
 </resources>

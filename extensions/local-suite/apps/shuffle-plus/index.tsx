@@ -6,19 +6,31 @@ import { DataClient, formatLikedLoadTiming } from "../../shared/data.mjs";
 import { ShuffleClient, shuffleTracks, playbackRange, SHUFFLE_LIMIT } from "../../shared/shuffle.mjs";
 import { applyRecoveredMetadata, smartShuffle, weightedForgottenShuffle } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
+import { projectDiscoveryView } from "../../shared/local-discovery.mjs";
 import { LIKED_URI } from "../../shared/liked-songs.mjs";
 import { Page, Label, Field, Button, Choices, Results, useTask, Status, initialUri, currentContext, register, useLikedSource, LikedSongsSource } from "../../shared/ui";
 const dataClient = new DataClient(S), shuffleClient = new ShuffleClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage), statsBridge = new StatsBridge(S.Platform.Storage);
-function orderTracks(list: any[], mode: string) {
+function orderTracks(list: any[], mode: string, radioSeed = "shuffle-radio-1", artistCap = 2) {
   if (mode === "artist") return smartShuffle(list);
   if (mode === "forgotten") return weightedForgottenShuffle(statsBridge.hydrateTracks(list, ratingsStore));
+  if (mode === "radio") {
+    return projectDiscoveryView(S.Platform.Storage, list, {
+      view: "radio",
+      seed: radioSeed,
+      maxPerArtist: artistCap,
+      limit: Math.max(1, list.length),
+    }).tracks;
+  }
   return shuffleTracks(list);
 }
 function App() {
   const [uri, setUri] = useState(initialUri), input = useRef(uri),
     [data, setData] = useState<any>(null), [tracks, setTracks] = useState<any[]>([]),
     [shuffleMode, setShuffleMode] = useState("fisher"),
+    [radioSeed, setRadioSeed] = useState("radio-1"),
+    [artistCap, setArtistCap] = useState("2"),
+    [orderReadback, setOrderReadback] = useState<any>(null),
     [part, setPart] = useState(0), [rangeSize, setRangeSize] = useState(SHUFFLE_LIMIT), [plan, setPlan] = useState<any>(null),
     [confirmation, setConfirmation] = useState<string | null>(null),
     [reviewed, setReviewed] = useState(0), [outcome, setOutcome] = useState(""), [runtime, setRuntime] = useState(""),
@@ -28,6 +40,8 @@ function App() {
   const range = playbackRange(tracks.length, rangeSize, part),
     selected = data?.mode === "queue" ? tracks : tracks.slice(range.from, range.to),
     needsReview = shuffleClient.needsReview(),
+    lastHistory = shuffleClient.lastOrderRecord(),
+    canUndoQueue = Boolean(lastHistory?.mode === "queue" && !lastHistory?.undone && !needsReview),
     collectionReady = plan?.mode === "collection" && confirmation;
   const missingCount = React.useMemo(() => data?.tracks?.filter((t: any) => t.metadataUnavailable || !(Number.isSafeInteger(t.durationMs) && t.durationMs > 0)).length || 0, [data]);
   const recoverDisabled = task.busy || Boolean(data?.cacheSnapshot) || !missingCount;
@@ -55,7 +69,7 @@ function App() {
       const publishCollection = (loaded: any) => {
         const snapshot = { ...loaded, mode: "collection" };
         setData(snapshot);
-        setTracks(orderTracks(snapshot.tracks, mode));
+        setTracks(orderTracks(snapshot.tracks, mode, radioSeed, Number(artistCap)));
       };
       const source = await dataClient.collection(value, job, progress, {
         username: liked.savedUsername,
@@ -78,8 +92,13 @@ function App() {
     if (!plan || !confirmation) return;
     const selectedPlan = plan, token = confirmation;
     clear();
+    setOrderReadback(null);
     task.run((job, progress) => { progress("Applying through Spotify’s native player and checking the queue…"); return shuffleClient.apply(selectedPlan, token, token, job); }, value => {
-      setOutcome(selectedPlan.mode === "queue" ? `Verified: ${value.applied} upcoming songs reordered. The playing song and history were kept.` : `Started the ${value.applied}-song selection. Its current song and visible selected songs match the preview.${value.autoplayTailCount ? ` ${value.autoplayTailCount} Spotify Autoplay recommendations follow the complete selection.` : ""}`);
+      setOutcome(selectedPlan.isUndo
+        ? `Restored the previous order for ${value.applied} upcoming songs. The playing song and history were kept.`
+        : selectedPlan.mode === "queue"
+          ? `Verified: ${value.applied} upcoming songs reordered. The playing song and history were kept.`
+          : `Started the ${value.applied}-song selection. Its current song and visible selected songs match the preview.${value.autoplayTailCount ? ` ${value.autoplayTailCount} Spotify Autoplay recommendations follow the complete selection.` : ""}`);
     });
   }
   return <Page title="Shuffle+">
@@ -88,8 +107,21 @@ function App() {
     {runtime ? <Label>{runtime}</Label> : null}
     <Button title="Copy last shuffle diagnostics" disabled={task.busy} onPress={() => task.run(job => shuffleClient.copyDiagnostics(job), () => setRuntime("Shuffle diagnostics copied. They contain counts/status only; no song IDs, account names or tokens."))} />
     {shuffleClient.previous()?.diagnostics ? <Label muted>{JSON.stringify(shuffleClient.previous().diagnostics)}</Label> : null}
+    {lastHistory ? <Button title="Inspect observed playback order" disabled={task.busy} onPress={() => task.run(job => shuffleClient.readbackOrder(job), report => setOrderReadback(report))} /> : null}
+    {orderReadback ? <View>
+      <Label muted>{`Readback (${orderReadback.mode}): ${orderReadback.status} · planned ${orderReadback.plannedCount} · matched prefix ${orderReadback.matchingPrefixCount}/${orderReadback.observedWindowCount} · skipped ${orderReadback.skipped.length} · unexpected ${orderReadback.unexpected.length}${orderReadback.autoplayTailCount ? ` · Autoplay tail ${orderReadback.autoplayTailCount}` : ""}`}</Label>
+      {orderReadback.reasons?.length ? <Label muted>{orderReadback.reasons.join(" ")}</Label> : null}
+      {orderReadback.skipped?.length ? <Label muted>{`Skipped planned positions: ${orderReadback.skipped.slice(0, 6).map((row: any) => `#${row.position} ${row.title}`).join(", ")}${orderReadback.skipped.length > 6 ? "…" : ""}`}</Label> : null}
+      {orderReadback.observed?.length ? <Label muted>{`Observed window preview: ${orderReadback.observed.slice(0, 5).map((row: any) => `${row.position}. ${row.title}`).join(" · ")}${orderReadback.observed.length > 5 ? "…" : ""}`}</Label> : null}
+    </View> : null}
+    {canUndoQueue ? <Button title="Preview undo last queue shuffle" disabled={task.busy} onPress={() => {
+      clear(); setOrderReadback(null); setData(null); setTracks([]); setPart(0);
+      task.run(job => shuffleClient.previewUndo(job), value => {
+        setData({ mode: "queue" }); setTracks(value.tracks); setPlan(value); setConfirmation(`${Date.now()}:${Math.random()}`);
+      });
+    }} /> : null}
     <Button title="Preview shuffled upcoming queue" disabled={task.busy} onPress={() => {
-      clear(); setData(null); setTracks([]); setPart(0);
+      clear(); setOrderReadback(null); setData(null); setTracks([]); setPart(0);
       task.run(job => shuffleClient.queue(job), value => {
         setData({ mode: "queue" }); setTracks(value.tracks); setPlan(value); setConfirmation(`${Date.now()}:${Math.random()}`);
       });
@@ -98,14 +130,29 @@ function App() {
     <LikedSongsSource settings={liked} busy={task.busy} onLoad={() => { change(LIKED_URI); load(LIKED_URI); }} />
     <Field label="Playlist or album link / URI" value={uri} onChange={change} />
     <Button title="Use current playing context" disabled={task.busy} onPress={() => change(currentContext())} />
-    <Choices value={shuffleMode} onChange={(mode) => { setShuffleMode(mode); if (data?.mode === "collection" && tracks.length) { clear(); setTracks(orderTracks(tracks, mode)); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"]]} />
+    <Choices value={shuffleMode} onChange={(mode) => { setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeed, Number(artistCap))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"]]} />
+    {shuffleMode === "radio" ? <View>
+      <Field label="Deterministic radio seed" value={radioSeed} onChange={(next) => { setRadioSeed(next); if (data?.mode === "collection" && data.tracks?.length) { clear(); setTracks(orderTracks(data.tracks, "radio", next, Number(artistCap))); setPart(0); } }} />
+      <Choices value={artistCap} onChange={(cap) => { setArtistCap(cap); if (data?.mode === "collection" && data.tracks?.length) { clear(); setTracks(orderTracks(data.tracks, "radio", radioSeed, Number(cap))); setPart(0); } }} items={[["1", "Cap: 1 per artist"], ["2", "Cap: 2 per artist"], ["3", "Cap: 3 per artist"], ["5", "Cap: 5 per artist"]]} />
+      <Label muted>Deterministic local radio scores history, likes, playlists, genres, recency and popularity locally with no social endpoint. Shared excluded artists and opt-in filters are respected.</Label>
+    </View> : null}
     <Button title="Load and shuffle collection" disabled={task.busy} onPress={() => load()} />
+    {data?.tracks?.length && !tracks.length ? (
+      <Label muted>All {data.tracks.length} loaded songs were excluded by your active Local Discovery filters or artist exclusions.</Label>
+    ) : null}
     {tracks.length ? <View>
-        <Label>{tracks.length} songs loaded. Duplicate occurrences are preserved.</Label>
+        <Label>{tracks.length} songs loaded. {shuffleMode === "radio" ? "Recording variants are deduplicated and your artist cap is enforced." : "Duplicate occurrences are preserved."}</Label>
         {data?.cacheSnapshot ? <Label muted>Showing a complete saved snapshot while Spotify refreshes Liked Songs. Playback changes stay disabled until refresh succeeds.</Label> : null}
       {data?.loadTiming ? <Label muted>{formatLikedLoadTiming(data.loadTiming)}</Label> : null}
       {data?.mode === "collection" ? <View>
-        <Button title="Reshuffle preview" disabled={task.busy} onPress={() => { clear(); setTracks(orderTracks(tracks, shuffleMode)); setPart(0); setPreviewVersion(n => n + 1); }} />
+        <Button title="Reshuffle preview" disabled={task.busy} onPress={() => {
+          clear();
+          const nextSeed = shuffleMode === "radio" ? `${radioSeed}#${previewVersion + 1}` : radioSeed;
+          if (shuffleMode === "radio") setRadioSeed(nextSeed);
+          setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, shuffleMode, nextSeed, Number(artistCap)));
+          setPart(0);
+          setPreviewVersion(n => n + 1);
+        }} />
         <Label muted>Metadata batch size for explicit recovery</Label>
         <Choices value={metadataBatchSize} disabled={task.busy} onChange={value => { batchRef.current = value; setMetadataBatchSize(value); }} items={[["3", "3 per request"], ["5", "5 per request"], ["10", "10 per request"], ["25", "25 per request"], ["50", "50 per request"]]} />
         <Button title="Fetch selected range" disabled={recoverDisabled} onPress={() => recover(selected.length, selected)} />
@@ -128,8 +175,8 @@ function App() {
       </View> : null}
     </View> : null}
     {plan?.mode === "queue" && confirmation ? <View>
-      <Label>Reshuffle {plan.count} upcoming songs while keeping the playing song and history? This confirmation expires after two minutes.</Label>
-      <Button title="Confirm upcoming shuffle" disabled={task.busy || needsReview} onPress={apply} />
+      <Label>{plan.isUndo ? `Restore the previous order for ${plan.count} upcoming songs? External changes were verified absent. This confirmation expires after two minutes.` : `Reshuffle ${plan.count} upcoming songs while keeping the playing song and history? This confirmation expires after two minutes.`}</Label>
+      <Button title={plan.isUndo ? "Confirm undo queue shuffle" : "Confirm upcoming shuffle"} disabled={task.busy || needsReview} onPress={apply} />
       <Button title="Cancel shuffle confirmation" disabled={task.busy} onPress={clear} />
     </View> : null}
     {needsReview ? <View>

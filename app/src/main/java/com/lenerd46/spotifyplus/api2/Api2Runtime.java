@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-w3";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase2-metadata-probe-0.3.9";
+    private static final String SUITE_SEED_REV = "phase3-discovery-shuffle-0.4.0";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();
@@ -196,11 +196,16 @@ public final class Api2Runtime {
             Object repository=com.lenerd46.spotifyplus.player.NextUpQueue.currentRepository();if(repository!=null)PlayerHook.adoptFallbackCore(repository);
             String current=References.accessToken;
             if(current!=null&&!current.isEmpty()&&!current.equals(token)){token=current;Utils.token=current;SpotifyNativeBridge.sendJsonEvent("event.updateToken",new JSONObject().put("accessToken",current));}
-            Object state=References.playerState.get();if(state!=null)SpotifyServices.onPlayerState(state);
+            Object state=References.playerState.get();
+            if(state!=null){
+                SpotifyServices.onPlayerState(state);
+                try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
+            }
         }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not refresh extension player state",e);}
         main.postDelayed(Api2Runtime::refresh,500);
     }
     public static void onPlayerState(Object state){
+        try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
         if(!enabled)return;
         Utils.playerState=state;
         if(started){try{SpotifyServices.onPlayerState(state);ThemeHook.onPlayerState(state);NowPlayingUITarget.refresh();}catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}}

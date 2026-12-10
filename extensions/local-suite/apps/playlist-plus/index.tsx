@@ -11,6 +11,13 @@ import {
   unknownGenreCount,
 } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
+import { KEYWORD_PRESETS } from "../../shared/smart-skip.mjs";
+import {
+  DiscoveryPrefsStore,
+  LOCAL_COLLECTION_IDS,
+  LOCAL_COLLECTION_LABELS,
+  projectDiscoveryView,
+} from "../../shared/local-discovery.mjs";
 import {
   Page,
   Label,
@@ -33,6 +40,7 @@ import {
 const client = new DataClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage);
 const statsBridge = new StatsBridge(S.Platform.Storage);
+const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
 function App() {
   const liked = useLikedSource();
   const [uri, setUri] = useState(initialUri),
@@ -43,6 +51,14 @@ function App() {
     [match, setMatch] = useState("any"),
     [minRating, setMinRating] = useState(""),
     [forgotten, setForgotten] = useState(false),
+    [discoveryView, setDiscoveryView] = useState("all"),
+    [radioSeed, setRadioSeed] = useState("playlist-radio-1"),
+    [radioArtistCap, setRadioArtistCap] = useState(
+      () => String(discoveryPrefsStore.readState().maxPerArtist || 2),
+    ),
+    [showDiscoveryFilters, setShowDiscoveryFilters] = useState(false),
+    [excludeArtistInput, setExcludeArtistInput] = useState(""),
+    [discoveryTick, setDiscoveryTick] = useState(0),
     [ratingTick, setRatingTick] = useState(0),
     [preset, setPreset] = useState(""),
     [presets, setPresets] = useState<any>(
@@ -58,16 +74,29 @@ function App() {
     () => (data ? statsBridge.hydrateTracks(data.tracks, ratingsStore) : []),
     [data, ratingTick],
   );
+  const discoveryProjection = useMemo(
+    () =>
+      data
+        ? projectDiscoveryView(S.Platform.Storage, hydratedTracks, {
+            view: discoveryView,
+            seed: radioSeed,
+            maxPerArtist: Number(radioArtistCap),
+            limit: Math.max(1, hydratedTracks.length),
+          })
+        : null,
+    [data, hydratedTracks, discoveryView, radioSeed, radioArtistCap, discoveryTick, ratingTick],
+  );
+  const baseTracks = discoveryProjection ? discoveryProjection.tracks : hydratedTracks;
   const counts = useMemo(() => genreCounts(hydratedTracks), [hydratedTracks]);
   const preview = useMemo(() => {
     if (!data) return [];
-    return filterTracks(hydratedTracks, {
+    return filterTracks(baseTracks, {
       genres: selected.length ? selected : undefined,
       match,
       minRating: minRating ? Number(minRating) : null,
       forgottenDays: forgotten ? 30 : null,
     });
-  }, [data, hydratedTracks, selected, match, minRating, forgotten]);
+  }, [data, baseTracks, selected, match, minRating, forgotten]);
   const tracks = shuffle || preview;
   const [page, setPage] = useState(0);
   const pageStart = Math.min(page, Math.max(0, Math.ceil(tracks.length / 40) - 1)) * 40;
@@ -270,9 +299,131 @@ function App() {
               setSelected([]);
               setMinRating("");
               setForgotten(false);
+              setDiscoveryView("all");
               setShuffle(null);
             }}
           />
+          <Label large>Local Discovery &amp; Smart Collections</Label>
+          <Choices
+            value={discoveryView}
+            onChange={(v) => {
+              setDiscoveryView(v);
+              setShuffle(null);
+            }}
+            items={[
+              ["all", "Loaded collection"],
+              ["radio", "Local Taste Radio"],
+              ...LOCAL_COLLECTION_IDS.map((id): [string, string] => [
+                id,
+                `${(LOCAL_COLLECTION_LABELS as Record<string, string>)[id]} (${discoveryProjection?.counts?.[id] ?? 0})`,
+              ]),
+            ]}
+          />
+          {discoveryView === "radio" ? (
+            <View>
+              <Field
+                label="Deterministic radio seed"
+                value={radioSeed}
+                onChange={(v) => {
+                  setRadioSeed(v);
+                  setShuffle(null);
+                }}
+              />
+              <Choices
+                value={radioArtistCap}
+                onChange={(cap) => {
+                  discoveryPrefsStore.setMaxPerArtist(Number(cap));
+                  setRadioArtistCap(cap);
+                  setDiscoveryTick((n) => n + 1);
+                  setShuffle(null);
+                }}
+                items={[
+                  ["1", "Cap: 1 per artist"],
+                  ["2", "Cap: 2 per artist"],
+                  ["3", "Cap: 3 per artist"],
+                  ["5", "Cap: 5 per artist"],
+                ]}
+              />
+              <Label muted>
+                Scores local history, likes, cached playlists, genres, recency and popularity deterministically. Each result explains why it was chosen.
+              </Label>
+            </View>
+          ) : null}
+          <Button
+            title={
+              showDiscoveryFilters
+                ? "Hide opt-in discovery filters & artist exclusions"
+                : "Discovery filters & artist exclusions (opt-in)"
+            }
+            active={showDiscoveryFilters}
+            onPress={() => setShowDiscoveryFilters((v) => !v)}
+          />
+          {showDiscoveryFilters ? (
+            <View>
+              <Label muted>Opt-in explicit filter (off by default):</Label>
+              <Choices
+                value={discoveryProjection?.prefs?.explicitFilter || "off"}
+                onChange={(mode) => {
+                  discoveryPrefsStore.setExplicitFilter(mode);
+                  setDiscoveryTick((n) => n + 1);
+                  setShuffle(null);
+                }}
+                items={[
+                  ["off", "Explicit: Off (All)"],
+                  ["hide-explicit", "Hide known explicit"],
+                  ["clean-only", "Verified clean only"],
+                ]}
+              />
+              <Label muted>Opt-in version exclusions:</Label>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+                {KEYWORD_PRESETS.map((p) => {
+                  const active = Boolean(
+                    discoveryProjection?.prefs?.excludedVersionPresets?.[p.id],
+                  );
+                  return (
+                    <Button
+                      key={p.id}
+                      title={`${p.label}${active ? " ✓" : ""}`}
+                      active={active}
+                      onPress={() => {
+                        discoveryPrefsStore.toggleVersionFilter(p.id, !active);
+                        setDiscoveryTick((n) => n + 1);
+                        setShuffle(null);
+                      }}
+                    />
+                  );
+                })}
+              </View>
+              <Field
+                label="Exclude artist from local discovery"
+                value={excludeArtistInput}
+                onChange={setExcludeArtistInput}
+              />
+              <Button
+                title="Add excluded artist"
+                disabled={!excludeArtistInput.trim()}
+                onPress={() => {
+                  discoveryPrefsStore.excludeArtist(excludeArtistInput);
+                  setExcludeArtistInput("");
+                  setDiscoveryTick((n) => n + 1);
+                  setShuffle(null);
+                }}
+              />
+              {Object.values(discoveryProjection?.prefs?.excludedArtists || {}).map(
+                (entry: any) => (
+                  <Button
+                    key={entry.key}
+                    title={`Include ${entry.name}`}
+                    onPress={() => {
+                      discoveryPrefsStore.includeArtist(entry.key);
+                      setDiscoveryTick((n) => n + 1);
+                      setShuffle(null);
+                    }}
+                  />
+                ),
+              )}
+            </View>
+          ) : null}
           <Label>Rating & Forgotten filters</Label>
           <Choices
             value={minRating}
@@ -350,7 +501,7 @@ function App() {
             name={`${data.name} · genres`}
             blocked={task.busy || Boolean(data.cacheSnapshot)}
           />
-          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, selected, match, minRating, forgotten, Boolean(shuffle)])} currentPage={page} onPageChange={setPage} onRate={() => setRatingTick((n) => n + 1)} />
+          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, discoveryView, radioSeed, radioArtistCap, discoveryTick, selected, match, minRating, forgotten, Boolean(shuffle)])} currentPage={page} onPageChange={setPage} onRate={() => setRatingTick((n) => n + 1)} />
         </View>
       ) : null}
     </Page>

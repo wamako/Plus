@@ -142,6 +142,9 @@ if(failSecondSubscribe)repo.stream.failSubscribe=true;if(failRead)Single.lost=tr
  State state=(State)repo.stream.value;ok(state.next.size()==4&&state.next.get(0).uri.equals(uri(1))&&state.next.get(1).uri.equals(uri(1))&&!state.next.get(0).uid.equals(state.next.get(1).uid));
  ok(repo.last.next.size()==4&&((ContextTrack)repo.last.next.get(0)).uid.isEmpty()&&((ContextTrack)repo.last.next.get(0)).provider.isEmpty()&&((ContextTrack)repo.last.next.get(0)).meta.get("is_queued").equals("true"));
  ok(state.next.get(2).uid.equals("tail8")&&state.next.get(2).provider.equals("autoplay"));
+ JSONObject rb=(JSONObject)call("readback",new JSONObject());
+ ok(handler.writes==1&&repo.writes==1&&rb.getString("currentUri").equals(uri(2))&&rb.getJSONArray("upcoming").length()==4);
+ ok(((JSONObject)rb.getJSONArray("upcoming").get(0)).getString("provider").equals("queue")&&((JSONObject)rb.getJSONArray("upcoming").get(2)).getString("provider").equals("autoplay"));
  ok(diag().get("playSent").equals(true)&&diag().get("queueSent").equals(true)&&diag().get("firstTrackConfirmed").equals(true)&&diag().get("stage").equals("complete"));stopped();fail("apply",order(p,0,1,2),"USED");
  // Queue-only edits also wait for an asynchronous subscription before dispatch.
  reset();repo.stream.asyncInitial=true;p=(JSONObject)call("queue",new JSONObject());apply(p,2,0,1);ok(repo.writes==1&&diag().get("queueInitialStateReceived").equals(true));stopped();

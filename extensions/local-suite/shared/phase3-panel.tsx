@@ -28,6 +28,7 @@ import {
   youtubeVideoSearchUrl,
 } from "./links-media.mjs";
 import { NowPlayingBadgeStore } from "./nowplaying-badges.mjs";
+import { DiscoveryPrefsStore } from "./local-discovery.mjs";
 import { spotifyCodePreviewBars, spotifyCodeUrl } from "./spotify-code.mjs";
 import {
   notifyPhase3Subscribers,
@@ -38,6 +39,7 @@ import {
 const peekStore = new UpNextPeekStore(S.Platform.Storage);
 const smartSkipStore = new SmartSkipStore(S.Platform.Storage);
 const npBadgeStore = new NowPlayingBadgeStore(S.Platform.Storage);
+const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
 
 function copyText(text: string, label: string) {
   if (!text) return;
@@ -107,6 +109,7 @@ export function Phase3Panel({
   const peekSettings = peekStore.getSettings();
   const skipState = smartSkipStore.readState();
   const badgeSettings = npBadgeStore.getSettings();
+  const discoveryPrefs = discoveryPrefsStore.readState();
   void tick;
 
   const updatePeek = (patch: Record<string, any>) => {
@@ -310,19 +313,35 @@ export function Phase3Panel({
             {targetArtists.slice(0, 2).map((artistName) => {
               const key = clean(artistName);
               const banned = Boolean(key && skipState.bannedArtists?.[key]);
+              const excluded = Boolean(key && discoveryPrefs.excludedArtists?.[key]);
               return (
-                <Button
-                  key={artistName}
-                  title={banned ? `Unban ${artistName}` : `Ban ${artistName}`}
-                  active={banned}
-                  onPress={() =>
-                    applySkipMutation(() =>
-                      banned
-                        ? smartSkipStore.unbanArtist(artistName)
-                        : smartSkipStore.banArtist(artistName),
-                    )
-                  }
-                />
+                <React.Fragment key={artistName}>
+                  <Button
+                    title={banned ? `Unban ${artistName}` : `Ban ${artistName}`}
+                    active={banned}
+                    onPress={() =>
+                      applySkipMutation(() =>
+                        banned
+                          ? smartSkipStore.unbanArtist(artistName)
+                          : smartSkipStore.banArtist(artistName),
+                      )
+                    }
+                  />
+                  <Button
+                    title={
+                      excluded
+                        ? `Include ${artistName} in Discovery`
+                        : `Exclude ${artistName} from Discovery`
+                    }
+                    active={excluded}
+                    onPress={() => {
+                      if (excluded) discoveryPrefsStore.includeArtist(artistName);
+                      else discoveryPrefsStore.excludeArtist(artistName);
+                      notifyPhase3Subscribers("state");
+                      setTick((n) => n + 1);
+                    }}
+                  />
+                </React.Fragment>
               );
             })}
             <Button
@@ -456,6 +475,22 @@ export function Phase3Panel({
               key={key}
               title={`Unban ${info?.name || key}`}
               onPress={() => applySkipMutation(() => smartSkipStore.unbanArtist(key))}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {Object.keys(discoveryPrefs.excludedArtists || {}).length ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+          {Object.values(discoveryPrefs.excludedArtists).map((entry: any) => (
+            <Button
+              key={entry.key}
+              title={`Include ${entry.name} in Discovery`}
+              onPress={() => {
+                discoveryPrefsStore.includeArtist(entry.key);
+                notifyPhase3Subscribers("state");
+                setTick((n) => n + 1);
+              }}
             />
           ))}
         </View>

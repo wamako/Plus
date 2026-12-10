@@ -58,6 +58,11 @@ public class SleepTimerHook extends SpotifyHook {
     @Override
     protected void hook() {
         com.lenerd46.spotifyplus.features.CustomSleepTimer.initialize(context);
+        try {
+            com.lenerd46.spotifyplus.features.PodcastSponsorSkip.initialize(context);
+        } catch (Throwable t) {
+            XposedBridge.log("[SpotifyPlus] PodcastSponsorSkip initialization skipped: " + t);
+        }
         if(android.os.Build.VERSION.SDK_INT>=34){new NativeSleepTimerMenuHook(context).init(lpparm,bridge);return;}
         try {
             var timeUnitCandidates = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().superClass("java.lang.Enum").addField(FieldMatcher.create().type("java.util.concurrent.TimeUnit"))));

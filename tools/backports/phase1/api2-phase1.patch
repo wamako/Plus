@@ -1,0 +1,1274 @@
+diff --git a/app/src/main/assets/nodejs-src/loader/script-manifest.ts b/app/src/main/assets/nodejs-src/loader/script-manifest.ts
+index 571b443..cbc5f02 100644
+--- a/app/src/main/assets/nodejs-src/loader/script-manifest.ts
++++ b/app/src/main/assets/nodejs-src/loader/script-manifest.ts
+@@ -14,6 +14,22 @@ export interface ScriptManifest {
+     native?: NativeObject;
+     /** Spotify version, or range of versions, that the extension's native code targets. Informational only. */
+     targetSpotifyVersion?: string;
++    /** Spotify Plus host version or range this extension targets. Informational only. */
++    targetSpotifyPlusVersion?: string;
++    /** API surfaces the extension declares it uses. This is metadata, not a sandbox boundary. */
++    capabilities?: ExtensionCapability[];
++    /** Markdown release notes for this extension version. */
++    changelog?: string;
++    /** Optional SHA-256 hashes keyed by paths relative to the main entry's directory. */
++    integrity?: ExtensionIntegrity;
++}
++
++/** PHASE_1_EXTENSION_MANAGEMENT_PATCH: API-2 manifest metadata contract. */
++export type ExtensionCapability = 'storage' | 'playback' | 'queue' | 'navigation' | 'menus' | 'lyrics' | 'ui';
++
++export interface ExtensionIntegrity {
++    algorithm: 'sha256';
++    files: Record<string, string>;
+ }
+ 
+ export const CURRENT_SCRIPT_API = 2;
+@@ -43,14 +59,44 @@ export function parseManifest(raw: unknown): ScriptManifest {
+     }
+     const api = manifest.api === undefined ? LEGACY_SCRIPT_API : manifest.api;
+     if (!Number.isInteger(api) || api < LEGACY_SCRIPT_API) throw new Error('manifest.api must be a positive integer');
+-    if (!isSupportedScriptApi(api)) throw new Error(`Unsupported manifest.api: ${api}`);
+-
+     const permissions = Array.isArray(manifest.permissions) ? manifest.permissions.map((item, index) => ensureString(item, `manifest.permissions[${index}]`)) : [];
+     const assets = Array.isArray(manifest.assets) ? manifest.assets.map((item, index) => normalizeManifestPath(ensureString(item, `manifest.assets[${index}]`), `manifest.assets[${index}]`, true)) : [];
+     const native = parseNativeObject(manifest.native, 'manifest.native');
+     const targetSpotifyVersion = optionalString(manifest.targetSpotifyVersion, 'manifest.targetSpotifyVersion')?.trim() || undefined;
++    const targetSpotifyPlusVersion = optionalString(manifest.targetSpotifyPlusVersion, 'manifest.targetSpotifyPlusVersion')?.trim() || undefined;
++    const capabilities = parseCapabilities(manifest.capabilities);
++    const changelog = optionalString(manifest.changelog, 'manifest.changelog')?.trim() || undefined;
++    const integrity = parseIntegrity(manifest.integrity);
++
++    return { id, name, version, main, description, author, permissions, api, assets, native, targetSpotifyVersion, targetSpotifyPlusVersion, capabilities, changelog, integrity };
++}
+ 
+-    return { id, name, version, main, description, author, permissions, api, assets, native, targetSpotifyVersion };
++function parseCapabilities(value: unknown): ExtensionCapability[] | undefined {
++    if (value === undefined) return undefined;
++    if (!Array.isArray(value)) throw new Error('manifest.capabilities must be an array');
++    const supported: ExtensionCapability[] = ['storage', 'playback', 'queue', 'navigation', 'menus', 'lyrics', 'ui'];
++    const capabilities = value.map((item, index) => ensureString(item, `manifest.capabilities[${index}]`));
++    for (const capability of capabilities) {
++        if (!supported.includes(capability as ExtensionCapability)) throw new Error(`Unsupported extension capability: ${capability}`);
++    }
++    if (new Set(capabilities).size !== capabilities.length) throw new Error('manifest.capabilities cannot contain duplicates');
++    return capabilities as ExtensionCapability[];
++}
++
++function parseIntegrity(value: unknown): ExtensionIntegrity | undefined {
++    if (value === undefined) return undefined;
++    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('manifest.integrity must be an object');
++    const integrity = value as Record<string, unknown>;
++    if (integrity.algorithm !== 'sha256') throw new Error('manifest.integrity.algorithm must be sha256');
++    if (!integrity.files || typeof integrity.files !== 'object' || Array.isArray(integrity.files)) throw new Error('manifest.integrity.files must be an object');
++    const files: Record<string, string> = {};
++    for (const [file, digest] of Object.entries(integrity.files as Record<string, unknown>)) {
++        const normalizedPath = normalizeManifestPath(file, `manifest.integrity.files.${file}`);
++        if (typeof digest !== 'string' || !/^[a-f\d]{64}$/i.test(digest)) throw new Error(`manifest.integrity.files.${file} must be a SHA-256 hex digest`);
++        files[normalizedPath] = digest.toLowerCase();
++    }
++    if (Object.keys(files).length === 0) throw new Error('manifest.integrity.files must contain at least one file');
++    return { algorithm: 'sha256', files };
+ }
+ 
+ function parseAuthors(value: unknown): ManifestAuthor[] | undefined {
+diff --git a/app/src/main/assets/nodejs-src/loader/host-runtime.ts b/app/src/main/assets/nodejs-src/loader/host-runtime.ts
+index ebda039..bccaf9d 100644
+--- a/app/src/main/assets/nodejs-src/loader/host-runtime.ts
++++ b/app/src/main/assets/nodejs-src/loader/host-runtime.ts
+@@ -46,8 +46,18 @@ export interface HostConfig {
+     marketplaceRoot?: string;
+     developerMode?: boolean;
+     allowElevatedHotReload?: boolean;
++    hostVersion?: string;
+ }
+ 
++interface ExtensionManagementState {
++    enabled: boolean;
++    quarantined: boolean;
++    quarantineReason?: string;
++    quarantinedAt?: string;
++}
++
++type ExtensionIntegrityStatus = 'verified' | 'unverified' | 'mismatch';
++
+ interface HotReloadPayload {
+     scriptId?: string;
+     buildId?: string;
+@@ -95,6 +105,8 @@ export class HostRuntime {
+     private readonly devLogClients = new Set<http.ServerResponse>();
+     private nextDevLogId = 1;
+     private nodeConsoleForwardingInstalled = false;
++    private extensionStates?: Map<string, ExtensionManagementState>;
++    private readonly extensionErrorTimes = new Map<string, number[]>();
+ 
+     private spotifyConnecting = false;
+     private spotifyConnectingWaiters = new Set<(value: boolean) => void>();
+@@ -183,6 +195,77 @@ export class HostRuntime {
+         this.ui.setOrder(order);
+     }
+ 
++    private extensionManagementFile(): string | undefined {
++        return this.config.installedRoot ? path.join(this.config.installedRoot, '.spotifyplus-extension-state.json') : undefined;
++    }
++
++    private loadExtensionStates(): Map<string, ExtensionManagementState> {
++        if (this.extensionStates) return this.extensionStates;
++        const states = new Map<string, ExtensionManagementState>();
++        const file = this.extensionManagementFile();
++        if (file && fs.existsSync(file)) {
++            try {
++                const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
++                for (const [id, value] of Object.entries(raw)) {
++                    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
++                    const item = value as Record<string, unknown>;
++                    states.set(id, {
++                        enabled: item.enabled !== false,
++                        quarantined: item.quarantined === true,
++                        quarantineReason: typeof item.quarantineReason === 'string' ? item.quarantineReason.slice(0, 500) : undefined,
++                        quarantinedAt: typeof item.quarantinedAt === 'string' ? item.quarantinedAt.slice(0, 40) : undefined,
++                    });
++                }
++            } catch (error) {
++                this.logger.warn('Could not read extension management state; using defaults', error);
++            }
++        }
++        this.extensionStates = states;
++        return states;
++    }
++
++    private getExtensionManagementState(extensionId: string): ExtensionManagementState {
++        return { ...(this.loadExtensionStates().get(extensionId) ?? { enabled: true, quarantined: false }) };
++    }
++
++    private saveExtensionManagementState(extensionId: string, state: ExtensionManagementState): void {
++        const states = this.loadExtensionStates();
++        states.set(extensionId, {
++            enabled: state.enabled !== false,
++            quarantined: state.quarantined === true,
++            quarantineReason: state.quarantineReason?.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500),
++            quarantinedAt: state.quarantinedAt?.slice(0, 40),
++        });
++        const file = this.extensionManagementFile();
++        if (!file) throw new Error('Extension state persistence is unavailable');
++        fs.mkdirSync(path.dirname(file), { recursive: true });
++        const temporary = `${file}.tmp`;
++        fs.writeFileSync(temporary, `${JSON.stringify(Object.fromEntries(states), null, 2)}\n`, 'utf8');
++        fs.renameSync(temporary, file);
++    }
++
++    private removeExtensionManagementState(extensionId: string): void {
++        const states = this.loadExtensionStates();
++        states.delete(extensionId);
++        const file = this.extensionManagementFile();
++        if (!file) return;
++        fs.mkdirSync(path.dirname(file), { recursive: true });
++        const temporary = `${file}.tmp`;
++        fs.writeFileSync(temporary, `${JSON.stringify(Object.fromEntries(states), null, 2)}\n`, 'utf8');
++        fs.renameSync(temporary, file);
++    }
++
++    private quarantineInstalledExtension(directory: string, extensionId: string, reason: string): void {
++        if (!this.isInstalledExtensionPath(directory, extensionId)) return;
++        const safeReason = reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500) || 'Extension failed during startup';
++        try {
++            this.saveExtensionManagementState(extensionId, { enabled: false, quarantined: true, quarantineReason: safeReason, quarantinedAt: new Date().toISOString() });
++        } catch (error) {
++            this.logger.error(`Could not persist quarantine state for ${extensionId}`, error);
++        }
++        this.logger.error(`Quarantined extension ${extensionId}: ${safeReason}`);
++    }
++
+     sendCommand(name: string, payload: unknown = {}): void { this.bridge.send({ type: 'command', name, payload }); }
+ 
+     async request<TPayload = unknown>(name: string, payload: unknown = {}): Promise<TPayload> {
+@@ -216,6 +299,38 @@ export class HostRuntime {
+         const formatted = formatDevLogArgs([message, error], { maxOutputLength: 8000, maxStringLength: 4000 });
+         this.bridge.log(`[${scriptId}] error: ${formatted}`);
+         this.publishDevLog({ level: 'error', message: formatted, scriptId, stack: error instanceof Error ? error.stack : undefined });
++        const script = this.registry.getScript(scriptId);
++        if (!script || script.trust !== 'user' || !this.isInstalledExtensionPath(script.directoryPath, scriptId)) return;
++        const now = Date.now();
++        const recent = (this.extensionErrorTimes.get(scriptId) ?? []).filter(timestamp => now - timestamp <= 60_000);
++        recent.push(now);
++        this.extensionErrorTimes.set(scriptId, recent);
++        if (recent.length >= 3) {
++            this.quarantineInstalledExtension(script.directoryPath, scriptId, `Automatically disabled after ${recent.length} runtime errors in one minute: ${message}`);
++            this.extensionErrorTimes.delete(scriptId);
++            this.scriptLoader?.unloadFromRoot(script.directoryPath);
++        }
++    }
++
++    getHostVersion(): string { return this.config.hostVersion?.trim() || 'unknown'; }
++
++    shouldLoadExtension(scriptId: string): boolean {
++        const state = this.getExtensionManagementState(scriptId);
++        return state.enabled && !state.quarantined;
++    }
++
++    isInstalledExtensionPath(directory: string, extensionId: string): boolean {
++        if (!this.config.installedRoot) return false;
++        return path.resolve(directory) === path.resolve(this.config.installedRoot, extensionId);
++    }
++
++    handleInstalledExtensionLoadFailure(directory: string, extensionId: string, error: unknown): void {
++        this.quarantineInstalledExtension(directory, extensionId, error instanceof Error ? error.message : String(error));
++    }
++
++    verifyInstalledExtensionIntegrity(directory: string, manifest: ScriptManifest): ExtensionIntegrityStatus {
++        if (!this.isInstalledExtensionPath(directory, manifest.id)) return 'unverified';
++        return verifyExtensionFiles(directory, manifest);
+     }
+ 
+     seek(position: number): void { this.bridge.seek(position); }
+@@ -312,7 +427,17 @@ export class HostRuntime {
+ 
+             const directory = path.join(root, entry.name);
+             try {
+-                extensions.push(readInstalledExtensionInfo(directory));
++                const installed = readInstalledExtensionInfo(directory);
++                const state = this.getExtensionManagementState(installed.id);
++                const manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8')));
++                extensions.push({
++                    ...installed,
++                    enabled: state.enabled,
++                    quarantined: state.quarantined,
++                    quarantineReason: state.quarantineReason,
++                    rollbackAvailable: fs.existsSync(path.join(root, `.rollback-${installed.id}`)),
++                    integrityStatus: this.verifyInstalledExtensionIntegrity(directory, manifest),
++                });
+             } catch (error) {
+                 this.logger.warn(`Ignoring invalid installed extension at ${directory}`, error);
+             }
+@@ -336,12 +461,15 @@ export class HostRuntime {
+         const target = path.resolve(root, manifest.id);
+         assertPathInside(root, target);
+         const staging = path.resolve(root, `.install-${manifest.id}-${randomUUID()}`);
+-        const backup = path.resolve(root, `.backup-${manifest.id}-${randomUUID()}`);
++        const backup = path.resolve(root, `.rollback-${manifest.id}`);
++        const previousRollback = path.resolve(root, `.rollback-previous-${manifest.id}-${randomUUID()}`);
+         assertPathInside(root, staging);
+         assertPathInside(root, backup);
++        assertPathInside(root, previousRollback);
+ 
+         fs.mkdirSync(staging, { recursive: false });
+         let backupCreated = false;
++        let previousRollbackMoved = false;
+         let targetInstalled = false;
+         let previousWasActive = false;
+         let shouldActivate = false;
+@@ -360,14 +488,18 @@ export class HostRuntime {
+             const activeScript = this.registry.getScript(manifest.id);
+             const developerOverride = activeScript !== undefined && this.config.developerMode === true && this.config.localRoot !== undefined && isPathInside(this.config.localRoot, activeScript.directoryPath);
+             // Extensions built for a newer API install but stay inactive until SpotifyPlus supports their API.
+-            shouldActivate = isSupportedScriptApi(manifest.api) && (activeScript === undefined || (activeScript.trust === 'user' && !developerOverride));
+             previousWasActive = activeScript !== undefined && path.resolve(activeScript.directoryPath) === target;
+-            if (activeScript && shouldActivate) {
++            shouldActivate = isSupportedScriptApi(manifest.api) && this.getExtensionManagementState(manifest.id).enabled && (activeScript === undefined || (activeScript.trust === 'user' && !developerOverride));
++            if (activeScript && (shouldActivate || previousWasActive)) {
+                 previousActiveDirectory = activeScript.directoryPath;
+                 previousActiveTrust = activeScript.trust;
+                 this.unregisterScript(manifest.id);
+             }
+ 
++            if (fs.existsSync(backup)) {
++                fs.renameSync(backup, previousRollback);
++                previousRollbackMoved = true;
++            }
+             if (fs.existsSync(target)) {
+                 fs.renameSync(target, backup);
+                 backupCreated = true;
+@@ -386,13 +518,14 @@ export class HostRuntime {
+                 this.logger.info(`Installed ${manifest.id}; an extension with the same ID is active from ${activeScript?.directoryPath ?? 'another script root'}`);
+             }
+ 
+-            if (backupCreated) {
+-                try {
+-                    removeInstallDirectory(root, backup);
+-                } catch (cleanupError) {
+-                    this.logger.warn(`Installed ${manifest.id}, but could not remove its backup at ${backup}`, cleanupError);
+-                }
+-                backupCreated = false;
++            const state = this.getExtensionManagementState(manifest.id);
++            this.saveExtensionManagementState(manifest.id, { enabled: state.enabled, quarantined: false });
++            this.extensionErrorTimes.delete(manifest.id);
++            backupCreated = false; // Retain the replaced version as the one-step rollback.
++            if (previousRollbackMoved) {
++                try { removeInstallDirectory(root, previousRollback); }
++                catch (cleanupError) { this.logger.warn(`Installed ${manifest.id}, but could not remove its older rollback`, cleanupError); }
++                previousRollbackMoved = false;
+             }
+ 
+             const installed = readInstalledExtensionInfo(target);
+@@ -412,7 +545,16 @@ export class HostRuntime {
+                     this.logger.error(`Failed to restore ${manifest.id}; its backup remains at ${backup}`, restoreError);
+                 }
+             }
+-            if (shouldActivate && previousActiveDirectory && previousActiveTrust) {
++            if (previousRollbackMoved && fs.existsSync(previousRollback)) {
++                try {
++                    if (fs.existsSync(backup)) removeInstallDirectory(root, backup);
++                    fs.renameSync(previousRollback, backup);
++                    previousRollbackMoved = false;
++                } catch (restoreError) {
++                    this.logger.error(`Failed to restore the prior rollback for ${manifest.id}`, restoreError);
++                }
++            }
++            if ((shouldActivate || (previousWasActive && this.getExtensionManagementState(manifest.id).enabled)) && previousActiveDirectory && previousActiveTrust) {
+                 try {
+                     const restoreDirectory = previousWasActive ? target : previousActiveDirectory;
+                     if (fs.existsSync(restoreDirectory)) {
+@@ -443,6 +585,94 @@ export class HostRuntime {
+         return fs.readFileSync(entryPath, 'utf8');
+     }
+ 
++    setExtensionEnabled(extensionId: string, enabled: boolean): LocalExtensionInfo {
++        const root = this.config.installedRoot;
++        if (!root) throw new Error('Marketplace installation is not configured');
++        if (!this.scriptLoader) throw new Error('Extension management is unavailable while the script loader is starting');
++        assertInstallableScriptId(extensionId);
++        const target = path.resolve(root, extensionId);
++        assertPathInside(root, target);
++        if (!fs.existsSync(target)) throw new Error(`${extensionId} is not installed`);
++        const manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(target, 'manifest.json'), 'utf8')));
++        if (enabled && !isSupportedScriptApi(manifest.api)) throw new Error(`${extensionId} requires extension API ${manifest.api}, which this Spotify Plus build does not support`);
++
++        if (!enabled) {
++            this.saveExtensionManagementState(extensionId, { enabled: false, quarantined: false });
++            this.extensionErrorTimes.delete(extensionId);
++            if (this.registry.getScript(extensionId)) this.unregisterScript(extensionId);
++            return this.listInstalledExtensions().find(item => item.id === extensionId)!;
++        }
++
++        this.saveExtensionManagementState(extensionId, { enabled: true, quarantined: false });
++        this.extensionErrorTimes.delete(extensionId);
++        if (this.registry.getScript(extensionId)) this.unregisterScript(extensionId);
++        try {
++            this.scriptLoader.loadScript(target, 'user');
++            for (const surface of this.activeSurfaces.values()) this.renderSurface(surface, extensionId);
++        } catch (error) {
++            this.quarantineInstalledExtension(target, extensionId, error instanceof Error ? error.message : String(error));
++            throw error;
++        }
++        return this.listInstalledExtensions().find(item => item.id === extensionId)!;
++    }
++
++    rollbackExtension(extensionId: string): LocalExtensionInfo {
++        const root = this.config.installedRoot;
++        if (!root) throw new Error('Marketplace installation is not configured');
++        if (!this.scriptLoader) throw new Error('Extension rollback is unavailable while the script loader is starting');
++        assertInstallableScriptId(extensionId);
++        const target = path.resolve(root, extensionId);
++        const rollback = path.resolve(root, `.rollback-${extensionId}`);
++        const swap = path.resolve(root, `.rollback-swap-${extensionId}-${randomUUID()}`);
++        assertPathInside(root, target);
++        assertPathInside(root, rollback);
++        assertPathInside(root, swap);
++        if (!fs.existsSync(target)) throw new Error(`${extensionId} is not installed`);
++        if (!fs.existsSync(rollback)) throw new Error(`No previous version is available for ${extensionId}`);
++        const previousVersion = readInstalledExtensionInfo(rollback);
++        if (previousVersion.id !== extensionId) throw new Error(`Rollback extension ID mismatch: expected ${extensionId}, got ${previousVersion.id}`);
++
++        const previousState = this.getExtensionManagementState(extensionId);
++        if (this.registry.getScript(extensionId)) this.unregisterScript(extensionId);
++        let currentMoved = false;
++        let previousMoved = false;
++        let currentStoredAsRollback = false;
++        try {
++            fs.renameSync(target, swap);
++            currentMoved = true;
++            fs.renameSync(rollback, target);
++            previousMoved = true;
++            fs.renameSync(swap, rollback);
++            currentMoved = false;
++            currentStoredAsRollback = true;
++            this.saveExtensionManagementState(extensionId, { enabled: previousState.enabled, quarantined: false });
++            this.extensionErrorTimes.delete(extensionId);
++            if (previousState.enabled) {
++                this.scriptLoader.loadScript(target, 'user');
++                for (const surface of this.activeSurfaces.values()) this.renderSurface(surface, extensionId);
++            }
++            this.logger.info(`Rolled back extension ${extensionId} to v${previousVersion.version ?? 'unknown'}`);
++            return this.listInstalledExtensions().find(item => item.id === extensionId)!;
++        } catch (error) {
++            try {
++                if (previousMoved) {
++                    const failedRollback = path.resolve(root, `.rollback-failed-${extensionId}-${randomUUID()}`);
++                    if (fs.existsSync(target)) fs.renameSync(target, failedRollback);
++                    if (currentStoredAsRollback && fs.existsSync(rollback)) fs.renameSync(rollback, target);
++                    else if (currentMoved && fs.existsSync(swap)) fs.renameSync(swap, target);
++                    if (fs.existsSync(failedRollback)) fs.renameSync(failedRollback, rollback);
++                } else if (currentMoved && fs.existsSync(swap) && !fs.existsSync(target)) {
++                    fs.renameSync(swap, target);
++                }
++                this.saveExtensionManagementState(extensionId, previousState);
++                if (previousState.enabled && fs.existsSync(target)) this.scriptLoader.loadScript(target, 'user');
++            } catch (restoreError) {
++                this.logger.error(`Failed to restore ${extensionId} after rollback failed`, restoreError);
++            }
++            throw error;
++        }
++    }
++
+     uninstallExtension(extensionId: string): LocalExtensionInfo {
+         const installedRoot = this.config.installedRoot;
+         if (!installedRoot) throw new Error('Marketplace installation is not configured');
+@@ -479,7 +709,13 @@ export class HostRuntime {
+             throw error;
+         }
+ 
+-        if (wasActive) this.activateFallbackExtension(extensionId);
++        this.removeExtensionManagementState(extensionId);
++        const rollback = path.resolve(root, `.rollback-${extensionId}`);
++        if (fs.existsSync(rollback)) {
++            try { removeInstallDirectory(root, rollback); }
++            catch (error) { this.logger.warn(`Uninstalled ${extensionId}, but could not remove its rollback package`, error); }
++        }
++        this.activateFallbackExtension(extensionId);
+         this.logger.info(`Uninstalled extension ${extensionId}`);
+         return installed;
+     }
+@@ -1167,6 +1403,13 @@ function writeInstallPackage(stagingDirectory: string, manifest: ScriptManifest,
+         if (!allowed) throw new Error(`Extension package contains undeclared file ${relativePath}`);
+ 
+         const bytes = installFileBuffer(file.data, relativePath);
++        const integrityPath = relativeToManifestEntry(entryDirectory, relativePath);
++        if (manifest.integrity) {
++            const expected = integrityPath ? manifest.integrity.files[integrityPath] : undefined;
++            if (!expected) throw new Error(`Integrity manifest is missing ${integrityPath ?? relativePath}`);
++            const actual = createHash('sha256').update(bytes).digest('hex');
++            if (actual !== expected) throw new Error(`SHA-256 integrity check failed for ${integrityPath}`);
++        }
+         if (relativePath === nativePath) validateNativeApk(bytes, relativePath);
+         if (bytes.byteLength > MAX_INSTALL_FILE_BYTES) {
+             throw new Error(`Extension package file exceeds the 64 MB limit: ${relativePath}`);
+@@ -1194,8 +1437,42 @@ function writeInstallPackage(stagingDirectory: string, manifest: ScriptManifest,
+     if (unmatchedAssets.length > 0) {
+         throw new Error(`Extension asset patterns matched no package files: ${unmatchedAssets.join(', ')}`);
+     }
++    if (manifest.integrity && Object.keys(manifest.integrity.files).length !== writtenPaths.size) {
++        throw new Error('Integrity manifest must hash every installed package file and no other files');
++    }
++
++    fs.writeFileSync(path.join(stagingDirectory, 'manifest.json'), `${JSON.stringify({ ...(rawManifest as Record<string, unknown>), id: manifest.id, name: manifest.name, version: manifest.version, main: manifest.main, permissions: manifest.permissions, api: manifest.api, assets: manifest.assets, ...(manifest.native ? { native: manifest.native } : {}), ...(manifest.targetSpotifyVersion ? { targetSpotifyVersion: manifest.targetSpotifyVersion } : {}), ...(manifest.targetSpotifyPlusVersion ? { targetSpotifyPlusVersion: manifest.targetSpotifyPlusVersion } : {}), ...(manifest.capabilities ? { capabilities: manifest.capabilities } : {}), ...(manifest.changelog ? { changelog: manifest.changelog } : {}), ...(manifest.integrity ? { integrity: manifest.integrity } : {}) }, null, 2)}\n`, 'utf8');
++}
+ 
+-    fs.writeFileSync(path.join(stagingDirectory, 'manifest.json'), `${JSON.stringify({ ...(rawManifest as Record<string, unknown>), id: manifest.id, name: manifest.name, version: manifest.version, main: manifest.main, permissions: manifest.permissions, api: manifest.api, assets: manifest.assets, ...(manifest.native ? { native: manifest.native } : {}) }, null, 2)}\n`, 'utf8');
++function verifyExtensionFiles(directory: string, manifest: ScriptManifest): ExtensionIntegrityStatus {
++    if (!manifest.integrity) return 'unverified';
++    const entryDirectory = path.resolve(directory, path.posix.dirname(manifest.main) === '.' ? '' : path.posix.dirname(manifest.main));
++    try {
++        const expectedFiles = manifest.integrity.files;
++        const actualFiles = new Set<string>();
++        const visit = (current: string): boolean => {
++            for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
++                const file = path.join(current, entry.name);
++                if (entry.isSymbolicLink()) return false;
++                if (entry.isDirectory()) {
++                    if (!visit(file)) return false;
++                    continue;
++                }
++                if (!entry.isFile()) return false;
++                if (path.resolve(file) === path.resolve(directory, 'manifest.json') || path.resolve(file) === path.resolve(directory, SOURCE_FILE)) continue;
++                const relativePath = path.relative(entryDirectory, file).replace(/\\/g, '/');
++                const expected = expectedFiles[relativePath];
++                if (!expected) return false;
++                const actual = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
++                if (actual !== expected) return false;
++                actualFiles.add(relativePath);
++            }
++            return true;
++        };
++        return visit(directory) && actualFiles.size === Object.keys(expectedFiles).length ? 'verified' : 'mismatch';
++    } catch {
++        return 'mismatch';
++    }
+ }
+ 
+ function normalizeInstallFilePath(value: unknown): string {
+diff --git a/app/src/main/assets/nodejs-src/loader/script-api.ts b/app/src/main/assets/nodejs-src/loader/script-api.ts
+index 66f5122..14f24fc 100644
+--- a/app/src/main/assets/nodejs-src/loader/script-api.ts
++++ b/app/src/main/assets/nodejs-src/loader/script-api.ts
+@@ -898,6 +898,16 @@ export interface LocalExtensionInfo {
+     main?: string;
+     /** Set for extensions installed by a marketplace that recorded their repository. */
+     source?: ExtensionSource;
++    /** Persistent enable state for Marketplace-managed packages. */
++    enabled?: boolean;
++    /** True when startup or repeated runtime failures disabled this package. */
++    quarantined?: boolean;
++    /** Short reason shown in Marketplace when the package is quarantined. */
++    quarantineReason?: string;
++    /** Whether a prior package version is available for rollback. */
++    rollbackAvailable?: boolean;
++    /** Result of checking declared SHA-256 file hashes on disk. */
++    integrityStatus?: 'verified' | 'unverified' | 'mismatch';
+ }
+ 
+ /** One downloaded extension file and its relative destination path. */
+@@ -965,6 +975,10 @@ export interface ElevatedSpotifyPlusApi {
+      * @param extensionId Identifier of the owning extension.
+      */
+     uninstallExtension(extensionId: string): LocalExtensionInfo;
++    /** Enables or disables a Marketplace-managed package; enabling clears quarantine and attempts to load it. */
++    setExtensionEnabled(extensionId: string, enabled: boolean): LocalExtensionInfo;
++    /** Swaps the installed package with its retained prior version. */
++    rollbackExtension(extensionId: string): LocalExtensionInfo;
+     /** The installed main entry's source text, for comparing against the repository's copy. */
+     readInstalledExtensionMain(extensionId: string): string;
+     /** Runs the trusted settings diagnostic and returns its response text. */
+@@ -1199,6 +1213,8 @@ export interface SpotifyPlusApi {
+     readonly scriptId: string;
+     /** Highest extension API (`manifest.api`) supported by this SpotifyPlus build. */
+     readonly version: number;
++    /** Spotify Plus module version string, including its build/API suffix. */
++    readonly hostVersion: string;
+ 
+     /**
+      * Writes a log message tagged with this extension. Literally the same as `console.log()`.
+@@ -1636,6 +1652,7 @@ export class ScriptApiFactory {
+             },
+             scriptId,
+             version: CURRENT_SCRIPT_API,
++            hostVersion: runtime.getHostVersion(),
+             log: (...args) => this.runtime.logScript(scriptId, 'log', args),
+             warn: (...args) => this.runtime.logScript(scriptId, 'warn', args),
+             error: (...args) => this.runtime.logScript(scriptId, 'error', args),
+@@ -1801,6 +1818,8 @@ export class ScriptApiFactory {
+                 listInstalledExtensions: () => runtime.listInstalledExtensions(),
+                 installExtension: request => runtime.installExtension(request),
+                 uninstallExtension: extensionId => runtime.uninstallExtension(extensionId),
++                setExtensionEnabled: (extensionId, enabled) => runtime.setExtensionEnabled(extensionId, enabled),
++                rollbackExtension: extensionId => runtime.rollbackExtension(extensionId),
+                 readInstalledExtensionMain: extensionId => runtime.readInstalledExtensionMain(extensionId),
+                 settingsTest: () => runtime.readMessage(),
+                 getExtensionSettings: () => runtime.getExtensionSettings(),
+diff --git a/app/src/main/assets/nodejs-src/loader/script-loader.ts b/app/src/main/assets/nodejs-src/loader/script-loader.ts
+index 75076f3..7e9af8c 100644
+--- a/app/src/main/assets/nodejs-src/loader/script-loader.ts
++++ b/app/src/main/assets/nodejs-src/loader/script-loader.ts
+@@ -14,7 +14,7 @@ import { TextEncoder, TextDecoder } from 'util';
+ import { builtinModules } from 'module';
+ import { Logger } from '../core/logger';
+ import { ScriptApiFactory } from './script-api';
+-import { CURRENT_SCRIPT_API, LEGACY_SCRIPT_API, ScriptManifest, assertSupportedScriptApi, parseManifest } from './script-manifest';
++import { CURRENT_SCRIPT_API, LEGACY_SCRIPT_API, ScriptManifest, assertSupportedScriptApi, isSupportedScriptApi, parseManifest } from './script-manifest';
+ import { HostRuntime } from './host-runtime';
+ import { resolveFetchGlobals } from './fetch-globals';
+ import { createScriptScheduler } from './script-scheduler';
+@@ -52,6 +52,14 @@ export class ScriptLoader {
+             try {
+                 if (fs.existsSync(path.join(scriptDirectory, "manifest.json"))) {
+                     const manifest = this.readManifest(scriptDirectory);
++                    if (!isSupportedScriptApi(manifest.api)) {
++                        this.logger.warn(`Skipping ${manifest.id}; it requires extension API ${manifest.api}`);
++                        continue;
++                    }
++                    if (trust === 'user' && !this.runtime.shouldLoadExtension(manifest.id)) {
++                        this.logger.info(`Skipping disabled or quarantined extension ${manifest.id}`);
++                        continue;
++                    }
+                     if (this.scriptDirectories.has(manifest.id)) {
+                         const existing = this.runtime.registry.getScript(manifest.id);
+                         if (existing && this.compareScriptVersions(manifest.version, existing.manifest.version) > 0) {
+@@ -68,6 +76,7 @@ export class ScriptLoader {
+                 this.loadScript(scriptDirectory, trust);
+             } catch (error) {
+                 this.logger.error(`Failed to load script at ${scriptDirectory}`, error);
++                if (trust === 'user') this.runtime.handleInstalledExtensionLoadFailure(scriptDirectory, entry.name, error);
+             }
+         }
+     }
+@@ -96,6 +105,9 @@ export class ScriptLoader {
+ 
+     loadScript(scriptDirectory: string, trust: ScriptTrust = 'user'): void {
+         const manifest = this.readManifest(scriptDirectory);
++        if (trust === 'user' && this.runtime.verifyInstalledExtensionIntegrity(scriptDirectory, manifest) === 'mismatch') {
++            throw new Error(`Installed extension ${manifest.id} failed its SHA-256 integrity check`);
++        }
+         const entryPath = path.resolve(scriptDirectory, manifest.main);
+         assertPathInsideScript(scriptDirectory, entryPath);
+ 
+diff --git a/app/src/main/assets/nodejs-src/host.ts b/app/src/main/assets/nodejs-src/host.ts
+index 79e3a8a..9cb34a8 100644
+--- a/app/src/main/assets/nodejs-src/host.ts
++++ b/app/src/main/assets/nodejs-src/host.ts
+@@ -17,7 +17,8 @@ function resolveHostConfig(): HostConfig {
+                 installedRoot: parsed.installedRoot ? path.resolve(parsed.installedRoot) : undefined,
+                 marketplaceRoot: parsed.marketplaceRoot ? path.resolve(parsed.marketplaceRoot) : undefined,
+                 developerMode: !!parsed.developerMode,
+-                allowElevatedHotReload: !!parsed.allowElevatedHotReload
++                allowElevatedHotReload: !!parsed.allowElevatedHotReload,
++                hostVersion: typeof parsed.hostVersion === 'string' ? parsed.hostVersion : undefined
+             };
+         } catch (error) {
+             logger.error('Failed to parse host config', error);
+diff --git a/app/src/main/java/com/lenerd/spotifyplus/module/scripting/ScriptManager.java b/app/src/main/java/com/lenerd/spotifyplus/module/scripting/ScriptManager.java
+index 752e5d8..e5d6a82 100644
+--- a/app/src/main/java/com/lenerd/spotifyplus/module/scripting/ScriptManager.java
++++ b/app/src/main/java/com/lenerd/spotifyplus/module/scripting/ScriptManager.java
+@@ -95,6 +95,7 @@ public class ScriptManager implements BridgeMessageListener {
+             hostConfig.put("marketplaceRoot", marketplaceScripts.getAbsolutePath());
+             hostConfig.put("developerMode", LocalExtensionHook.getDeveloperMode(activity));
+             hostConfig.put("allowElevatedHotReload", BuildConfig.DEBUG);
++            hostConfig.put("hostVersion", BuildConfig.VERSION_NAME);
+         } catch (Exception e) {
+             Log.e("SpotifyPlus", "Failed to build script host config", e);
+         }
+diff --git a/scripts/marketplace/src/fetch-metadata.ts b/scripts/marketplace/src/fetch-metadata.ts
+index cc3d7d6..ccb6f5c 100644
+--- a/scripts/marketplace/src/fetch-metadata.ts
++++ b/scripts/marketplace/src/fetch-metadata.ts
+@@ -1,55 +1,25 @@
+ import { SpotifyPlus } from "spotifyplus";
+ import z from "zod";
+-import { MarketplaceExtension } from "./types/extension";
++import { MarketplaceExtension, MarketplaceRepository } from "./types/extension";
+ 
+ const CACHE_TTL = 15 * 60 * 1000;
+-const MANIFEST_CACHE_VERSION = 7;
++const MANIFEST_CACHE_VERSION = 8;
+ 
+ const authorSchema = z.object({ name: z.string().refine(value => value.trim().length > 0), url: z.string().refine(value => value.trim().length > 0) });
+ 
+ const nativeSchema = z.object({ apk: z.string(), pluginClass: z.string() });
++const integritySchema = z.object({ algorithm: z.literal('sha256'), files: z.record(z.string(), z.string().regex(/^[a-f\d]{64}$/i)).refine(files => Object.keys(files).length > 0) });
++const extensionCapabilities = ['storage', 'playback', 'queue', 'navigation', 'menus', 'lyrics', 'ui'] as const;
+ 
+-export const marketplaceManifestSchema = z.object({ id: z.string(), name: z.string(), description: z.string(), version: z.string(), api: z.number(), main: z.string(), author: z.union([z.array(authorSchema),z.string()]).optional(), authors: z.array(authorSchema.extend({ url: z.string().optional() })).optional(), tags: z.array(z.string()).optional(), preview: z.string().optional(), assets: z.array(z.string()).optional(), branch: z.string().optional(), native: nativeSchema.optional(), targetSpotifyVersion: z.string().optional(), readme: z.string().optional(), githubUrl: z.string().optional(), license: z.string().optional(), stars: z.number().optional(), banner: z.string().optional() });
++export const marketplaceManifestSchema = z.object({ id: z.string(), name: z.string(), description: z.string(), version: z.string(), api: z.number().int().positive(), main: z.string(), author: z.union([z.array(authorSchema),z.string()]).optional(), authors: z.array(authorSchema.extend({ url: z.string().optional() })).optional(), tags: z.array(z.string()).optional(), preview: z.string().optional(), assets: z.array(z.string()).optional(), branch: z.string().optional(), native: nativeSchema.optional(), targetSpotifyVersion: z.string().optional(), targetSpotifyPlusVersion: z.string().optional(), capabilities: z.array(z.enum(extensionCapabilities)).optional(), changelog: z.string().max(16000).optional(), integrity: integritySchema.optional(), readme: z.string().optional(), githubUrl: z.string().optional(), license: z.string().optional(), stars: z.number().optional(), banner: z.string().optional() });
+ 
+-export async function fetchRepos(page = 1, fresh = false) {
+-    let url = `https://api.github.com/search/repositories?q=topic:spotifyplus-extensions&per_page=100`;
+-    if (page) url += `&page=${page}`;
++/** Fixed repository allowlist used to build the Marketplace index and gate installs. */
++export const CURATED_REPOSITORIES: readonly MarketplaceRepository[] = [
++    { owner: 'LeNerd24', name: 'spotifyplus-extensions', branch: 'master' },
++    { owner: 'LeNerd24', name: 'beautiful-lyrics-spotify-plus', branch: 'main' },
++];
+ 
+-    const cache: any = fresh ? null : SpotifyPlus.Platform.Storage.Cache.read(`page-${page}`);
+-    const repos: any = cache ? JSON.parse(cache) : await fetch(url).then((res) => res.json()).catch(() => null);
+-
+-    if (!repos?.items) {
+-        if (fresh) throw new Error('Could not check for extension updates. Please try again.');
+-        SpotifyPlus.toast('Failed to fetch extensions', 'long');
+-        return { items: [] };
+-    }
+-
+-    SpotifyPlus.Platform.Storage.Cache.write(`page-${page}`, JSON.stringify(repos));
+-
+-    return {
+-        ...repos,
+-        pageCount: repos.items.length,
+-        items: repos.items
+-    }
+-}
+-
+-export async function searchRepos(query: string, page = 1) {
+-    let url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}+topic:spotifyplus-extensions&per_page=100`;
+-    if (page) url += `&page=${page}`;
+-
+-    const repos = await fetch(url).then((res) => res.json()).catch(() => null);
+-
+-    if (!repos?.items) {
+-        SpotifyPlus.toast('Failed to fetch extensions', 'long');
+-        return { items: [] };
+-    }
+-
+-    return {
+-        ...repos,
+-        pageCount: repos.items.length,
+-        items: repos.items
+-    };
+-}
++export const isCuratedRepository = (repository: MarketplaceRepository): boolean => CURATED_REPOSITORIES.some(item => item.owner.toLowerCase() === repository.owner.toLowerCase() && item.name.toLowerCase() === repository.name.toLowerCase());
+ 
+ export async function fetchManifest(user: string, repo: string, branch: string, starCount: number, license: string, fresh = false) {
+     try {
+@@ -87,12 +57,15 @@ export async function fetchManifest(user: string, repo: string, branch: string,
+                 authors: formatAuthors(Array.isArray(manifest.author) ? manifest.author : manifest.authors, user),
+                 tags: manifest.tags,
+                 preview: resolveRepositoryAsset(manifest.preview, user, repo, selectedBranch),
+-                changelog: latestRelease?.body,
+-                changelogBaseUrl: latestRelease ? `https://raw.githubusercontent.com/${user}/${repo}/${encodeURIComponent(latestRelease.tag ?? selectedBranch)}/`
+-                    : undefined,
++                changelog: manifest.changelog?.trim() || latestRelease?.body,
++                changelogBaseUrl: manifest.changelog?.trim() ? `https://raw.githubusercontent.com/${user}/${repo}/${encodeURIComponent(selectedBranch)}/`
++                    : latestRelease ? `https://raw.githubusercontent.com/${user}/${repo}/${encodeURIComponent(latestRelease.tag ?? selectedBranch)}/` : undefined,
+                 assets: manifest.assets,
+                 native: manifest.native,
+                 targetSpotifyVersion: manifest.targetSpotifyVersion?.trim() || undefined,
++                targetSpotifyPlusVersion: manifest.targetSpotifyPlusVersion?.trim() || undefined,
++                capabilities: manifest.capabilities,
++                integrity: manifest.integrity,
+                 readme: normalizeReadmePath(manifest.readme, `${user}/${repo}`),
+                 githubUrl: `https://www.github.com/${user}/${repo}`,
+                 license,
+diff --git a/scripts/marketplace/src/catalog.ts b/scripts/marketplace/src/catalog.ts
+index e6e42d5..09013f7 100644
+--- a/scripts/marketplace/src/catalog.ts
++++ b/scripts/marketplace/src/catalog.ts
+@@ -1,4 +1,4 @@
+-import { fetchManifest, fetchRepos } from './fetch-metadata';
++import { CURATED_REPOSITORIES, fetchManifest } from './fetch-metadata';
+ import type { MarketplaceExtension } from './types/extension';
+ 
+ export interface CatalogResult {
+@@ -23,19 +23,12 @@ export const loadCatalog = (retry = false): Promise<CatalogResult> => {
+ const fetchCatalog = async (): Promise<CatalogResult> => {
+     const items = new Map<string, MarketplaceExtension>();
+     let incomplete = false;
+-    let page = 1;
+-    let more = true;
+-    while (more) {
+-        const repos = await fetchRepos(page, true);
+-        for (const repo of repos.items) {
+-            const manifests = await fetchManifest(repo.owner.login, repo.name, repo.default_branch, repo.stargazers_count, repo.license?.spdx_id ?? 'No license', true);
+-            if (!manifests) incomplete = true;
+-            for (const extension of manifests ?? []) {
+-                items.set(extension.id, { ...extension, archived: repo.archived, lastUpdated: repo.pushed_at, created: repo.created_at } as MarketplaceExtension);
+-            }
++    for (const repository of CURATED_REPOSITORIES) {
++        const manifests = await fetchManifest(repository.owner, repository.name, repository.branch, 0, 'See repository', true);
++        if (!manifests) incomplete = true;
++        for (const extension of manifests ?? []) {
++            items.set(extension.id, extension);
+         }
+-        more = repos.items.length === 100 && page * 100 < Math.min(repos.total_count ?? 1000, 1000);
+-        page++;
+     }
+-    return { extensions: [...items.values()].sort((a, b) => b.stars - a.stars), incomplete };
++    return { extensions: [...items.values()], incomplete };
+ };
+diff --git a/scripts/marketplace/src/types/extension.ts b/scripts/marketplace/src/types/extension.ts
+index 0fe5337..d50d9e5 100644
+--- a/scripts/marketplace/src/types/extension.ts
++++ b/scripts/marketplace/src/types/extension.ts
+@@ -14,6 +14,14 @@ export interface MarketplaceRepository {
+     branch: string;
+ }
+ 
++export type ExtensionCapability = 'storage' | 'playback' | 'queue' | 'navigation' | 'menus' | 'lyrics' | 'ui';
++
++export interface ExtensionIntegrity {
++    algorithm: 'sha256';
++    /** SHA-256 digests keyed by paths relative to the main entry's directory. */
++    files: Record<string, string>;
++}
++
+ export interface InstalledExtensionInfo {
+     id: string;
+     name: string;
+@@ -26,6 +34,11 @@ export interface InstalledExtensionInfo {
+     main?: string;
+     /** The repository it was installed from; missing for installs made before sources were recorded. */
+     source?: MarketplaceRepository;
++    enabled?: boolean;
++    quarantined?: boolean;
++    quarantineReason?: string;
++    rollbackAvailable?: boolean;
++    integrityStatus?: 'verified' | 'unverified' | 'mismatch';
+ }
+ 
+ export interface MarketplaceExtension {
+@@ -46,6 +59,11 @@ export interface MarketplaceExtension {
+     native?: MarketplaceNativeExtension;
+     /** Spotify version or range (e.g. `9.1.82.2160`, `>=9.1.82 <9.2`) that the extension's native code targets. */
+     targetSpotifyVersion?: string;
++    /** Spotify Plus version or range this extension targets. */
++    targetSpotifyPlusVersion?: string;
++    /** API surfaces the extension declares it uses; descriptive and not a sandbox boundary. */
++    capabilities?: ExtensionCapability[];
++    integrity?: ExtensionIntegrity;
+     /** README path relative to the repository root. The repository's root README is used when omitted. */
+     readme?: string;
+     githubUrl?: string;
+diff --git a/scripts/marketplace/src/compatibility.ts b/scripts/marketplace/src/compatibility.ts
+index 61bca14..ab026f6 100644
+--- a/scripts/marketplace/src/compatibility.ts
++++ b/scripts/marketplace/src/compatibility.ts
+@@ -3,7 +3,7 @@ import type { MarketplaceExtension } from './types/extension';
+ import { isNewerVersion } from './version';
+ 
+ export interface CompatibilityWarning {
+-    kind: 'api' | 'spotify';
++    kind: 'api' | 'spotify' | 'host' | 'integrity';
+     title: string;
+     message: string;
+ }
+@@ -91,25 +91,44 @@ export const getCompatibilityWarnings = (extension: MarketplaceExtension): Compa
+         warnings.push({
+             kind: 'api',
+             title: 'Requires a newer Spotify Plus',
+-            message: `This extension uses API ${extension.api}, but this version of Spotify Plus supports API ${clientApi}. Update this compatibility build before installing it.`,
++            message: `This extension uses API ${extension.api}, but this build supports API ${clientApi}. It can be installed, but stays inactive until the host supports that API.`,
+         });
+     }
+ 
+     const spotifyVersion = getSpotifyVersion();
+     const range = extension.targetSpotifyVersion ? parseSpotifyVersionRange(extension.targetSpotifyVersion) : null;
+-    if (spotifyVersion && range?.min && (range.minExclusive ? !isNewerVersion(spotifyVersion, range.min) : isNewerVersion(range.min, spotifyVersion))) {
++    if (spotifyVersion && range && isOutsideRange(spotifyVersion, range)) {
++        const belowMinimum = !!range.min && (range.minExclusive ? !isNewerVersion(spotifyVersion, range.min) : isNewerVersion(range.min, spotifyVersion));
+         warnings.push({
+             kind: 'spotify',
+-            title: 'Targets a newer Spotify version',
++            title: belowMinimum ? 'Targets a newer Spotify version' : 'Targets an older Spotify version',
+             message: `This extension targets Spotify ${extension.targetSpotifyVersion}, but you're running Spotify ${spotifyVersion}. Some features may not work.`,
+         });
+-    } else if (spotifyVersion && range?.max && (range.maxExclusive ? !isNewerVersion(range.max, spotifyVersion) : isNewerVersion(spotifyVersion, range.max))) {
++    }
++
++    const hostVersion = /^v?\d+(?:\.\d+)*/.exec(SpotifyPlus.hostVersion ?? '')?.[0];
++    const hostRange = extension.targetSpotifyPlusVersion ? parseSpotifyVersionRange(extension.targetSpotifyPlusVersion) : null;
++    if (hostVersion && hostRange && isOutsideRange(hostVersion, hostRange)) {
+         warnings.push({
+-            kind: 'spotify',
+-            title: 'Targets an older Spotify version',
+-            message: `This extension targets Spotify ${extension.targetSpotifyVersion}, but you're running Spotify ${spotifyVersion}. Some features may not work.`,
++            kind: 'host',
++            title: 'Targets a different Spotify Plus version',
++            message: `This extension targets Spotify Plus ${extension.targetSpotifyPlusVersion}, but you're running ${SpotifyPlus.hostVersion}. Some features may not work.`,
++        });
++    }
++
++    if (!extension.integrity) {
++        warnings.push({
++            kind: 'integrity',
++            title: 'Package has no integrity hashes',
++            message: 'Spotify Plus cannot verify downloaded files against manifest hashes. Only install code from a publisher you trust.',
+         });
+     }
+ 
+     return warnings;
+ };
++
++const isOutsideRange = (version: string, range: SpotifyVersionRange): boolean => {
++    const belowMinimum = !!range.min && (range.minExclusive ? !isNewerVersion(version, range.min) : isNewerVersion(range.min, version));
++    const aboveMaximum = !!range.max && (range.maxExclusive ? !isNewerVersion(range.max, version) : isNewerVersion(version, range.max));
++    return belowMinimum || aboveMaximum;
++};
+diff --git a/scripts/marketplace/src/install-extension.ts b/scripts/marketplace/src/install-extension.ts
+index 98fc32a..427528b 100644
+--- a/scripts/marketplace/src/install-extension.ts
++++ b/scripts/marketplace/src/install-extension.ts
+@@ -1,4 +1,4 @@
+-import { marketplaceManifestSchema } from './fetch-metadata';
++import { isCuratedRepository, marketplaceManifestSchema } from './fetch-metadata';
+ import { InstalledExtensionInfo, MarketplaceRepository } from './types/extension';
+ 
+ interface ExtensionInstallFile {
+@@ -10,6 +10,8 @@ interface ElevatedMarketplaceApi {
+     listInstalledExtensions(): InstalledExtensionInfo[];
+     installExtension(request: { manifest: unknown; files: ExtensionInstallFile[]; source: MarketplaceRepository }): InstalledExtensionInfo;
+     uninstallExtension(extensionId: string): InstalledExtensionInfo;
++    setExtensionEnabled?(extensionId: string, enabled: boolean): InstalledExtensionInfo;
++    rollbackExtension?(extensionId: string): InstalledExtensionInfo;
+     readInstalledExtensionMain?(extensionId: string): string;
+ }
+ 
+@@ -40,6 +42,18 @@ export const listInstalledExtensions = (): InstalledExtensionInfo[] => { return
+ 
+ export const uninstallMarketplaceExtension = (extensionId: string): InstalledExtensionInfo => { return getElevatedApi().uninstallExtension(extensionId); };
+ 
++export const setMarketplaceExtensionEnabled = (extensionId: string, enabled: boolean): InstalledExtensionInfo => {
++    const elevated = getElevatedApi();
++    if (!elevated.setExtensionEnabled) throw new Error('Enable and disable controls are unavailable in this Spotify Plus build');
++    return elevated.setExtensionEnabled(extensionId, enabled);
++};
++
++export const rollbackMarketplaceExtension = (extensionId: string): InstalledExtensionInfo => {
++    const elevated = getElevatedApi();
++    if (!elevated.rollbackExtension) throw new Error('Extension rollback is unavailable in this Spotify Plus build');
++    return elevated.rollbackExtension(extensionId);
++};
++
+ export const readInstalledExtensionMain = (extensionId: string): string => {
+     const elevated = getElevatedApi();
+     if (!elevated.readInstalledExtensionMain) throw new Error('Update checks are unavailable in this Spotify Plus build');
+@@ -51,6 +65,9 @@ export const installMarketplaceExtension = async (extension: { id: string; repos
+     if (!extension.repository) {
+         throw new Error('This extension does not include a repository source');
+     }
++    if (!isCuratedRepository(extension.repository)) {
++        throw new Error('This repository is not in the Spotify Plus curated Marketplace index');
++    }
+ 
+     const { repository } = extension;
+     const commit = await fetchCommit(repository);
+@@ -138,6 +155,17 @@ const resolvePackagePaths = async (repository: MarketplaceRepository, commit: st
+     if (unmatched.length > 0) {
+         throw new Error(`Asset patterns matched no repository files: ${unmatched.join(', ')}`);
+     }
++    if (manifest.integrity) {
++        const expected = new Set(Object.keys(manifest.integrity.files));
++        const actual = new Set(Array.from(selectedPaths, (repositoryPath) => {
++            const relative = relativeToEntryDirectory(mainDirectory, repositoryPath);
++            if (relative === undefined) throw new Error(`Integrity path is outside the extension root: ${repositoryPath}`);
++            return relative;
++        }));
++        if (expected.size !== actual.size || [...actual].some((file) => !expected.has(file))) {
++            throw new Error('Integrity hashes must cover exactly the files included in this extension package');
++        }
++    }
+     return Array.from(selectedPaths).sort();
+ };
+ 
+diff --git a/scripts/marketplace/src/installed-page.tsx b/scripts/marketplace/src/installed-page.tsx
+index 922e64f..b48d20a 100644
+--- a/scripts/marketplace/src/installed-page.tsx
++++ b/scripts/marketplace/src/installed-page.tsx
+@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
+ import { SpotifyPlus } from 'spotifyplus';
+ import { Image, Pressable, ScrollView, Text, View } from 'spotifyplus/react';
+ import Colors from './colors';
+-import { installMarketplaceExtension, InstallProgress, listInstalledExtensions, uninstallMarketplaceExtension } from './install-extension';
++import { installMarketplaceExtension, InstallProgress, listInstalledExtensions, rollbackMarketplaceExtension, setMarketplaceExtensionEnabled, uninstallMarketplaceExtension } from './install-extension';
+ import { InstalledExtensionInfo, MarketplaceExtension } from './types/extension';
+ import { placeholderImage } from './app';
+ import { findUpdate, type ExtensionUpdate, type UpdateState } from './updates';
+@@ -100,6 +100,7 @@ const InstalledExtensionCard = ({ installed, update: available, extension, onCha
+     const [updating, setUpdating] = useState(false);
+     const [uninstalling, setUninstalling] = useState(false);
+     const [confirmUninstall, setConfirmUninstall] = useState(false);
++    const [managing, setManaging] = useState(false);
+     const [progress, setProgress] = useState<InstallProgress | null>(null);
+     const updateAvailable = !!available;
+ 
+@@ -151,6 +152,39 @@ const InstalledExtensionCard = ({ installed, update: available, extension, onCha
+         }
+     };
+ 
++    const setEnabled = () => {
++        if (updating || uninstalling || managing) return;
++        setManaging(true);
++        try {
++            const enabled = installed.enabled === false || installed.quarantined === true;
++            const result = setMarketplaceExtensionEnabled(installed.id, enabled);
++            SpotifyPlus.toast(`${result.name} ${enabled ? 'enabled' : 'disabled'}`, 'long');
++            onChanged(installed.id);
++        } catch (error) {
++            const message = error instanceof Error ? error.message : 'Unknown extension management error';
++            SpotifyPlus.toast(`Could not change extension state: ${message}`, 'long');
++            onChanged(installed.id);
++        } finally {
++            setManaging(false);
++        }
++    };
++
++    const rollback = () => {
++        if (!installed.rollbackAvailable || updating || uninstalling || managing) return;
++        setManaging(true);
++        try {
++            const result = rollbackMarketplaceExtension(installed.id);
++            SpotifyPlus.toast(`${result.name} rolled back to v${result.version ?? 'previous version'}`, 'long');
++            onChanged(installed.id);
++        } catch (error) {
++            const message = error instanceof Error ? error.message : 'Unknown rollback error';
++            SpotifyPlus.toast(`Rollback failed: ${message}`, 'long');
++            onChanged(installed.id);
++        } finally {
++            setManaging(false);
++        }
++    };
++
+     const updateLabel = updating ? progress?.total ? `Downloading ${progress.completed}/${progress.total}` : 'Preparing…' : 'Trust and update';
+ 
+     return (
+@@ -177,8 +211,23 @@ const InstalledExtensionCard = ({ installed, update: available, extension, onCha
+                 )}
+             </Pressable>
+ 
++            {installed.quarantined ? (
++                <Text textColor='#ff9a9a' fontSize={12} style={{ marginTop: 12, lineHeight: 18 }}>
++                    Quarantined after an extension error{installed.quarantineReason ? `: ${installed.quarantineReason}` : ''}
++                </Text>
++            ) : installed.enabled === false ? (
++                <Text textColor={Colors.onSurfaceVariant} fontSize={12} style={{ marginTop: 12 }}>Disabled</Text>
++            ) : null}
++            {installed.integrityStatus === 'mismatch' ? (
++                <Text textColor='#ff9a9a' fontSize={12} style={{ marginTop: 8 }}>Installed files do not match their declared SHA-256 hashes.</Text>
++            ) : installed.integrityStatus === 'unverified' ? (
++                <Text textColor={Colors.onSurfaceVariant} fontSize={12} style={{ marginTop: 8 }}>This package does not declare integrity hashes.</Text>
++            ) : null}
++
+             {updateAvailable && <Text textColor={Colors.onSurfaceVariant} fontSize={13} style={{ marginTop: 12, lineHeight: 18 }}>Extensions run inside Spotify and can access its session and app data. Only install or update code from developers you trust. This is not an isolated sandbox.</Text>}
+-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16, }} >
++            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 16, }} >
++                <ActionButton label={managing ? 'Saving…' : installed.enabled === false || installed.quarantined ? 'Enable' : 'Disable'} disabled={updating || uninstalling || managing} onPress={setEnabled} />
++                {installed.rollbackAvailable && <ActionButton label={managing ? 'Restoring…' : 'Roll back'} disabled={updating || uninstalling || managing} onPress={rollback} />}
+                 {updateAvailable && (
+                     <ActionButton label={updateLabel} disabled={updating || uninstalling} primary onPress={update} />
+                 )}
+diff --git a/scripts/marketplace/src/search.tsx b/scripts/marketplace/src/search.tsx
+index bed221e..85755f9 100644
+--- a/scripts/marketplace/src/search.tsx
++++ b/scripts/marketplace/src/search.tsx
+@@ -3,12 +3,9 @@ import { SpotifyPlus } from 'spotifyplus';
+ import { Image, Pressable, ScrollView, Text, TextInput, View } from 'spotifyplus/react';
+ import Colors from './colors';
+ import { getAuthorNames, MarketplaceExtension, PLACEHOLDER_IMAGE } from './types/extension';
+-import { fetchManifest, searchRepos } from './fetch-metadata';
+ import CompatibilityTag from './compatibility-tag';
+ 
+ const placeholderImage = SpotifyPlus.Assets.image('assets/placeholder.jpg');
+-const SEARCH_DEBOUNCE_MS = 500;
+-
+ const categories = [
+     { id: 'ui', name: 'UI', color: '#E8115B', icon: '▣' },
+     { id: 'utility', name: 'Utility', color: '#1DB954', icon: '⚡' },
+@@ -23,58 +20,9 @@ interface SearchPageProps {
+ 
+ const SearchPage = ({ onSelectExtension, extensionList }: SearchPageProps) => {
+     const [query, setQuery] = useState('');
+-    const [extensions, setExtensions] = useState<MarketplaceExtension[]>([]);
+-    const [loading, setLoading] = useState(false);
+-
+-    useEffect(() => {
+-        const searchQuery = query.trim();
+-
+-        if (!searchQuery) {
+-            setExtensions([]);
+-            setLoading(false);
+-            return;
+-        }
+-
+-        let cancelled = false;
+-        setLoading(true);
+-
+-        const search = async () => {
+-            const repos = await searchRepos(searchQuery);
+-            const items: MarketplaceExtension[] = [];
+-
+-            for (const repo of repos.items) {
+-                const manifest = await fetchManifest(repo.owner.login, repo.name, repo.default_branch, repo.stargazers_count, repo.license?.spdx_id ?? 'No license');
+-
+-                if (manifest?.length) {
+-                    items.push(...manifest.map((extension) => ({ ...extension, archived: repo.archived, lastUpdated: repo.pushed_at, created: repo.created_at })));
+-                }
+-            }
+-
+-            items.sort((a, b) => b.stars - a.stars);
+-            return items;
+-        };
+-
+-        const timeout = setTimeout(() => {
+-            search()
+-                .then((res) => {
+-                    if (!cancelled) {
+-                        setExtensions(res);
+-                        setLoading(false);
+-                    }
+-                })
+-                .catch(() => {
+-                    if (!cancelled) {
+-                        setExtensions([]);
+-                        setLoading(false);
+-                    }
+-                });
+-        }, SEARCH_DEBOUNCE_MS);
+-
+-        return () => {
+-            cancelled = true;
+-            clearTimeout(timeout);
+-        };
+-    }, [query]);
++    const searchQuery = query.trim().toLocaleLowerCase();
++    const extensions = searchQuery ? extensionList.filter(extension => [extension.name, extension.description, ...(extension.tags ?? []), ...(extension.authors ?? []).map(author => author.name)]
++        .some(value => value.toLocaleLowerCase().includes(searchQuery))) : [];
+ 
+     const hasQuery = query.trim().length > 0;
+ 
+@@ -104,14 +52,11 @@ const SearchPage = ({ onSelectExtension, extensionList }: SearchPageProps) => {
+                 <SearchResults
+                     query={query.trim()}
+                     extensions={extensions}
+-                    loading={loading}
++                    loading={false}
+                     onSelectExtension={onSelectExtension}
+                 />
+             ) : (
+                 <>
+-                    {
+-                    }
+-
+                     <View>
+                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 16 }}>
+                             <Text textColor={Colors.onSurface} fontSize={20} fontWeight='bold'>Trending Now</Text>
+diff --git a/scripts/marketplace/src/extension-page.tsx b/scripts/marketplace/src/extension-page.tsx
+index 80e5e8f..b7e70d8 100644
+--- a/scripts/marketplace/src/extension-page.tsx
++++ b/scripts/marketplace/src/extension-page.tsx
+@@ -142,9 +142,10 @@ const ExtensionPage = ({ extension, update, onInstalledChanged }: Props) => {
+                         {authors.map((author) => author.name).join(', ')} • v{extension.version}
+                     </Text>
+ 
+-                    {extension.targetSpotifyVersion && (
++                    {(extension.targetSpotifyVersion || extension.targetSpotifyPlusVersion) && (
+                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+-                            <Badge label={`Spotify ${formatSpotifyVersionRange(extension.targetSpotifyVersion)}`} />
++                            {extension.targetSpotifyVersion && <Badge label={`Spotify ${formatSpotifyVersionRange(extension.targetSpotifyVersion)}`} />}
++                            {extension.targetSpotifyPlusVersion && <Badge label={`Spotify Plus ${formatSpotifyVersionRange(extension.targetSpotifyPlusVersion)}`} />}
+                         </View>
+                     )}
+ 
+@@ -243,9 +244,10 @@ const getInstallLabel = (extension: MarketplaceExtension, installed: InstalledEx
+     }
+ 
+     if (!extension.repository) return 'Unavailable';
+-    if (installed) return updateAvailable ? 'Trust and update' : '✓  Installed';
++    const inactive = extension.api > SpotifyPlus.version;
++    if (installed) return updateAvailable ? inactive ? 'Update (inactive)' : 'Trust and update' : '✓  Installed';
+ 
+-    return 'Trust and install';
++    return inactive ? 'Install inactive' : 'Trust and install';
+ };
+ 
+ const Badge = ({ label, primary = false }: { label: string; primary?: boolean }) => (
+@@ -286,6 +288,9 @@ const InfoCard = ({ extension }: Props) => (
+         <InfoRow label='Stars' value={extension.stars?.toString() ?? '0'} />
+         <InfoRow label='License' value={extension.license ?? 'Not specified'} />
+         {extension.targetSpotifyVersion && <InfoRow label={/^v?\d+(?:\.\d+)*$/i.test(extension.targetSpotifyVersion.trim()) ? 'Spotify Version' : 'Spotify Versions'} value={formatSpotifyVersionRange(extension.targetSpotifyVersion)} />}
++        {extension.targetSpotifyPlusVersion && <InfoRow label='Spotify Plus Version' value={formatSpotifyVersionRange(extension.targetSpotifyPlusVersion)} />}
++        {extension.capabilities?.length ? <InfoRow label='Requested capabilities' value={extension.capabilities.join(', ')} /> : null}
++        <InfoRow label='File integrity' value={extension.integrity ? `SHA-256 (${Object.keys(extension.integrity.files).length} files)` : 'Not declared'} />
+     </View>
+ );
+ 
+diff --git a/scripts/marketplace/README.md b/scripts/marketplace/README.md
+index 65b4e16..a125218 100644
+--- a/scripts/marketplace/README.md
++++ b/scripts/marketplace/README.md
+@@ -46,8 +46,9 @@ and needs a unique `id`. For example:
+ `main` is relative to the repository root. Each manifest's `assets` patterns and
+ `native.apk` are relative to its main file's directory. Installation selects the
+ manifest by `id` and downloads its entry and declared files. Single-object manifests
+-continue to work. Add the `spotifyplus-extensions` GitHub topic to make the repository
+-discoverable.
++continue to work. Marketplace discovery uses the fixed publisher allowlist in
++`src/fetch-metadata.ts`; search filters that curated catalog locally. New publishers
++are not discovered through arbitrary GitHub topic or text searches.
+ 
+ ## Preview images
+ 
+@@ -81,6 +82,18 @@ are offered, with prerelease ordering and build metadata handled; unknown versio
+ are not automatically treated as updates. The installer rechecks the pinned manifest
+ to prevent installing an older version if the repository changes after the check.
+ 
++## Enable, quarantine, backup, and rollback
++
++The installed page can enable or disable each managed package. A startup load failure,
++or three runtime callback errors within one minute, quarantines and disables the package.
++Choose **Enable** to clear quarantine and attempt to load it again. The card shows the
++stored failure reason and whether package hashes verify.
++
++An update keeps the previous package as a one-step rollback. **Roll back** swaps the
++previous package into place and keeps the replaced package as the next rollback. Failed
++updates restore the prior package. Package control state is included in the existing
++JSON backup under `extensionManagement`; extension code and rollback packages are not.
++
+ ## Compatibility warnings
+ 
+ The marketplace compares each extension's `api` with the API supported by the running
+@@ -88,9 +101,10 @@ Spotify Plus build (`SpotifyPlus.version`). Extensions that need a newer API sho
+ warning in catalog lists and on their details page. They can still be installed, but
+ the host keeps them inactive until Spotify Plus supports their API.
+ 
+-Manifests can also declare the Spotify version their native code targets with the
+-optional `targetSpotifyVersion` string. The details page shows it as a badge and in
+-the information card. It accepts:
++Manifests can declare the Spotify version their native code targets with the optional
++`targetSpotifyVersion` string and the Spotify Plus module version with
++`targetSpotifyPlusVersion`. Marketplace warns when the current version is outside either
++range. Both accept:
+ 
+ - an exact version: `"9.1.82.2160"`
+ - a wildcard: `"9.1.x"`
+@@ -102,7 +116,19 @@ If the running Spotify version is below the range's minimum or above its maximum
+ Wildcard endpoints include every build of that version, so `"9.1.28.x - 9.1.94.x"`
+ includes all builds from `9.1.28` through `9.1.94`, but excludes `9.1.95`.
+ Comparators respect inclusive (`>=`, `<=`) and exclusive (`>`, `<`) bounds.
+-Installation is never blocked. Values that can't be parsed are displayed without a warning.
++Installation is not blocked by Spotify-version warnings. Values that can't be parsed are
++displayed without a warning. A higher `api` level is accepted into storage but stays
++inactive until the host supports it.
++
++`capabilities` can list `storage`, `playback`, `queue`, `navigation`, `menus`, `lyrics`,
++and `ui`. This helps users understand the extension's stated API use; it does not
++restrict the runtime. API-2 extensions execute inside Spotify and are not isolated.
++
++An optional `integrity` object declares SHA-256 digests for the entry, native APK, and
++selected assets, using paths relative to the entry file's directory. The manifest is
++excluded. The host verifies every included file during install and before loading.
++Manifests without hashes remain installable and show an unverified warning. Hashes check
++file consistency with the fetched manifest; they are not a signature from the publisher.
+ 
+ ## README descriptions
+ 
+@@ -134,11 +160,11 @@ releases, dates, or sections:
+ changelog: '## What changed\n\n- Added **synchronized lyrics**.\n- Fixed ~~old behavior~~ playback timing.'
+ ```
+ 
+-The marketplace requests the release once per repository and caches its body with
+-the extension metadata. Manifest changelog fields and files are no longer used.
+-If no release exists, its body is empty, or the release request fails, the entire
+-changelog card is omitted. Relative links and images resolve from the repository
+-root at the release tag. Previous file-based changelog caches are invalidated.
++The marketplace prefers the manifest's `changelog` Markdown and falls back to the
++latest GitHub release body when it is absent. It caches the chosen text with extension
++metadata. If neither source has notes, the changelog card is omitted. Relative links
++and images resolve from the current branch for manifest notes or from the release tag
++for release notes. Previous metadata caches are invalidated when the schema changes.
+ 
+ The reusable `Markdown` component accepts `source` and an optional `baseUrl`.
+ It uses Marked's GitHub Flavored Markdown lexer and SpotifyPlus components, with
+diff --git a/scripts/settings/src/backup-page.tsx b/scripts/settings/src/backup-page.tsx
+index 65c2ec7..eb50fe6 100644
+--- a/scripts/settings/src/backup-page.tsx
++++ b/scripts/settings/src/backup-page.tsx
+@@ -7,6 +7,7 @@ interface BackupStats {
+     prefStores: number;
+     totalKeys: number;
+     hasTheme: boolean;
++    managedExtensions?: number;
+ }
+ 
+ interface BackupResult {
+@@ -22,6 +23,7 @@ interface ClipboardPreview {
+     prefStores: number;
+     totalKeys: number;
+     hasTheme: boolean;
++    managedExtensions: number;
+     exportedAt: string;
+     moduleVersion: string;
+ }
+@@ -189,6 +191,7 @@ export const BackupPage = () => {
+                 prefStores: prefNames.length,
+                 totalKeys,
+                 hasTheme: !!parsed.theme,
++                managedExtensions: parsed.extensionManagement && typeof parsed.extensionManagement === 'object' ? Object.keys(parsed.extensionManagement).length : 0,
+                 exportedAt,
+                 moduleVersion: String(parsed.moduleVersion || 'Unknown'),
+             });
+@@ -224,7 +227,7 @@ export const BackupPage = () => {
+                 </Text>
+                 <Text style={{ color: '#1ed760', fontSize: 14, fontWeight: '600', marginTop: 8 }}>
+                     {stats
+-                        ? `${stats.prefStores} preference stores · ${stats.totalKeys} keys · Theme ${stats.hasTheme ? 'included' : 'default'}`
++                        ? `${stats.prefStores} preference stores · ${stats.totalKeys} keys · Theme ${stats.hasTheme ? 'included' : 'default'} · ${stats.managedExtensions ?? 0} extension controls`
+                         : 'Stats unavailable'}
+                 </Text>
+             </View>
+@@ -261,7 +264,8 @@ export const BackupPage = () => {
+                         Exported: {preview.exportedAt}{'\n'}
+                         Module build: {preview.moduleVersion}{'\n'}
+                         Stores: {preview.prefStores} ({preview.totalKeys} keys){'\n'}
+-                        Custom theme: {preview.hasTheme ? 'Yes' : 'No'}
++                        Custom theme: {preview.hasTheme ? 'Yes' : 'No'}{'\n'}
++                        Extension controls: {preview.managedExtensions}
+                     </Text>
+                     <View style={{ marginTop: 10 }}>
+                         <ActionButton

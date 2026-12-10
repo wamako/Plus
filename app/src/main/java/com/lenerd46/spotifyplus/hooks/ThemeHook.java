@@ -77,7 +77,7 @@ public class ThemeHook extends SpotifyHook {
         return themeEnabled && animatedBackgroundEnabled ? Color.TRANSPARENT : BACKGROUND;
     }
 
-    static boolean usesAnimatedBackground() { return themeEnabled && animatedBackgroundEnabled; }
+    public static boolean usesAnimatedBackground() { return themeEnabled && animatedBackgroundEnabled; }
     private static int textColor() { return usesAnimatedBackground() ? AnimatedThemePalette.TEXT : TEXT; }
     private static int subduedColor() { return usesAnimatedBackground() ? AnimatedThemePalette.SUBDUED : TEXT_SUBDUED; }
     private static int surfaceColor() { return usesAnimatedBackground() ? AnimatedThemePalette.SURFACE : SURFACE; }
@@ -579,7 +579,11 @@ public class ThemeHook extends SpotifyHook {
 
     private void hookHomeShortcutCards() {
         try {
-            int shortcutLayoutId = resourceId("layout", "shortcut_card");
+            int shortcutLayoutId = optionalResourceId("layout", "shortcut_card");
+            if (shortcutLayoutId == 0) {
+                XposedBridge.log("[SpotifyPlus] Home shortcut-card theme hook skipped: layout/shortcut_card is unavailable");
+                return;
+            }
             int titleId = resourceId("id", "title");
             List<MethodData> shortcutConstructors = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().name("<init>").paramCount(4).usingNumbers(shortcutLayoutId)));
             for (MethodData shortcutConstructorData : shortcutConstructors) {
@@ -635,6 +639,7 @@ public class ThemeHook extends SpotifyHook {
 
     private static void applyHomeHeaderPalette(View appBar) {
         if (!themeEnabled) return;
+        com.lenerd46.spotifyplus.features.HeaderLayers.apply(appBar,usesAnimatedBackground());
         // The app bar owns elevation/scroll drawables whose cached colors need
         // not equal the palette recorded when the view was constructed. Bind
         // this known background role directly, preserving the existing shape.
@@ -654,17 +659,22 @@ public class ThemeHook extends SpotifyHook {
 
     private void patchHomeFilterChipColor() {
         try {
-            ClassData filterChipClass = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("HomeFilterChip").fieldCount(4))).single();
-            List<FieldData> longFields = new ArrayList<>();
-            for (FieldData field : filterChipClass.getFields()) {
-                if ("long".equals(field.getTypeName()) && Modifier.isStatic(field.getModifiers())) longFields.add(field);
-            }
-            if (longFields.size() != 2) throw new IllegalStateException("Expected two Home filter-chip color fields, found " + longFields);
-            if (patchModernHomeFilterChipStyle(filterChipClass)) {
-                hookModernHomeFilterChipRenderer(filterChipClass);
+            var filterChipClasses = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("HomeFilterChip").fieldCount(4)));
+            if (filterChipClasses.size() != 1) {
+                XposedBridge.log("[SpotifyPlus] Home filter-chip theme hook skipped: expected one matching class, found " + filterChipClasses.size());
             } else {
-                homeFilterChipColorField = longFields.get(1).getFieldInstance(lpparm.classLoader);
-                homeFilterChipColorField.setAccessible(true);
+                ClassData filterChipClass = filterChipClasses.single();
+                List<FieldData> longFields = new ArrayList<>();
+                for (FieldData field : filterChipClass.getFields()) {
+                    if ("long".equals(field.getTypeName()) && Modifier.isStatic(field.getModifiers())) longFields.add(field);
+                }
+                if (longFields.size() != 2) throw new IllegalStateException("Expected two Home filter-chip color fields, found " + longFields);
+                if (patchModernHomeFilterChipStyle(filterChipClass)) {
+                    hookModernHomeFilterChipRenderer(filterChipClass);
+                } else {
+                    homeFilterChipColorField = longFields.get(1).getFieldInstance(lpparm.classLoader);
+                    homeFilterChipColorField.setAccessible(true);
+                }
             }
         } catch (Throwable throwable) {
             XposedBridge.log(throwable);
@@ -801,18 +811,31 @@ public class ThemeHook extends SpotifyHook {
 
     private void hookNativeAlbumGradientLayouts() {
         try {
-            int legacyLayout = resourceId("layout", "creative_work_header_layout");
-            int expandedLayout = resourceId("layout", "expanded_header");
-            int condensedLayout = resourceId("layout", "condensed_header");
-            int legacyBackground = resourceId("id", "artwork_background");
-            int modernBackground = resourceId("id", "cwp_header_artwork_background");
+            final int legacyLayout = optionalResourceId("layout", "creative_work_header_layout");
+            final int expandedLayout = optionalResourceId("layout", "expanded_header");
+            final int condensedLayout = optionalResourceId("layout", "condensed_header");
+            final boolean hasModernHeader = expandedLayout != 0 || condensedLayout != 0;
+            final int legacyBackground = legacyLayout == 0 ? 0 : optionalResourceId("id", "artwork_background");
+            final int modernBackground = hasModernHeader ? optionalResourceId("id", "cwp_header_artwork_background") : 0;
+            if (legacyLayout == 0) {
+                XposedBridge.log("[SpotifyPlus] Legacy album-gradient layout hook skipped: layout/creative_work_header_layout is unavailable");
+            }
+            if (legacyLayout == 0 && !hasModernHeader) {
+                XposedBridge.log("[SpotifyPlus] Album-gradient layout hook skipped: no supported Spotify header layouts were found");
+                return;
+            }
             XposedBridge.hookAllMethods(LayoutInflater.class, "inflate", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (!usesAnimatedBackground() || param.args.length == 0 || !(param.args[0] instanceof Integer)
                             || !(param.getResult() instanceof View)) return;
                     int layout = (Integer) param.args[0];
-                    if (layout != legacyLayout && layout != expandedLayout && layout != condensedLayout) return;
-                    View background = ((View) param.getResult()).findViewById(layout == legacyLayout ? legacyBackground : modernBackground);
+                    boolean legacyHeader = legacyLayout != 0 && layout == legacyLayout;
+                    boolean modernHeader = (expandedLayout != 0 && layout == expandedLayout)
+                            || (condensedLayout != 0 && layout == condensedLayout);
+                    if (!legacyHeader && !modernHeader) return;
+                    int backgroundId = legacyHeader ? legacyBackground : modernBackground;
+                    if (backgroundId == 0) return;
+                    View background = ((View) param.getResult()).findViewById(backgroundId);
                     if (background == null || background.getBackground() instanceof AlbumArtworkGradient) return;
                     background.setBackgroundTintList(null);
                     background.setBackground(new AlbumArtworkGradient(Color.TRANSPARENT, Color.TRANSPARENT, true));
@@ -1025,9 +1048,13 @@ public class ThemeHook extends SpotifyHook {
 
     private void hookSpotifyConnectColor() {
         try {
-            int connectLabelLayoutId = resourceId("layout", "connect_device_label");
-            int deviceNameId = resourceId("id", "connect_device_name");
-            int deviceIconId = resourceId("id", "connect_device_icon");
+            int connectLabelLayoutId = optionalResourceId("layout", "connect_device_label");
+            int deviceNameId = optionalResourceId("id", "connect_device_name");
+            int deviceIconId = optionalResourceId("id", "connect_device_icon");
+            if (connectLabelLayoutId == 0 || deviceNameId == 0 || deviceIconId == 0) {
+                XposedBridge.log("[SpotifyPlus] Spotify Connect label theme hook skipped: legacy connect_device resources are unavailable");
+                return;
+            }
             ClassData connectLabelClass = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().name("<init>").paramTypes(Context.class, AttributeSet.class, int.class).usingNumbers(connectLabelLayoutId))).single().getDeclaredClass();
             Method connectRenderMethod = bridge.findMethod(FindMethod.create().searchInClass(Collections.singletonList(connectLabelClass)).matcher(MethodMatcher.create().returnType(void.class).paramTypes(String.class.getName(), null, "boolean", null, String.class.getName()))).single().getMethodInstance(lpparm.classLoader);
             XposedBridge.hookMethod(connectRenderMethod, new XC_MethodHook() {
@@ -1050,7 +1077,11 @@ public class ThemeHook extends SpotifyHook {
 
     private void hookCreativeWorkAlbumHeader() {
         try {
-            int headerLayoutId = resourceId("layout", "creative_work_header_layout");
+            int headerLayoutId = optionalResourceId("layout", "creative_work_header_layout");
+            if (headerLayoutId == 0) {
+                XposedBridge.log("[SpotifyPlus] Legacy creative-work album header hook skipped: modern expanded/condensed header hooks are used when present");
+                return;
+            }
             ClassData headerData = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().name("<init>").usingNumbers(headerLayoutId))).single().getDeclaredClass();
             Class<?> headerClass = headerData.getInstance(lpparm.classLoader);
             creativeWorkGetViewMethod = bridge.findMethod(FindMethod.create().searchInClass(Collections.singletonList(headerData)).matcher(MethodMatcher.create().modifiers(Modifier.PUBLIC).returnType(View.class).paramCount(0))).single().getMethodInstance(lpparm.classLoader);
@@ -1590,12 +1621,23 @@ public class ThemeHook extends SpotifyHook {
         }
     }
 
+    private static volatile PaletteColors cachedNativePalette;
+    private static volatile int cachedNativePaletteGen = -1;
+
     private static PaletteColors currentNativePalette() {
-        return new PaletteColors(new int[]{baseBackground(), surfaceColor(), tintedColor(), backgroundHighlight(),
+        int gen = paletteGeneration;
+        PaletteColors existing = cachedNativePalette;
+        if (existing != null && cachedNativePaletteGen == gen) {
+            return existing;
+        }
+        PaletteColors created = new PaletteColors(new int[]{baseBackground(), surfaceColor(), tintedColor(), backgroundHighlight(),
                 backgroundPress(), surfaceHighlight(), surfacePress(), tintedHighlight(),
                 tintedPress(), accentColor(), ACCENT_HIGHLIGHT, ACCENT_PRESS, DECORATIVE_SUBDUED},
                 new int[]{textColor(), subduedColor(), accentColor(), onAccentColor(), DECORATIVE, ANNOUNCEMENT,
                         NEGATIVE, WARNING, POSITIVE});
+        cachedNativePalette = created;
+        cachedNativePaletteGen = gen;
+        return created;
     }
 
     private void hookNativeViews() {
@@ -1603,6 +1645,7 @@ public class ThemeHook extends SpotifyHook {
             XposedBridge.hookMethod(View.class.getDeclaredConstructor(Context.class, AttributeSet.class, int.class, int.class), new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (!themeEnabled) return;
                     nativeViews.put((View) param.thisObject, currentNativePalette());
                 }
             });
@@ -1657,11 +1700,33 @@ public class ThemeHook extends SpotifyHook {
     }
 
     private void hookTrackArtworkColor() {
+        // Named model survives changes to obfuscated Rx consumers in 9.1.94.
+        try {
+            XposedHelpers.findAndHookMethod("com.spotify.player.model.AutoValue_PlayerState$Builder", lpparm.classLoader, "build", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Class<?> trackClass = XposedHelpers.findClass("com.spotify.player.model.ContextTrack", lpparm.classLoader);
+                        Object track = findCurrentTrackFromAccessors(param.getResult(), trackClass);
+                        Map<?, ?> metadata = findMapWithKey(track, "image_large_url", 2, new IdentityHashMap<>());
+                        if (metadata == null) metadata = findMapWithKey(track, "image_url", 2, new IdentityHashMap<>());
+                        if (metadata != null) {
+                            Object image = metadata.get("image_large_url");
+                            if (!(image instanceof String) || ((String) image).isEmpty()) image = metadata.get("image_url");
+                            if (image instanceof String) requestArtworkTheme((String) image, null);
+                        }
+                    } catch (Throwable error) { XposedBridge.log(error); }
+                }
+            });
+        } catch (Throwable error) { XposedBridge.log(error); }
+
         try {
             Class<?> playerStateClass = XposedHelpers.findClass("com.spotify.player.model.PlayerState", lpparm.classLoader);
             Class<?> contextTrackClass = XposedHelpers.findClass("com.spotify.player.model.ContextTrack", lpparm.classLoader);
             var playerConsumerMethods = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().returnType(void.class).paramTypes(Object.class).usingStrings("image_url").declaredClass(ClassMatcher.create().fieldCount(2).addInterface("io.reactivex.rxjava3.functions.Consumer").addFieldForType(int.class))));
-            if (playerConsumerMethods.isEmpty()) throw new IllegalStateException("[ThemeHook/DexKit] Could not find a two-field Rx Consumer that reads image_url from player state");
+            if (playerConsumerMethods.isEmpty()) {
+                XposedBridge.log("[SpotifyPlus] Legacy Rx artwork-color hook skipped: no compatible player-state consumer was found");
+                return;
+            }
             XposedBridge.log("[SpotifyPlus] Auto-theme player-state consumers: " + playerConsumerMethods.stream().map(MethodData::getDescriptor).collect(java.util.stream.Collectors.joining(", ")));
             Set<String> hookedDescriptors = new HashSet<>();
             for (MethodData playerConsumerMethod : playerConsumerMethods) {
@@ -2126,6 +2191,10 @@ public class ThemeHook extends SpotifyHook {
         int identifier = context.getResources().getIdentifier(name, type, context.getPackageName());
         if (identifier == 0) throw new IllegalStateException("Missing Spotify resource " + type + "/" + name);
         return identifier;
+    }
+
+    private int optionalResourceId(String type, String name) {
+        return context.getResources().getIdentifier(name, type, context.getPackageName());
     }
 
     private static List<Field> getInstanceFields(Class<?> type) {

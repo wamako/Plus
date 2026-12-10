@@ -38,7 +38,9 @@ import com.google.android.material.slider.Slider;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.lenerd46.spotifyplus.*;
+import com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsPhase3Settings;
 import com.lenerd46.spotifyplus.beautifullyrics.translation.LyricsTranslationService;
+import com.lenerd46.spotifyplus.features.ShareTrackingSanitizer;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -71,6 +73,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
     private final static ConcurrentHashMap<Pair<Integer, String>, List<SettingItem.SettingSection>> scriptSettings = new ConcurrentHashMap<>();
     private final static ConcurrentHashMap<Pair<Integer, String>, Runnable> scriptSideButtons = new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicBoolean overlayShown = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile Runnable settingsAction;
 
     public RemoveCreateButtonHook(final Context context) {
         this.context = context;
@@ -84,6 +87,13 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             }
 
             new SwipePlayNextHook(prefs).init(lpparm, bridge);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                registerSideButton("Marketplace", -405, () -> com.lenerd.spotifyplus.module.hooks.SideDrawerHook.openRegistered("com.lenerd.marketplace"));
+                registerSideButton("Extension settings", -406, () -> com.lenerd.spotifyplus.module.hooks.SideDrawerHook.openRegistered("com.lenerd.settings"));
+                registerSideButton("Extensions", -407, com.lenerd.spotifyplus.module.hooks.SideDrawerHook::showExtensions);
+            }
+            registerSideButton("Bookmarks", -401, com.lenerd46.spotifyplus.features.BookmarksFeature::show);
+            registerSideButton("Liquid Glass", -402, com.lenerd46.spotifyplus.features.GlassStyle::show);
 
             // var clazz =
             // bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("tracks_section",
@@ -111,6 +121,26 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             new NavigationBarHook(context, prefs).init(lpparm, bridge);
 
             settingsTitleId = SpotifyTitleOverride.registerTitle(References.getString(R.string.settings_header));
+
+            // Spotify 9.2 sometimes dispatches the cloned drawer row's placeholder URI
+            // through Activity.startActivity even when the callback proxy is accepted.
+            // Consume that fallback before App Manager's generic spotify: interceptor sees it.
+            XC_MethodHook settingsFallback = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Activity activity = (Activity) param.thisObject;
+                    Intent intent = (Intent) param.args[0];
+                    if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
+                            || !"spotify:null".equals(intent.getDataString())
+                            || !intent.getBooleanExtra("is_internal_navigation", false)
+                            || !"com.spotify.music.SpotifyMainActivity".equals(activity.getClass().getName())) return;
+                    Runnable action = settingsAction;
+                    if (action == null) return;
+                    param.setResult(null);
+                    activity.runOnUiThread(() -> runSideDrawerClick(settingsTitleId, action));
+                }
+            };
+            XposedHelpers.findAndHookMethod(Activity.class, "startActivity", Intent.class, settingsFallback);
+            XposedHelpers.findAndHookMethod(Activity.class, "startActivity", Intent.class, Bundle.class, settingsFallback);
 
             // var list =
             // bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("spotify:artist:",
@@ -153,13 +183,14 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                 }
             });
 
+            // 9.1.94 uses a byte discriminator and a boolean coroutine label.
+            // Match the array-consuming coroutine rather than R8's field layout;
+            // the live Settings destination below limits which arrays we modify.
             var modifyDataListClass = bridge.findClass(FindClass.create().matcher(ClassMatcher.create()
-                    .modifiers(Modifier.PUBLIC | Modifier.FINAL).interfaceCount(1).methodCount(3)
-                    .fields(FieldsMatcher.create()
-                            .count(4)
-                            .add(FieldMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).type(int.class))
-                            .add(FieldMatcher.create().modifiers(Modifier.PUBLIC).type(int.class))
-                            .add(FieldMatcher.create().modifiers(Modifier.PUBLIC).type(Object[].class)))));
+                    .interfaceCount(1).methodCount(3)
+                    .fields(FieldsMatcher.create().count(4).add(FieldMatcher.create().type(Object[].class)))
+                    .addMethod(MethodMatcher.create().name("invokeSuspend")
+                            .returnType(Object.class).paramTypes(Object.class))));
 
             // var things =
             // bridge.findClass(FindClass.create().matcher(ClassMatcher.create().modifiers(Modifier.PUBLIC
@@ -181,39 +212,83 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             // x.getDeclaredClassName()));
 
             var methodsThing = bridge.findMethod(FindMethod.create().searchInClass(modifyDataListClass)
-                    .matcher(MethodMatcher.create().returnType(Object.class).modifiers(Modifier.PUBLIC | Modifier.FINAL)
-                            .paramCount(1).paramTypes(Object.class)));
+                    .matcher(MethodMatcher.create().name("invokeSuspend").returnType(Object.class)
+                            .paramTypes(Object.class)));
             List<Method> invokeSuspendMethods = new ArrayList<>();
             for (var methodData : methodsThing) {
                 Method method = methodData.getMethodInstance(lpparm.classLoader);
                 if (!invokeSuspendMethods.contains(method)) invokeSuspendMethods.add(method);
             }
-            XposedBridge.log("[SpotifyPlus] Side-drawer array mutation candidates: " + invokeSuspendMethods.stream().map(method -> method.getDeclaringClass().getName() + "#" + method.getName()).collect(java.util.stream.Collectors.joining(", ")));
+            Set<Method> listBuilders = new HashSet<>();
+            int nativeSettingsTitle = context.getResources().getIdentifier(
+                    "sidedrawer_link_settings", "string", context.getPackageName());
+            if (nativeSettingsTitle != 0) {
+                // Follow the Settings factory to its content type, then to the row
+                // constructor. 9.1.94 returns a List of those rows from a coroutine.
+                Set<Class<?>> contentTypes = new HashSet<>();
+                for (var factory : bridge.findMethod(FindMethod.create().matcher(
+                        MethodMatcher.create().usingNumbers(nativeSettingsTitle)))) {
+                    for (var call : factory.getInvokes()) {
+                        var types = call.getParamTypeNames();
+                        if (call.isConstructor() && types.size() == 7
+                                && types.get(1).equals(Integer.class.getName())
+                                && types.get(2).equals(String.class.getName())
+                                && types.get(6).equals("int")) {
+                            contentTypes.add(call.getConstructorInstance(lpparm.classLoader).getDeclaringClass());
+                        }
+                    }
+                }
+                for (Class<?> content : contentTypes) {
+                    for (var row : bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create()
+                            .name("<init>").paramTypes("int", content.getName(), null)))) {
+                        Class<?> rowType = row.getConstructorInstance(lpparm.classLoader).getDeclaringClass();
+                        for (var builder : bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create()
+                                .name("invokeSuspend").paramTypes(Object.class).returnType(Object.class)
+                                .addInvoke(MethodMatcher.create().name("<init>").declaredClass(rowType))))) {
+                            listBuilders.add(builder.getMethodInstance(lpparm.classLoader));
+                        }
+                    }
+                }
+            }
+            for (Method builder : listBuilders) if (!invokeSuspendMethods.contains(builder)) invokeSuspendMethods.add(builder);
+            XposedBridge.log("[SpotifyPlus] Side-drawer mutation candidates: " + invokeSuspendMethods.stream().map(method -> method.getDeclaringClass().getName() + "#" + method.getName()).collect(java.util.stream.Collectors.joining(", ")));
 
             // Identify the destination in the live array before cloning. The wrapper,
             // navigation props and instrumentation have changed independently of it.
             if (invokeSuspendMethods.isEmpty()) {
-                XposedBridge.log("[SpotifyPlus] No side-drawer array callback matched");
+                XposedBridge.log("[SpotifyPlus] No side-drawer callback matched");
                 return;
             }
 
-            for (Method invokeSuspend : invokeSuspendMethods) XposedBridge.hookMethod(invokeSuspend, new XC_MethodHook() {
+            XC_MethodHook drawerMutation = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                    if (listBuilders.contains(param.method)) return;
                     // Field a =
                     // bridge.findField(FindField.create().searchInClass(modifyDataListClass).matcher(FieldMatcher.create().modifiers(Modifier.PUBLIC
                     // |
                     // Modifier.FINAL).type(int.class))).get(0).getFieldInstance(lpparm.classLoader);
-                    Field d = bridge
-                            .findField(FindField.create()
-                                    .searchInClass(Collections.singletonList(bridge.getClassData(param.thisObject.getClass())))
-                                    .matcher(FieldMatcher.create().modifiers(Modifier.PUBLIC).type(Object[].class)))
-                            .get(0).getFieldInstance(lpparm.classLoader);
+                    List<Field> arrayFields = Arrays.stream(param.thisObject.getClass().getDeclaredFields())
+                            .filter(field -> !Modifier.isStatic(field.getModifiers()) && field.getType() == Object[].class)
+                            .collect(java.util.stream.Collectors.toList());
+                    if (arrayFields.size() != 1) return;
+                    Field d = arrayFields.get(0);
+                    d.setAccessible(true);
 
                     // int number = a.getInt(param.thisObject);
                     // if(number != 20) return;
 
                     Object[] originalItemsWithNull = (Object[]) d.get(param.thisObject);
+                    injectRows(param, originalItemsWithNull, d);
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                    if (!listBuilders.contains(param.method) || !(param.getResult() instanceof List<?> rows)) return;
+                    injectRows(param, rows.toArray(), null);
+                }
+
+                private void injectRows(MethodHookParam param, Object[] originalItemsWithNull, Field d) throws Throwable {
                     if (originalItemsWithNull == null)
                         return;
                     Object[] originalItems = Arrays.stream(originalItemsWithNull).filter(Objects::nonNull)
@@ -270,22 +345,22 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                             ViewParent parent = settingsPage.getParent();
                                             if (parent instanceof ViewGroup) {
-                                                ((ViewGroup) parent).removeView(settingsPage);
-                                            }
-                                            overlayShown.set(false);
-
-                                            // try {
-                                            // activity.getWindow().getDecorView().post(() -> {
-                                            // dispatcher.registerOnBackInvokedCallback(1000001, this);
-                                            // });
-                                            // } catch(Throwable t) { }
-                                        } else {
-                                            ViewParent parent = settingsPage.getParent();
-                                            if (parent instanceof ViewGroup) {
-                                                animatePageOut((ViewGroup) parent, () -> {
-                                                    ((ViewGroup) parent).removeView(detailedPage);
-                                                    currentDetailedSettingsPage.set(null);
+                                                animatePageOut(settingsPage, () -> {
+                                                    ((ViewGroup) parent).removeView(settingsPage);
+                                                    overlayShown.set(false);
                                                 });
+                                            } else {
+                                                overlayShown.set(false);
+                                            }
+                                        } else {
+                                            ViewParent parent = detailedPage.getParent();
+                                            if (parent instanceof ViewGroup) {
+                                                currentDetailedSettingsPage.set(null);
+                                                animatePageOut(detailedPage, () -> {
+                                                    ((ViewGroup) parent).removeView(detailedPage);
+                                                });
+                                            } else {
+                                                currentDetailedSettingsPage.set(null);
                                             }
                                         }
                                     }
@@ -303,10 +378,12 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             toolbar.setNavigationOnClickListener(v -> {
                                 ViewParent parent = settingsPage.getParent();
                                 if (parent instanceof ViewGroup) {
-                                    animatePageOut((ViewGroup) parent, () -> {
+                                    animatePageOut(settingsPage, () -> {
                                         ((ViewGroup) parent).removeView(settingsPage);
                                         overlayShown.set(false);
                                     });
+                                } else {
+                                    overlayShown.set(false);
                                 }
                             });
 
@@ -314,8 +391,15 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             View lyricsSettings = settingsPage.findViewById(R.id.settings_lyrics);
                             View themeSettings = settingsPage.findViewById(R.id.settings_theme);
                             View experimentalSettings = settingsPage.findViewById(R.id.settings_experimental);
+                            View extensionsSettings = settingsPage.findViewById(R.id.settings_extensions);
                             // View scriptingSettings = settingsPage.findViewById(R.id.settings_scripting);
                             View aboutSettings = settingsPage.findViewById(R.id.settings_about);
+
+                            // Spotify 9.2 no longer exposes the drawer collection used by the
+                            // legacy row injector. Keep extension pages reachable from the
+                            // module's own, already-compatible settings overlay.
+                            extensionsSettings.setOnClickListener(v ->
+                                    com.lenerd.spotifyplus.module.hooks.SideDrawerHook.showExtensions());
 
                             generalSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.general_settings_page, root, false);
@@ -325,9 +409,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.general_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
-                                    ViewParent parent = settingsPage.getParent();
+                                    currentDetailedSettingsPage.compareAndSet(view, null);
+                                    ViewParent parent = view.getParent();
                                     if (parent instanceof ViewGroup) {
-                                        animatePageOut((ViewGroup) parent, () -> {
+                                        animatePageOut(view, () -> {
                                             ((ViewGroup) parent).removeView(view);
                                         });
                                     }
@@ -343,8 +428,17 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 swipePlayNext.setOnCheckedChangeListener((check, value) -> prefs.edit().putBoolean(SwipePlayNextHook.PREFERENCE, value).apply());
                                 ((View) swipePlayNext.getParent()).setOnClickListener(row -> swipePlayNext.toggle());
 
-                                update.setOnCheckedChangeListener((check, value) -> {
-                                    prefs.edit().putBoolean("general_check_updates", value).apply();
+                                MaterialSwitch stripShareTracking = view.findViewById(R.id.switch_strip_share_tracking);
+                                stripShareTracking.setChecked(prefs.getBoolean(ShareTrackingSanitizer.PREF_KEY, true));
+                                stripShareTracking.setOnCheckedChangeListener((check, value) -> prefs.edit().putBoolean(ShareTrackingSanitizer.PREF_KEY, value).apply());
+                                ((View) stripShareTracking.getParent()).setOnClickListener(row -> stripShareTracking.toggle());
+
+                                update.setVisibility(View.GONE);
+                                ((View)update.getParent()).setOnClickListener(row -> {
+                                    android.content.Intent link=new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://github.com/wamako/Plus/pull/2"));
+                                    link.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    row.getContext().startActivity(link);
                                 });
 
                                 MaterialButton lastfm = view.findViewById(R.id.btn_set_lastfm);
@@ -409,106 +503,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialButton manageSleepTimers = view.findViewById(R.id.btn_manage_timers);
 
-                                manageSleepTimers.setOnClickListener(managerView -> {
-                                    try {
-                                        int themeOverlayLast = R.style.Theme_SpotifyPlus;
-                                        Context themedCtxLast = new ModuleContextWrapper(activity.getApplicationContext(), themeOverlayLast, modResources, ModuleContextWrapper.class.getClassLoader());
-                                        LayoutInflater inflaterLast = LayoutInflater.from(activity.getApplicationContext()).cloneInContext(themedCtxLast);
-
-                                        View timerViews = inflaterLast.inflate(modResources.getIdentifier("manage_sleep_timers_view", "layout", "com.lenerd46.spotifyplus"), null, false);
-                                        SpotifyBottomSheet sheet = new SpotifyBottomSheet(lpparm.classLoader, activity);
-                                        sheet.create(timerViews);
-
-                                        MaterialSwitch autoReorderSwitch = timerViews.findViewById(modResources.getIdentifier("switch_sleep_timer_auto_reorder", "id", "com.lenerd46.spotifyplus"));
-                                        TextView hintView = timerViews.findViewById(modResources.getIdentifier("sleep_timer_presets_hint", "id", "com.lenerd46.spotifyplus"));
-                                        RecyclerView recycler = timerViews.findViewById(modResources.getIdentifier("recycler_sleep_timer_presets", "id", "com.lenerd46.spotifyplus"));
-                                        TextView emptyView = timerViews.findViewById(modResources.getIdentifier("sleep_timer_presets_empty", "id", "com.lenerd46.spotifyplus"));
-                                        View saveButton = timerViews.findViewById(modResources.getIdentifier("btn_save_sleep_timer_presets", "id", "com.lenerd46.spotifyplus"));
-                                        View cancelButton = timerViews.findViewById(modResources.getIdentifier("btn_cancel_sleep_timer_presets", "id", "com.lenerd46.spotifyplus"));
-
-                                        ArrayList<SleepTimerHook.SleepTimerInfo> presets = loadSleepTimerPresets(prefs);
-
-                                        boolean[] autoReorder = {prefs.getBoolean("custom_sleep_timers_auto_reorder", true)};
-
-                                        if (autoReorder[0]) {
-                                            sortSleepTimerPresets(presets);
-                                        }
-
-                                        autoReorderSwitch.setChecked(autoReorder[0]);
-                                        hintView.setText(autoReorder[0] ? References.getString(R.string.sleep_timer_hint) : References.getString(R.string.ui_hold_and_drag_a_preset_to_reorder_it));
-
-                                        SleepTimerPresetAdapter adapter = new SleepTimerPresetAdapter(themedCtxLast, modResources, inflaterLast, presets, () -> {
-                                            boolean empty = presets.isEmpty();
-                                            recycler.setVisibility(empty ? View.GONE : View.VISIBLE);
-                                            emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
-                                        });
-
-                                        recycler.setLayoutManager(new LinearLayoutManager(themedCtxLast));
-                                        recycler.setAdapter(adapter);
-
-                                        autoReorderSwitch.setOnCheckedChangeListener((button, checked) -> {
-                                            autoReorder[0] = checked;
-
-                                            if (checked) {
-                                                sortSleepTimerPresets(presets);
-                                                adapter.notifyDataSetChanged();
-                                            }
-
-                                            hintView.setText(checked ? References.getString(R.string.sleep_timer_hint) : References.getString(R.string.ui_hold_and_drag_a_preset_to_reorder_it));
-                                        });
-
-                                        boolean empty = presets.isEmpty();
-                                        recycler.setVisibility(empty ? View.GONE : View.VISIBLE);
-                                        emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
-
-                                        ItemTouchHelper helper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
-                                            @Override
-                                            public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder from, @NonNull RecyclerView.ViewHolder to) {
-                                                if (autoReorder[0])
-                                                    return false;
-
-                                                int fromPos = from.getBindingAdapterPosition();
-                                                int toPos = to.getBindingAdapterPosition();
-
-                                                if (fromPos == RecyclerView.NO_POSITION || toPos == RecyclerView.NO_POSITION)
-                                                    return false;
-
-                                                Collections.swap(presets, fromPos, toPos);
-                                                adapter.notifyItemMoved(fromPos, toPos);
-                                                return true;
-                                            }
-
-                                            @Override
-                                            public void onSwiped(
-                                                    @NonNull RecyclerView.ViewHolder viewHolder,
-                                                    int direction) {
-                                            }
-
-                                            @Override
-                                            public boolean isLongPressDragEnabled() {
-                                                return !autoReorder[0];
-                                            }
-                                        });
-
-                                        helper.attachToRecyclerView(recycler);
-
-                                        saveButton.setOnClickListener(save -> {
-                                            if (autoReorder[0]) {
-                                                sortSleepTimerPresets(presets);
-                                            }
-
-                                            prefs.edit().putBoolean("custom_sleep_timers_auto_reorder", autoReorder[0]).apply();
-                                            saveSleepTimerPresets(prefs, presets);
-                                            sheet.dismiss();
-                                        });
-
-                                        cancelButton.setOnClickListener(cancel -> sheet.dismiss());
-
-                                        timerViews.setOnClickListener(timer -> sheet.dismiss());
-                                    } catch (Throwable t) {
-                                        XposedBridge.log(t);
-                                    }
-                                });
+                                manageSleepTimers.setOnClickListener(managerView -> com.lenerd46.spotifyplus.features.CustomSleepTimer.show());
 
                                 MaterialRadioButton home = view.findViewById(R.id.rb_home);
                                 MaterialRadioButton search = view.findViewById(R.id.rb_search);
@@ -551,7 +546,6 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     library.setChecked(true);
                                 });
 
-                                update.setChecked(prefs.getBoolean("general_check_updates", true));
                                 group.setVisibility(prefs.getString("last_fm_username", "null").equals("null") ? LinearLayout.INVISIBLE : LinearLayout.VISIBLE);
                                 textView.setText(prefs.getString("last_fm_username", "null").equals("null") ? "" : References.getString(R.string.lastfm_set_to, prefs.getString("last_fm_username", "null")));
 
@@ -570,9 +564,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.lyrics_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
-                                    ViewParent parent = settingsPage.getParent();
+                                    currentDetailedSettingsPage.compareAndSet(view, null);
+                                    ViewParent parent = view.getParent();
                                     if (parent instanceof ViewGroup) {
-                                        animatePageOut((ViewGroup) parent, () -> ((ViewGroup) parent).removeView(view));
+                                        animatePageOut(view, () -> ((ViewGroup) parent).removeView(view));
                                     }
                                 });
 
@@ -599,7 +594,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 fontSpotify.setOnClickListener(c -> {
                                     try {
-                                        References.beautifulFont = new WeakReference<>(Typeface.createFromAsset(modResources.getAssets(), "fonts/spotifymix-medium.ttf"));
+                                        References.setBeautifulFont(Typeface.createFromAsset(modResources.getAssets(), "fonts/spotifymix-medium.ttf"));
                                         prefs.edit().putString("lyrics_font", "spotify").apply();
 
                                         fontSpotify.setChecked(true);
@@ -612,7 +607,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 fontBeautifulLyrics.setOnClickListener(c -> {
                                     try {
-                                        References.beautifulFont = new WeakReference<>(Typeface.createFromAsset(modResources.getAssets(), "fonts/lyrics_medium.ttf"));
+                                        References.setBeautifulFont(Typeface.createFromAsset(modResources.getAssets(), "fonts/lyrics_medium.ttf"));
                                         prefs.edit().putString("lyrics_font", "default").apply();
 
                                         fontSpotify.setChecked(false);
@@ -625,7 +620,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 fontApple.setOnClickListener(c -> {
                                     try {
-                                        References.beautifulFont = new WeakReference<>(Typeface.createFromAsset(modResources.getAssets(), "fonts/sf-pro-display-bold.ttf"));
+                                        References.setBeautifulFont(Typeface.createFromAsset(modResources.getAssets(), "fonts/sf-pro-display-bold.ttf"));
                                         prefs.edit().putString("lyrics_font", "apple").apply();
 
                                         fontSpotify.setChecked(false);
@@ -750,16 +745,22 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 switch (sliderValueThing) {
                                     case "compact":
                                         slider.setValue(0);
+                                        break;
                                     case "default":
                                         slider.setValue(1);
+                                        break;
                                     case "spacious":
                                         slider.setValue(2);
+                                        break;
                                     case "more":
                                         slider.setValue(3);
+                                        break;
                                     case "max":
                                         slider.setValue(4);
+                                        break;
                                     default:
                                         slider.setValue(1);
+                                        break;
                                 }
 
                                 MaterialSwitch background = view.findViewById(R.id.switch_enable_background);
@@ -859,6 +860,47 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                         if (!language.isEmpty()) prefs.edit().putString("lyrics_translation_language", language).apply();
                                     }
                                 });
+
+                                MaterialSwitch calmerMotionSwitch = view.findViewById(R.id.switch_lyrics_calmer_motion);
+                                calmerMotionSwitch.setChecked(LyricsPhase3Settings.isCalmerMotion(prefs));
+                                calmerMotionSwitch.setOnCheckedChangeListener((check, value) -> prefs.edit().putBoolean(LyricsPhase3Settings.PREF_CALMER_MOTION, value).apply());
+                                ((View) calmerMotionSwitch.getParent()).setOnClickListener(row -> calmerMotionSwitch.toggle());
+
+                                MaterialSwitch keepScreenOnSwitch = view.findViewById(R.id.switch_lyrics_keep_screen_on);
+                                keepScreenOnSwitch.setChecked(LyricsPhase3Settings.isKeepScreenOn(prefs));
+                                keepScreenOnSwitch.setOnCheckedChangeListener((check, value) -> prefs.edit().putBoolean(LyricsPhase3Settings.PREF_KEEP_SCREEN_ON, value).apply());
+                                ((View) keepScreenOnSwitch.getParent()).setOnClickListener(row -> keepScreenOnSwitch.toggle());
+
+                                int[] paletteButtonIds = new int[]{
+                                        R.id.rb_palette_artwork,
+                                        R.id.rb_palette_midnight_slate,
+                                        R.id.rb_palette_warm_espresso,
+                                        R.id.rb_palette_forest_dusk,
+                                        R.id.rb_palette_twilight_plum,
+                                        R.id.rb_palette_charcoal
+                                };
+                                String[] paletteKeys = new String[]{
+                                        LyricsPhase3Settings.PALETTE_ARTWORK,
+                                        LyricsPhase3Settings.PALETTE_MIDNIGHT_SLATE,
+                                        LyricsPhase3Settings.PALETTE_WARM_ESPRESSO,
+                                        LyricsPhase3Settings.PALETTE_FOREST_DUSK,
+                                        LyricsPhase3Settings.PALETTE_TWILIGHT_PLUM,
+                                        LyricsPhase3Settings.PALETTE_SPOTIFY_CHARCOAL
+                                };
+                                String currentPalette = LyricsPhase3Settings.getStaticPalette(prefs);
+                                MaterialRadioButton[] paletteButtons = new MaterialRadioButton[paletteButtonIds.length];
+                                for (int idx = 0; idx < paletteButtonIds.length; idx++) {
+                                    MaterialRadioButton rb = view.findViewById(paletteButtonIds[idx]);
+                                    paletteButtons[idx] = rb;
+                                    rb.setChecked(paletteKeys[idx].equals(currentPalette));
+                                    final int selectedIdx = idx;
+                                    rb.setOnClickListener(clicked -> {
+                                        prefs.edit().putString(LyricsPhase3Settings.PREF_STATIC_PALETTE, paletteKeys[selectedIdx]).apply();
+                                        for (int j = 0; j < paletteButtons.length; j++) {
+                                            paletteButtons[j].setChecked(j == selectedIdx);
+                                        }
+                                    });
+                                }
                             });
 
                             experimentalSettings.setOnClickListener(v -> {
@@ -869,9 +911,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.experimental_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
-                                    ViewParent parent = settingsPage.getParent();
+                                    currentDetailedSettingsPage.compareAndSet(view, null);
+                                    ViewParent parent = view.getParent();
                                     if (parent instanceof ViewGroup) {
-                                        animatePageOut((ViewGroup) parent, () -> ((ViewGroup) parent).removeView(view));
+                                        animatePageOut(view, () -> ((ViewGroup) parent).removeView(view));
                                     }
                                 });
 
@@ -918,9 +961,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.theme_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
-                                    ViewParent parent = settingsPage.getParent();
+                                    currentDetailedSettingsPage.compareAndSet(view, null);
+                                    ViewParent parent = view.getParent();
                                     if (parent instanceof ViewGroup) {
-                                        animatePageOut((ViewGroup) parent, () -> ((ViewGroup) parent).removeView(view));
+                                        animatePageOut(view, () -> ((ViewGroup) parent).removeView(view));
                                     }
                                 });
 
@@ -984,11 +1028,27 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
+                                ((TextView) view.findViewById(R.id.about_module_version)).setText(
+                                        com.lenerd46.spotifyplus.BuildConfig.VERSION_NAME);
+                                ((TextView) view.findViewById(R.id.compatibility_report_summary)).setText(
+                                        com.lenerd46.spotifyplus.StartupDiagnostics.compatibilitySummary(activity));
+                                view.findViewById(R.id.copy_compatibility_report).setOnClickListener(button -> {
+                                    ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                                    if (clipboard == null) {
+                                        com.lenerd46.spotifyplus.features.FeatureSheets.toast("Could not access clipboard");
+                                        return;
+                                    }
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Spotify Plus diagnostics",
+                                            com.lenerd46.spotifyplus.StartupDiagnostics.buildReport(activity)));
+                                    com.lenerd46.spotifyplus.features.FeatureSheets.toast("Diagnostics copied");
+                                });
+
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.about_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
-                                    ViewParent parent = settingsPage.getParent();
+                                    currentDetailedSettingsPage.compareAndSet(view, null);
+                                    ViewParent parent = view.getParent();
                                     if (parent instanceof ViewGroup) {
-                                        animatePageOut((ViewGroup) parent, () -> ((ViewGroup) parent).removeView(view));
+                                        animatePageOut(view, () -> ((ViewGroup) parent).removeView(view));
                                     }
                                 });
 
@@ -1047,10 +1107,12 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                         index++;
                     }
 
-                    XposedHelpers.setObjectField(param.thisObject, d.getName(), newArray);
+                    if (d == null) param.setResult(new ArrayList<>(Arrays.asList((Object[]) newArray)));
+                    else d.set(param.thisObject, newArray);
                     XposedBridge.log("[SpotifyPlus] Injected Spotify Plus Settings after side-drawer item " + settingsItemIndex + " using " + runtimeButtonClass.getName() + " -> " + runtimeSideDrawerItem.getClass().getName() + " -> " + runtimeProperties.getClass().getName());
                 }
-            });
+            };
+            for (Method callback : invokeSuspendMethods) XposedBridge.hookMethod(callback, drawerMutation);
         } catch (Exception e) {
             XposedBridge.log(e);
             XposedBridge.log("[SpotifyPlus] Could not find class: " + e.getMessage());
@@ -1104,6 +1166,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
     private Object createSideDrawerButton(String title, Object template, int resId, Runnable onClick) {
         try {
+            if (resId == settingsTitleId) settingsAction = onClick;
             Object originalContent = findDirectChildContainingSettings(template);
             Object originalProps = findDirectChildContainingSettings(originalContent);
             if (originalContent == null || originalProps == null) throw new IllegalStateException("[RemoveCreateButtonHook] Could not resolve the live Settings row content and props.");
@@ -1194,10 +1257,13 @@ public class RemoveCreateButtonHook extends SpotifyHook {
     }
 
     private Object createClickCallback(Class<?> fieldType, Class<?> constructorType, Object originalClick, int resId, Runnable onClick) throws Exception {
-        if (fieldType.isInterface() && constructorType.isInterface()) return Proxy.newProxyInstance(lpparm.classLoader, new Class[]{constructorType}, (proxy, method, args) -> {
-            if (method.getName().equals("invoke")) runSideDrawerClick(resId, onClick);
-            return defaultValue(method.getReturnType());
-        });
+        if (fieldType.isInterface() && constructorType.isInterface()) {
+            // Spotify 9.1.94 casts this callback's result to a nullable
+            // instrumentation event. The overlay handles the action itself;
+            // null means no native event. kotlin.Unit crashes that cast.
+            return com.lenerd46.spotifyplus.compat.SpotifyCallback.create(
+                    lpparm.classLoader, constructorType, null, () -> runSideDrawerClick(resId, onClick));
+        }
         List<Field> clickFields = getInstanceFields(originalClick.getClass());
         Object clonedClick = instantiateCallbackLike(originalClick, readFieldValues(originalClick, clickFields));
         XposedBridge.hookAllMethods(clonedClick.getClass(), "invoke", new XC_MethodHook() {
@@ -1313,9 +1379,11 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
     private void animatePageIn(View page) {
         page.setAlpha(0.0f);
+        page.setTranslationX(dpToPx(24));
 
         page.animate()
                 .alpha(1.0f)
+                .translationX(0.0f)
                 .setDuration(180)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator())
                 .start();
@@ -1323,7 +1391,8 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
     private void animatePageOut(View page, Runnable onComplete) {
         page.animate()
-                .alpha(1.0f)
+                .alpha(0.0f)
+                .translationX(dpToPx(24))
                 .setDuration(150)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
                 .withEndAction(onComplete)
@@ -1340,6 +1409,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             sections.add(section);
             scriptSettings.put(key, sections);
         }
+    }
+
+    public static void unregisterSideButton(int id) {
+        scriptSideButtons.keySet().removeIf(key -> key.first == id);
     }
 
     public static void registerSideButton(String title, int id, Runnable onClick) {

@@ -76,6 +76,70 @@ export function defaultDiscoveryPrefs() {
   };
 }
 
+const localDiscoveryListeners = new Set();
+
+export function notifyDiscoveryPrefsChanged() {
+  for (const listener of [...localDiscoveryListeners]) {
+    try {
+      listener();
+    } catch {
+      // Listener errors must never block storage persistence.
+    }
+  }
+}
+
+export function discoveryPrefsSignature(storage) {
+  try {
+    return JSON.stringify({
+      prefs: new DiscoveryPrefsStore(storage).readState(),
+      skip: new SmartSkipStore(storage).readState(),
+    });
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * @param {any} storage
+ * @param {(prefs: DiscoveryPrefs) => void} onChange
+ * @param {{ intervalMs?: number; setIntervalFn?: any; clearIntervalFn?: any }} [options]
+ * @returns {() => void}
+ */
+export function subscribeDiscoveryPrefs(
+  storage,
+  onChange,
+  {
+    intervalMs = 250,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval,
+  } = {},
+) {
+  if (typeof onChange !== "function") return () => {};
+  let disposed = false;
+  let lastSig = discoveryPrefsSignature(storage);
+  const check = () => {
+    if (disposed) return;
+    const nextSig = discoveryPrefsSignature(storage);
+    if (nextSig !== lastSig) {
+      lastSig = nextSig;
+      onChange(new DiscoveryPrefsStore(storage).readState());
+    }
+  };
+  localDiscoveryListeners.add(check);
+  const timer = intervalMs > 0 ? setIntervalFn(check, intervalMs) : null;
+  if (timer && typeof timer === "object" && typeof timer.unref === "function") {
+    timer.unref();
+  }
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    localDiscoveryListeners.delete(check);
+    if (timer !== null) {
+      clearIntervalFn(timer);
+    }
+  };
+}
+
 export class DiscoveryPrefsStore {
   constructor(storage) {
     this.storage = storage;
@@ -133,6 +197,7 @@ export class DiscoveryPrefsStore {
       maxPerArtist: clampArtistCap(patch?.maxPerArtist ?? cur.maxPerArtist),
     };
     this.storage?.set?.(DISCOVERY_PREFS_KEY, next);
+    notifyDiscoveryPrefsChanged();
     return next;
   }
 
@@ -247,7 +312,7 @@ function recordingVariantKeys(track) {
 export function matchesDiscoveryFilters(
   track,
   prefs = defaultDiscoveryPrefs(),
-  smartSkipState = null,
+  /** @type {any} */ smartSkipState = null,
   { allowTrashed = false } = {},
 ) {
   if (!track?.uri || !/^spotify:track:/.test(track.uri)) {

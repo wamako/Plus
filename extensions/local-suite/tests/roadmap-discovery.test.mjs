@@ -13,6 +13,7 @@ import {
   LOCAL_COLLECTION_IDS,
   seededRng,
   DiscoveryPrefsStore,
+  subscribeDiscoveryPrefs,
   matchesDiscoveryFilters,
   buildLocalCollections,
   recommendLocal,
@@ -28,8 +29,40 @@ function makeShuffleFixture(initialQueue) {
   const storage = new Map();
   const calls = [];
   let currentUri = uri(99);
-  let liveQueue = initialQueue.map((t) => ({ ...t }));
+  let currentUid = "cur-uid-99";
+  let playerCurrentUri = uri(99);
+  let playerCurrentUid = "cur-uid-99";
+  let playerStateError = null;
+  let liveQueue = initialQueue.map((t, i) => ({
+    ...t,
+    uid: t.uid || `uid-${i}`,
+    isQueued: Boolean(t.isQueued),
+    provider: t.provider || (t.isQueued ? "queue" : "context"),
+  }));
   let ticketSeq = 0;
+  const ticketSnapshots = new Map();
+
+  const snapshotState = () => ({
+    currentPresent: Boolean(currentUri),
+    currentUri: currentUri || "",
+    currentUid: currentUri ? currentUid : "",
+    tracks: liveQueue.map((t) => ({
+      uri: t.uri,
+      uid: t.uid,
+      isQueued: Boolean(t.isQueued),
+      provider: t.provider || (t.isQueued ? "queue" : "context"),
+      title: t.title,
+      artist: t.artist,
+    })),
+  });
+
+  const fingerprint = (snap) =>
+    JSON.stringify({
+      currentPresent: snap.currentPresent,
+      currentUri: snap.currentUri,
+      currentUid: snap.currentUid,
+      tracks: snap.tracks.map((t) => [t.uri, t.uid, Boolean(t.isQueued)]),
+    });
 
   const api = {
     Platform: {
@@ -39,13 +72,23 @@ function makeShuffleFixture(initialQueue) {
       },
     },
     Player: {
-      getState: () => ({ trackUri: currentUri, isPlaying: true, isPaused: false }),
-      getCurrentTrack: () => ({ uri: currentUri, title: "Current Song" }),
+      getState: () => {
+        if (playerStateError) throw playerStateError;
+        if (playerCurrentUri === undefined) return null;
+        return {
+          trackUri: playerCurrentUri,
+          uid: playerCurrentUid,
+          isPlaying: Boolean(playerCurrentUri),
+          isPaused: !playerCurrentUri,
+        };
+      },
+      getCurrentTrack: () =>
+        playerCurrentUri ? { uri: playerCurrentUri, uid: playerCurrentUid, title: "Current Song" } : null,
     },
     Queue: {
       get: () => ({
         revision: "rev-1",
-        current: currentUri ? { uri: currentUri, uid: "cur-uid", metadata: {} } : null,
+        current: currentUri ? { uri: currentUri, uid: currentUid, metadata: {} } : null,
         next: liveQueue
           .filter((t) => t.isQueued)
           .map((t, i) => ({
@@ -59,7 +102,7 @@ function makeShuffleFixture(initialQueue) {
     UpNext: {
       get: () => ({
         revision: "rev-1",
-        current: currentUri ? { uri: currentUri, uid: "cur-uid", metadata: {} } : null,
+        current: currentUri ? { uri: currentUri, uid: currentUid, metadata: {} } : null,
         next: liveQueue
           .filter((t) => !t.isQueued)
           .map((t, i) => ({
@@ -87,27 +130,71 @@ function makeShuffleFixture(initialQueue) {
       }),
       diagnostics: async () => ({ host: 25, mode: "queue", outcome: "confirmed" }),
       copyDiagnostics: async () => true,
+      readback: async () => {
+        calls.push({ op: "readback" });
+        const snap = snapshotState();
+        return {
+          revision: "rev-1",
+          currentPresent: snap.currentPresent,
+          currentUri: snap.currentUri,
+          currentUid: snap.currentUid,
+          upcoming: snap.tracks,
+        };
+      },
       previewQueue: async () => {
         calls.push({ op: "previewQueue" });
+        const snap = snapshotState();
+        const ticket = `12345678-1234-1234-1234-${String(++ticketSeq).padStart(12, "0")}`;
+        ticketSnapshots.set(ticket, { mode: "queue", fp: fingerprint(snap), count: snap.tracks.length });
         return {
           mode: "queue",
-          ticket: ticketSeq++ % 2 === 0 ? TICKET_A : TICKET_B,
-          count: liveQueue.length,
-          tracks: liveQueue.map((t) => ({ uri: t.uri, title: t.title, artist: t.artist })),
+          ticket,
+          count: snap.tracks.length,
+          currentPresent: snap.currentPresent,
+          currentUri: snap.currentUri,
+          currentUid: snap.currentUid,
+          tracks: snap.tracks,
         };
       },
       prepare: async (context, uris) => {
         calls.push({ op: "prepare", context, uris });
+        const snap = snapshotState();
+        const ticket = `12345678-1234-1234-1234-${String(++ticketSeq).padStart(12, "0")}`;
+        ticketSnapshots.set(ticket, { mode: "collection", fp: fingerprint(snap), uris: [...uris] });
         return {
           mode: "collection",
-          ticket: ticketSeq++ % 2 === 0 ? TICKET_A : TICKET_B,
+          ticket,
           count: uris.length,
         };
       },
       apply: async (ticket, order) => {
         calls.push({ op: "apply", ticket, order });
-        if (order.length === liveQueue.length && order.some((v, idx) => v !== idx)) {
-          liveQueue = order.map((idx) => liveQueue[idx]);
+        const issued = ticketSnapshots.get(ticket);
+        if (!issued) throw new Error("SP_SHUFFLE_USED");
+        ticketSnapshots.delete(ticket);
+        const liveFp = fingerprint(snapshotState());
+        if (issued.fp !== liveFp) {
+          throw new Error("SP_SHUFFLE_STALE_ORDER");
+        }
+        if (issued.mode === "collection") {
+          currentUri = issued.uris[0] || null;
+          currentUid = "col-cur-1";
+          playerCurrentUri = currentUri;
+          playerCurrentUid = currentUid;
+          liveQueue = issued.uris.slice(1).map((u, idx) => ({
+            uri: u,
+            uid: `assigned-${idx}`,
+            isQueued: true,
+            provider: "queue",
+            title: `Song ${idx + 2}`,
+            artist: "Artist",
+          }));
+        } else if (order.length === liveQueue.length) {
+          const queuedSlots = liveQueue.filter((t) => t.isQueued).length;
+          liveQueue = order.map((srcIdx, outIdx) => ({
+            ...liveQueue[srcIdx],
+            isQueued: outIdx < queuedSlots,
+          }));
         }
         return {
           applied: order.length,
@@ -128,8 +215,20 @@ function makeShuffleFixture(initialQueue) {
     setLiveQueue: (next) => {
       liveQueue = next.map((t) => ({ ...t }));
     },
-    setCurrentUri: (next) => {
+    setCurrentUri: (next, uid = next ? `uid-for-${next.slice(-4)}` : "") => {
       currentUri = next;
+      currentUid = uid;
+      playerCurrentUri = next;
+      playerCurrentUid = uid;
+    },
+    setNativeCurrentOnly: (next, uid = "") => {
+      currentUri = next;
+      currentUid = uid;
+    },
+    setPlayerStateOnly: (next, uid = "", err = null) => {
+      playerCurrentUri = next;
+      playerCurrentUid = uid;
+      playerStateError = err;
     },
   };
 }
@@ -290,6 +389,203 @@ test("ShuffleClient undo refuses collection shuffles and unreviewed unknown outc
   // Unreviewed unknown journal blocks undo
   f.storage.set("shuffle-write-v1", { phase: "unknown", operationId: "x" });
   await assert.rejects(f.client.previewUndo({}), /Inspect the previous shuffle/i);
+});
+
+test("ShuffleClient undo fails closed on missing, unreadable, stopped, or changed playback state and post-preview edits", async () => {
+  const initial = [
+    { uri: uri(1), title: "Song A (1st)", artist: "Artist 1", uid: "uid-a1", isQueued: true },
+    { uri: uri(1), title: "Song A (2nd)", artist: "Artist 1", uid: "uid-a2", isQueued: false },
+    { uri: uri(2), title: "Song B", artist: "Artist 2", uid: "uid-b", isQueued: false },
+  ];
+
+  // 1. Player.getState throws (unreadable) -> fails closed
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "t1", "t1", {});
+    f.setPlayerStateOnly(uri(99), "cur-uid-99", new Error("bridge unreadable"));
+    await assert.rejects(f.client.previewUndo({}), /could not be read|unavailable|blocked/i);
+  }
+
+  // 2. Player.getState returns null or missing getState -> fails closed
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "t2", "t2", {});
+    f.setPlayerStateOnly(undefined, "");
+    await assert.rejects(f.client.previewUndo({}), /could not be read|unavailable|stopped|blocked/i);
+    f.api.Player = {};
+    await assert.rejects(f.client.previewUndo({}), /unavailable|could not be read|blocked/i);
+  }
+
+  // 3. Stopped playback in native snapshot even when Player.getState still reports stale trackUri -> fails closed
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "t3", "t3", {});
+    f.setNativeCurrentOnly("", "");
+    f.setPlayerStateOnly(uri(99), "cur-uid-99");
+    await assert.rejects(f.client.previewUndo({}), /stopped|playback state|advanced or changed/i);
+  }
+
+  // 4. Current track keeps same URI (repeat/replay) but changes native occurrence UID -> fails closed
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "t4", "t4", {});
+    f.setNativeCurrentOnly(uri(99), "cur-uid-99-replayed");
+    f.setPlayerStateOnly(uri(99), "cur-uid-99-replayed");
+    await assert.rejects(f.client.previewUndo({}), /advanced or changed externally/i);
+  }
+
+  // 5. Queue edit AFTER previewUndo invalidates the single-use ticket during apply
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "t5", "t5", {});
+    const undoPlan = await f.client.previewUndo({});
+    // Swap two duplicate-URI entries AFTER previewUndo issued ticket
+    const q = f.getLiveQueue();
+    const idxA2 = q.findIndex((t) => t.uid === "uid-a2");
+    const idxA1 = q.findIndex((t) => t.uid === "uid-a1");
+    [q[idxA2], q[idxA1]] = [q[idxA1], q[idxA2]];
+    f.setLiveQueue(q);
+    await assert.rejects(f.client.apply(undoPlan, "t6", "t6", {}), /SP_SHUFFLE_STALE_ORDER/);
+    assert.equal(f.client.previous().phase, "stopped");
+  }
+});
+
+test("ShuffleClient undo rejects duplicate-URI swaps/replacements, section flips, and legacy journals lacking occurrence identity", async () => {
+  const initial = [
+    { uri: uri(1), title: "Dup 1", artist: "A", uid: "dup-uid-1", isQueued: true },
+    { uri: uri(1), title: "Dup 2", artist: "A", uid: "dup-uid-2", isQueued: true },
+    { uri: uri(2), title: "Other", artist: "B", uid: "other-uid", isQueued: false },
+  ];
+
+  // 1. Reordering two distinct queue entries that share uri(1) -> detected & blocked!
+  {
+    const f = makeShuffleFixture(initial);
+    // Use rng producing [1, 2, 0] -> shuffled queue has [dup-uid-2 (uri 1), other-uid (uri 2), dup-uid-1 (uri 1)]
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "tok1", "tok1", {});
+    const q = f.getLiveQueue();
+    // Swap index 0 (dup-uid-2, uri 1) and index 2 (dup-uid-1, uri 1): URI order [uri(1), uri(2), uri(1)] is IDENTICAL!
+    [q[0], q[2]] = [q[2], q[0]];
+    q[0].isQueued = true;
+    q[1].isQueued = true;
+    q[2].isQueued = false;
+    f.setLiveQueue(q);
+    await assert.rejects(f.client.previewUndo({}), /changed externally/i);
+  }
+
+  // 2. Replacing one duplicate-URI entry with a newly added occurrence of the same URI -> detected & blocked!
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "tok2", "tok2", {});
+    const q = f.getLiveQueue();
+    q[0] = { ...q[0], uid: "dup-uid-999" };
+    f.setLiveQueue(q);
+    await assert.rejects(f.client.previewUndo({}), /changed externally/i);
+  }
+
+  // 3. Changing isQueued section membership without changing URI or UID -> detected & blocked!
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "tok3", "tok3", {});
+    const q = f.getLiveQueue();
+    q[2] = { ...q[2], isQueued: true };
+    f.setLiveQueue(q);
+    await assert.rejects(f.client.previewUndo({}), /changed externally/i);
+  }
+
+  // 4. Legacy shuffle-history-v1 record lacking per-track uid / capturedCurrentUid -> rejected with clear message
+  {
+    const f = makeShuffleFixture(initial);
+    const p = await f.client.queue({}, () => 0);
+    await f.client.apply(p, "tok4", "tok4", {});
+    const legacy = f.client.lastOrderRecord();
+    delete legacy.capturedCurrentUid;
+    legacy.plannedTracks = legacy.plannedTracks.map(({ uri: u, title, artist, occurrence }) => ({
+      uri: u,
+      title,
+      artist,
+      occurrence,
+    }));
+    f.storage.set("shuffle-history-v1", legacy);
+    await assert.rejects(f.client.previewUndo({}), /occurrence identit/i);
+  }
+});
+
+test("ShuffleClient atomic readback never backfills stopped currentUri from stale Player state, distinguishes URI vs occurrence verification, and preserves >500-track + Autoplay tail", async () => {
+  const initial = [
+    { uri: uri(1), title: "Dup 1", artist: "A", uid: "dup-1", isQueued: true },
+    { uri: uri(1), title: "Dup 2", artist: "A", uid: "dup-2", isQueued: true },
+    { uri: uri(2), title: "Other", artist: "B", uid: "other-3", isQueued: false },
+  ];
+  const f = makeShuffleFixture(initial);
+  const p = await f.client.queue({}, () => 0);
+  await f.client.apply(p, "tok1", "tok1", {});
+
+  // 1. Confirmed queue readback with full native UIDs reports occurrence-order verification
+  const confirmed = await f.client.readbackOrder({});
+  assert.equal(confirmed.status, "confirmed");
+  assert.equal(confirmed.verificationBasis, "occurrence");
+
+  // 2. Atomic readback returns empty currentUri (stopped playback) while Player.getState still has stale uri(99)
+  f.setNativeCurrentOnly("", "");
+  f.setPlayerStateOnly(uri(99), "cur-uid-99");
+  const stoppedReadback = await f.client.readbackOrder({});
+  assert.equal(stoppedReadback.currentMatches, false);
+  assert.equal(stoppedReadback.status, "partial");
+  assert.ok(stoppedReadback.reasons.some((r) => /stopped|current track/i.test(r)));
+
+  // Restore native current track, then swap duplicate-URI occurrences -> readback detects occurrence swap!
+  f.setNativeCurrentOnly(uri(99), "cur-uid-99");
+  const q = f.getLiveQueue();
+  [q[0], q[2]] = [q[2], q[0]];
+  f.setLiveQueue(q);
+  const dupSwappedReadback = await f.client.readbackOrder({});
+  assert.equal(dupSwappedReadback.status, "partial");
+  assert.ok(dupSwappedReadback.unexpected.length > 0 || dupSwappedReadback.skipped.length > 0);
+
+  // 3. Over-500-track collection shuffle readback + native Autoplay tail + URI-only verificationBasis
+  const largeTracks = Array.from({ length: 620 }, (_, i) => ({
+    uri: uri(1000 + i),
+    title: `Large Song ${i + 1}`,
+    artist: "Large Artist",
+  }));
+  const colPlan = await f.client.collection(largeTracks, "spotify:collection:tracks", {});
+  f.api.ShufflePlus.apply = async (ticket, order) => {
+    const res = {
+      applied: order.length,
+      verification: "visible-order",
+      autoplayTailCount: 2,
+      selectionCompleteInWindow: true,
+    };
+    f.setCurrentUri(largeTracks[0].uri, "col-head-uid");
+    f.setLiveQueue([
+      ...largeTracks.slice(1).map((t, idx) => ({
+        uri: t.uri,
+        uid: `assigned-${idx}`,
+        isQueued: true,
+        provider: "queue",
+        title: t.title,
+        artist: t.artist,
+      })),
+      { uri: uri(9001), uid: "auto-1", isQueued: false, provider: "autoplay", title: "Auto 1", artist: "Spotify" },
+      { uri: uri(9002), uid: "auto-2", isQueued: false, provider: "autoplay", title: "Auto 2", artist: "Spotify" },
+    ]);
+    return res;
+  };
+  await f.client.apply(colPlan, "tok-large", "tok-large", {});
+  const largeReadback = await f.client.readbackOrder({});
+  assert.equal(largeReadback.status, "confirmed");
+  assert.equal(largeReadback.plannedCount, 620);
+  assert.equal(largeReadback.matchingPrefixCount, 619);
+  assert.equal(largeReadback.autoplayTailCount, 2);
+  assert.equal(largeReadback.verificationBasis, "uri");
 });
 
 function memStorage() {
@@ -677,8 +973,8 @@ test("review regressions: real-host Autoplay readback, >500 collection shuffles,
   const undoStorage = memStorage();
   let livePlayerState = { trackUri: uri(500), uid: "playing-occ-0" };
   let liveQueue = [
-    { uri: uri(501), title: "Q1", artist: "A" },
-    { uri: uri(502), title: "Q2", artist: "B" },
+    { uri: uri(501), uid: "q-occ-1", isQueued: true, title: "Q1", artist: "A" },
+    { uri: uri(502), uid: "q-occ-2", isQueued: false, title: "Q2", artist: "B" },
   ];
   const undoClient = new ShuffleClient({
     Platform: { Storage: undoStorage },
@@ -690,9 +986,18 @@ test("review regressions: real-host Autoplay readback, >500 collection shuffles,
         collectionMode: "first-track-explicit-queue", route: "native-play-and-setqueue",
         queueMode: "native-editor-options", playerReady: true, limit: 10000,
       }),
-      previewQueue: async () => ({ ticket: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", mode: "queue", count: liveQueue.length, tracks: liveQueue }),
+      previewQueue: async () => ({
+        ticket: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        mode: "queue",
+        count: liveQueue.length,
+        currentPresent: Boolean(livePlayerState?.trackUri),
+        currentUri: livePlayerState?.trackUri || "",
+        currentUid: livePlayerState?.uid || "",
+        tracks: liveQueue,
+      }),
       apply: async (_ticket, order) => {
-        liveQueue = order.map((idx) => liveQueue[idx]);
+        const queuedSlots = liveQueue.filter((t) => t.isQueued).length;
+        liveQueue = order.map((idx, outIdx) => ({ ...liveQueue[idx], isQueued: outIdx < queuedSlots }));
         return { applied: order.length, verification: "visible-order" };
       },
     },
@@ -701,7 +1006,7 @@ test("review regressions: real-host Autoplay readback, >500 collection shuffles,
   await undoClient.apply(qPlan, qPlan.ticket, qPlan.ticket);
 
   livePlayerState = { trackUri: null, uid: "" };
-  await assert.rejects(() => undoClient.previewUndo(), /Playback advanced or changed externally/);
+  await assert.rejects(() => undoClient.previewUndo(), /Playback is stopped|Playback advanced or changed externally/);
 
   livePlayerState = { trackUri: uri(500), uid: "playing-occ-1" };
   await assert.rejects(() => undoClient.previewUndo(), /Playback advanced or changed externally/);
@@ -749,6 +1054,196 @@ test("review regressions: real-host Autoplay readback, >500 collection shuffles,
   assert.ok(recovered);
   assert.equal(recovered.track.title, "Recovered Real Title");
   assert.equal(recovered.track.artist, "Chvrches");
+});
+
+test("continuous track occurrence split by pause evaluates segments together while keeping repeat plays of the same URI distinct", () => {
+  const NOW = 1_800_000_000_000;
+
+  // 1. Two 20-second segments of ONE continuous occurrence split by pause() -> 40s qualifying play, 0 skips
+  const tracker = new ListeningTracker({}, 30000);
+  const songPauseQualify = { uri: uri(801), uid: "occ-pause-1", title: "Paused Qualifier", artist: "Artist P", durationMs: 200000 };
+  tracker.sample({ track: songPauseQualify, positionMs: 0, isPlaying: true }, NOW - 300000);
+  tracker.sample({ track: songPauseQualify, positionMs: 20000, isPlaying: true }, NOW - 280000);
+  tracker.pause();
+  // Paused for 30s wall-clock, then resumed at the same 20s playhead for another 20s -> total 40s
+  tracker.sample({ track: songPauseQualify, positionMs: 20000, isPlaying: true }, NOW - 250000);
+  tracker.sample({ track: songPauseQualify, positionMs: 40000, isPlaying: true }, NOW - 230000);
+
+  // 2. Two 10-second segments of ONE continuous occurrence split by pause(), then skipped -> 20s (<30s), 0 plays, 1 skip (not 2, not 0)
+  const songPauseShort = { uri: uri(802), uid: "occ-pause-2", title: "Paused Then Skipped", artist: "Artist P", durationMs: 200000 };
+  tracker.sample({ track: songPauseShort, positionMs: 0, isPlaying: true }, NOW - 220000);
+  tracker.sample({ track: songPauseShort, positionMs: 10000, isPlaying: true }, NOW - 210000);
+  tracker.pause();
+  tracker.sample({ track: songPauseShort, positionMs: 10000, isPlaying: true }, NOW - 200000);
+  tracker.sample({ track: songPauseShort, positionMs: 20000, isPlaying: true }, NOW - 190000);
+
+  // 3. Repeat plays of the SAME URI representing two separate occurrences (restarted from 0ms without markSeek) -> 2 distinct skips, 0 plays!
+  const songRepeatedRestart = { uri: uri(803), title: "Restarted Twice", artist: "Artist R", durationMs: 200000 };
+  tracker.sample({ track: songRepeatedRestart, positionMs: 0, isPlaying: true }, NOW - 180000);
+  tracker.sample({ track: songRepeatedRestart, positionMs: 20000, isPlaying: true }, NOW - 160000);
+  tracker.pause();
+  // Restarted from 0ms (separate occurrence!) for 20s, then skipped
+  tracker.sample({ track: songRepeatedRestart, positionMs: 0, isPlaying: true }, NOW - 150000);
+  tracker.sample({ track: songRepeatedRestart, positionMs: 20000, isPlaying: true }, NOW - 130000);
+
+  // 4. Two distinct queue occurrences sharing the SAME URI (distinct native uid) played 20s each -> 2 distinct skips, 0 plays!
+  tracker.sample(
+    { track: { uri: uri(804), uid: "dup-occ-A", title: "Dup Queue Entry", artist: "Artist D", durationMs: 200000 }, positionMs: 0, isPlaying: true },
+    NOW - 120000,
+  );
+  tracker.sample(
+    { track: { uri: uri(804), uid: "dup-occ-A", title: "Dup Queue Entry", artist: "Artist D", durationMs: 200000 }, positionMs: 20000, isPlaying: true },
+    NOW - 100000,
+  );
+  tracker.sample(
+    { track: { uri: uri(804), uid: "dup-occ-B", title: "Dup Queue Entry", artist: "Artist D", durationMs: 200000 }, positionMs: 0, isPlaying: true },
+    NOW - 98000,
+  );
+  tracker.sample(
+    { track: { uri: uri(804), uid: "dup-occ-B", title: "Dup Queue Entry", artist: "Artist D", durationMs: 200000 }, positionMs: 20000, isPlaying: true },
+    NOW - 78000,
+  );
+
+  // 5. Manual backward scrub to 0ms WITH markSeek() stays one occurrence and is not a skip
+  const songManualRewind = { uri: uri(805), uid: "occ-seek-back", title: "Manual Rewind", artist: "Artist M", durationMs: 200000 };
+  tracker.sample({ track: songManualRewind, positionMs: 0, isPlaying: true }, NOW - 70000);
+  tracker.sample({ track: songManualRewind, positionMs: 12000, isPlaying: true }, NOW - 58000);
+  tracker.markSeek();
+  tracker.sample({ track: songManualRewind, positionMs: 0, isPlaying: true }, NOW - 57000);
+  tracker.sample({ track: songManualRewind, positionMs: 10000, isPlaying: true }, NOW - 47000);
+
+  // Advance to active current track so all prior occurrences are completed
+  tracker.sample(
+    { track: { uri: uri(899), uid: "occ-active", title: "Now Playing", artist: "Artist Z", durationMs: 200000 }, positionMs: 0, isPlaying: true },
+    NOW - 2000,
+  );
+
+  const bridge = new StatsBridge(memStorage());
+  const summary = bridge.syncFromEvents(tracker.snapshot().events, NOW);
+
+  assert.equal(summary.tracks[uri(801)]?.count, 1, "20s + pause + 20s on same occurrence must qualify as 1 play");
+  assert.equal(summary.tracks[uri(801)]?.skipCount, 0, "20s + pause + 20s on same occurrence must record 0 skips");
+  assert.equal(summary.tracks[uri(801)]?.listenedMs, 40000);
+
+  assert.equal(summary.tracks[uri(802)]?.count, 0);
+  assert.equal(summary.tracks[uri(802)]?.skipCount, 1, "10s + pause + 10s then skipped must count as 1 skip");
+
+  assert.equal(summary.tracks[uri(803)]?.count, 0, "Two separate 20s restarts must NOT combine into a 40s play");
+  assert.equal(summary.tracks[uri(803)]?.skipCount, 2, "Two separate 20s restarts must count as 2 skips");
+
+  assert.equal(summary.tracks[uri(804)]?.count, 0, "Two distinct-UID occurrences of 20s each must NOT combine into a play");
+  assert.equal(summary.tracks[uri(804)]?.skipCount, 2, "Two distinct-UID occurrences of 20s each must count as 2 skips");
+
+  assert.equal(summary.tracks[uri(805)]?.skipCount, 0, "Manual seek backward must preserve manual-seek guard");
+
+  // Reloading ListeningTracker mid-pause from saved snapshot also resumes the same occurrence
+  const prePause = new ListeningTracker({}, 30000);
+  prePause.sample({ track: { uri: uri(806), uid: "occ-reload", title: "Reloaded Pause", artist: "Artist L", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 60000);
+  prePause.sample({ track: { uri: uri(806), uid: "occ-reload", title: "Reloaded Pause", artist: "Artist L", durationMs: 180000 }, positionMs: 20000, isPlaying: true }, NOW - 40000);
+  prePause.pause();
+  const reloaded = new ListeningTracker(prePause.snapshot(), 30000);
+  reloaded.sample({ track: { uri: uri(806), uid: "occ-reload", title: "Reloaded Pause", artist: "Artist L", durationMs: 180000 }, positionMs: 20000, isPlaying: true }, NOW - 30000);
+  reloaded.sample({ track: { uri: uri(806), uid: "occ-reload", title: "Artist L", artist: "Artist L", durationMs: 180000 }, positionMs: 40000, isPlaying: true }, NOW - 10000);
+  reloaded.sample({ track: { uri: uri(899), uid: "occ-active-2", title: "Next", artist: "Z", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 1000);
+  const reloadedSummary = new StatsBridge(memStorage()).syncFromEvents(reloaded.snapshot().events, NOW);
+  assert.equal(reloadedSummary.tracks[uri(806)]?.count, 1);
+  assert.equal(reloadedSummary.tracks[uri(806)]?.skipCount, 0);
+
+  // Legitimate UID-less mid-track pause + prompt snapshot reload (within bounded pause window) still resumes cleanly
+  const uidlessPause = new ListeningTracker({}, 30000);
+  uidlessPause.sample({ track: { uri: uri(807), title: "UIDless Mid Pause", artist: "Artist U", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 70000);
+  uidlessPause.sample({ track: { uri: uri(807), title: "UIDless Mid Pause", artist: "Artist U", durationMs: 180000 }, positionMs: 20000, isPlaying: false, isPaused: true }, NOW - 50000);
+  const uidlessReloaded = new ListeningTracker(uidlessPause.snapshot(), 30000);
+  uidlessReloaded.sample({ track: { uri: uri(807), title: "UIDless Mid Pause", artist: "Artist U", durationMs: 180000 }, positionMs: 20000, isPlaying: true }, NOW - 35000);
+  uidlessReloaded.sample({ track: { uri: uri(807), title: "UIDless Mid Pause", artist: "Artist U", durationMs: 180000 }, positionMs: 40000, isPlaying: true }, NOW - 15000);
+  assert.equal(uidlessReloaded.data.events.length, 1);
+  assert.equal(uidlessReloaded.data.events[0].play, true);
+  assert.equal(uidlessReloaded.data.events[0].listenedMs, 40000);
+
+  // Much later cold-start replay of the SAME URI with NO UID (even at a similar position!) MUST start a new occurrence
+  const staleBefore = new ListeningTracker({}, 30000);
+  const coldTrack = { uri: uri(808), title: "Cold Start Replay", artist: "Artist C", durationMs: 180000 };
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  staleBefore.sample({ track: coldTrack, positionMs: 0, isPlaying: true }, NOW - TWO_HOURS_MS - 20000);
+  staleBefore.sample({ track: coldTrack, positionMs: 20000, isPlaying: true }, NOW - TWO_HOURS_MS);
+  staleBefore.pause();
+
+  const coldReload = new ListeningTracker(staleBefore.snapshot(), 30000);
+  // Replay 2 hours later without UID at similar 20,000 ms position -> must NOT append to stale prior event!
+  coldReload.sample({ track: coldTrack, positionMs: 20000, isPlaying: true }, NOW - 25000);
+  coldReload.sample({ track: coldTrack, positionMs: 40000, isPlaying: true }, NOW - 5000);
+  assert.equal(coldReload.data.events.length, 2, "Much later UID-less cold start must create a new occurrence");
+  assert.equal(coldReload.data.events[0].listenedMs, 20000);
+  assert.equal(coldReload.data.events[0].play, false);
+  assert.equal(coldReload.data.events[1].listenedMs, 20000);
+  assert.equal(coldReload.data.events[1].play, false);
+
+  // Ambiguous UID-less cold starts (snapshot saved while actively playing without pause, OR near-zero position replay) must also start new occurrences
+  const unpausedSnap = new ListeningTracker({}, 30000);
+  unpausedSnap.sample({ track: { uri: uri(809), title: "Killed Active", artist: "Artist K", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 50000);
+  unpausedSnap.sample({ track: { uri: uri(809), title: "Killed Active", artist: "Artist K", durationMs: 180000 }, positionMs: 1500, isPlaying: true }, NOW - 48500);
+  // App killed/reloaded WITHOUT pause() or isPaused=true, then cold-started at 0 ms 15s later:
+  const afterKill = new ListeningTracker(unpausedSnap.snapshot(), 30000);
+  afterKill.sample({ track: { uri: uri(809), title: "Killed Active", artist: "Artist K", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 30000);
+  assert.equal(afterKill.data.events.length, 2, "Ambiguous cold start without persisted pause state must create a new occurrence");
+
+  const nearZeroPaused = new ListeningTracker({}, 30000);
+  nearZeroPaused.sample({ track: { uri: uri(810), title: "Paused Near Zero", artist: "Artist Z", durationMs: 180000 }, positionMs: 1000, isPlaying: true }, NOW - 40000);
+  nearZeroPaused.pause();
+  const nearZeroReload = new ListeningTracker(nearZeroPaused.snapshot(), 30000);
+  nearZeroReload.sample({ track: { uri: uri(810), title: "Paused Near Zero", artist: "Artist Z", durationMs: 180000 }, positionMs: 0, isPlaying: true }, NOW - 30000);
+  assert.equal(nearZeroReload.data.events.length, 2, "UID-less cold start at 0ms after near-zero snapshot must create a new occurrence");
+});
+
+test("subscribeDiscoveryPrefs notifies same-realm and cross-sandbox storage updates and disposes timer on cleanup", () => {
+  const storage = memStorage();
+  const storeA = new DiscoveryPrefsStore(storage);
+  let ticks = 0;
+  let lastCap = 2;
+  let activeIntervalCb = null;
+  let clearedCount = 0;
+  const unsubscribe = subscribeDiscoveryPrefs(
+    storage,
+    (prefs) => {
+      ticks++;
+      lastCap = prefs.maxPerArtist;
+    },
+    {
+      intervalMs: 250,
+      setIntervalFn: (cb) => {
+        activeIntervalCb = cb;
+        return 77;
+      },
+      clearIntervalFn: (id) => {
+        if (id === 77) {
+          clearedCount++;
+          activeIntervalCb = null;
+        }
+      },
+    },
+  );
+
+  // Same-realm mutation fires immediately
+  storeA.setMaxPerArtist(3);
+  assert.equal(ticks, 1);
+  assert.equal(lastCap, 3);
+
+  // Cross-sandbox write directly into underlying storage (bypassing storeA) fires on next interval tick
+  storage.set("@suite/discovery-prefs-v1", {
+    ...storeA.readState(),
+    maxPerArtist: 5,
+    excludedArtists: { "rick astley": { key: "rick astley", name: "Rick Astley", uri: "", addedAt: 1 } },
+  });
+  assert.ok(activeIntervalCb);
+  activeIntervalCb();
+  assert.equal(ticks, 2);
+  assert.equal(lastCap, 5);
+
+  // Unsubscribing clears interval and stops notifications
+  unsubscribe();
+  assert.equal(clearedCount, 1);
+  storeA.setMaxPerArtist(1);
+  assert.equal(ticks, 2);
 });
 
 

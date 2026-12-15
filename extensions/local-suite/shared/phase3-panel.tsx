@@ -28,7 +28,7 @@ import {
   youtubeVideoSearchUrl,
 } from "./links-media.mjs";
 import { NowPlayingBadgeStore } from "./nowplaying-badges.mjs";
-import { DiscoveryPrefsStore } from "./local-discovery.mjs";
+import { DiscoveryPrefsStore, subscribeDiscoveryPrefs } from "./local-discovery.mjs";
 import { spotifyCodePreviewBars, spotifyCodeUrl } from "./spotify-code.mjs";
 import {
   notifyPhase3Subscribers,
@@ -93,6 +93,14 @@ export function Phase3Panel({
         },
         { ignorePeek: true },
       ),
+    [],
+  );
+  useEffect(
+    () =>
+      subscribeDiscoveryPrefs(S.Platform.Storage, () => {
+        setTick((n) => n + 1);
+        onExternalStateChange?.();
+      }),
     [],
   );
 

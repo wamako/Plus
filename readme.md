@@ -5,16 +5,18 @@
 > while legacy UI and resource hooks are not fully validated. See the [Phase 0 compatibility
 > and recovery notes](docs/PHASE_0_COMPATIBILITY_RECOVERY.md).
 
-# Spotify Plus · Spotify 9.1.94.1929 compatibility build
+# Spotify Plus · Android compatibility build
 
 This fork adapts Spotify Plus and local Android extensions for non-root LSPatch.
-The current candidate is **R24**, with **Shuffle+ 0.1.13** and the four-extension
-suite **0.1.11**. [build-versions.json](build-versions.json) defines build identity.
+The current R25-based candidate includes the local extension suite and Phase 3
+Shuffle+, discovery, and experimental podcast features. [build-versions.json](build-versions.json)
+defines the module build identity. Spotify 9.2 support is partially validated;
+see [acceptance and outstanding checks](docs/ROADMAP_ACCEPTANCE.md).
 
 | Component | Supported profile |
 | --- | --- |
-| Spotify | 9.1.94.1929, version code 147600575 |
-| Phone module | ARM64, 0.10.0-api2.9.1.94.24, code 41 |
+| Spotify | 9.1.94.1929 baseline; 9.2.0.2053 partially validated |
+| Phone module | ARM64; see [build-versions.json](build-versions.json) |
 | Target phone | Samsung SM-S928U, Android 17 / API 37 |
 | Loading | Non-root LSPatch 1.2 (487), Vector canary 3106 |
 | Emulator checks | Linux API 37 x86_64, separate emulator-only module |
@@ -23,11 +25,11 @@ suite **0.1.11**. [build-versions.json](build-versions.json) defines build ident
 
 1. Keep your Spotify app data. Repatch the original matching Spotify APK with
    the ARM64 module in LSPatch. The module APK alone is not a Spotify installer.
-2. Replace the unpacked `shuffle-plus` folder with Shuffle+ 0.1.13. Update the
-   four local extension folders with suite 0.1.11 when using those apps.
-3. Refresh the local extensions folder and restart Spotify. Verify the version
+2. For an integrated LSPatch installation, repatch the original Spotify APK with
+   the rebuilt module; installing the module APK alone does not replace the embedded module.
+3. Install the matching signed patched APK in place and restart Spotify. Verify the version
    under Spotify Plus settings → About and Shuffle+'s active adapter.
-4. Follow [phone acceptance](R24_ACCEPTANCE.md) before relying on playback or
+4. Follow [phone acceptance](docs/ROADMAP_ACCEPTANCE.md) before relying on playback or
    library writes. Inspect any unknown write outcome before a new attempt.
 
 Extensions execute inside Spotify and must be fully trusted. Read
@@ -37,10 +39,14 @@ the [API-2 extension contract](docs/API2_EXTENSION_CONTRACT.md).
 
 ## Changes and verification
 
-[R24 diagnosis and limits](docs/API2_R24_QUEUE_DIAGNOSTICS.md) describe the
-new mismatch evidence, explicit 20-song test ranges and corrected retained-song
-metadata errors. **This is a diagnostic candidate, not a confirmed fix for the
-reported shuffle failure.** Queue commands and strict acceptance are unchanged.
+Phase 3 adds Shuffle+ order readback and guarded queue Undo, local discovery and
+listening collections, and an opt-in experimental Podcast SponsorBlock sheet.
+Manual podcast Skip and Undo have been exercised on the target phone; automatic
+podcast skipping remains gated off. Highlight jumps and several queue and
+discovery edge cases still need phone validation. Phase 2B, Connect discovery,
+Marketplace, and the separate Beautiful Lyrics seek path remain deferred. See
+the [roadmap](PLAN.md) and [acceptance notes](docs/ROADMAP_ACCEPTANCE.md) for
+the evidence and outstanding work.
 
 CI restores checksum-pinned runtime inputs, builds clean Release and mixed
 Debug/Release, runs native/JavaScript/UI tests, and checks patched Spotify startup

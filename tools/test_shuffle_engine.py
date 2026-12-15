@@ -131,8 +131,28 @@ if(failSecondSubscribe)repo.stream.failSubscribe=true;if(failRead)Single.lost=tr
  static JSONObject diag()throws Exception{return (JSONObject)call("diagnostics",new JSONObject());}
  static void stopped(){ok(repo.stream.listeners.isEmpty());}
  public static void main(String[] args)throws Exception {
+ reset();State nullable=(State)repo.stream.value;nullable.current=new Opt(track(3,null,"context",false));
+ nullable.next=new ArrayList<>(nullable.next);nullable.next.set(0,track(1,null,"queue",false));
+ JSONObject nullQueue=(JSONObject)call("queue",new JSONObject());
+ ok(nullQueue.getString("currentUid").isEmpty());
+ ok(((JSONObject)nullQueue.getJSONArray("tracks").get(0)).getString("uid").isEmpty());
+ ok(((JSONObject)nullQueue.getJSONArray("tracks").get(0)).get("isQueued").equals(true));
+ JSONObject nullReadback=(JSONObject)call("readback",new JSONObject());
+ ok(nullReadback.getString("currentUid").isEmpty());
+ ok(((JSONObject)nullReadback.getJSONArray("upcoming").get(0)).getString("uid").isEmpty());
+ ok(((JSONObject)nullReadback.getJSONArray("upcoming").get(0)).get("isQueued").equals(true));
  reset();ok(((JSONObject)call("capabilities",new JSONObject())).getInt("host")==25);
- JSONObject p=(JSONObject)call("queue",new JSONObject());ok(repo.writes==0);apply(p,2,0,1);ok(((ContextTrack)repo.last.next.get(0)).uid.equals("c"));stopped();
+ JSONObject p=(JSONObject)call("queue",new JSONObject());ok(repo.writes==0);
+ ok(p.get("currentPresent").equals(true)&&p.getString("currentUri").equals(uri(3))&&p.getString("currentUid").equals("current"));
+ ok(((JSONObject)p.getJSONArray("tracks").get(0)).getString("uid").equals("a")&&((JSONObject)p.getJSONArray("tracks").get(0)).get("isQueued").equals(false));
+ ok(((JSONObject)p.getJSONArray("tracks").get(1)).getString("uid").equals("b")&&((JSONObject)p.getJSONArray("tracks").get(1)).get("isQueued").equals(false));
+ apply(p,2,0,1);ok(((ContextTrack)repo.last.next.get(0)).uid.equals("c"));stopped();
+ ((State)repo.stream.value).current=new Opt(null);
+ JSONObject stoppedQueue=(JSONObject)call("queue",new JSONObject());
+ ok(stoppedQueue.get("currentPresent").equals(false)&&stoppedQueue.getString("currentUri").isEmpty()&&stoppedQueue.getString("currentUid").isEmpty());
+ JSONObject stoppedRb=(JSONObject)call("readback",new JSONObject());
+ ok(stoppedRb.get("currentPresent").equals(false)&&stoppedRb.getString("currentUri").isEmpty()&&stoppedRb.getString("currentUid").isEmpty());
+ ((State)repo.stream.value).current=new Opt(track(3,"current","context",false));
  p=(JSONObject)call("queue",new JSONObject());((State)repo.stream.value).rev="metadata-only";apply(p,1,2,0);ok(repo.last.revision.equals("metadata-only"));
  p=(JSONObject)call("queue",new JSONObject());((State)repo.stream.value).current=new Opt(track(3,"new-current","context",false));fail("apply",order(p,0,1,2),"STALE_ORDER");
  reset();p=prepare(2,1,1);ok(handler.writes==0&&repo.writes==0);JSONObject result=apply(p,0,1,2);

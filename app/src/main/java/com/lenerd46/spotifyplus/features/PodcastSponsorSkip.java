@@ -1,6 +1,7 @@
 package com.lenerd46.spotifyplus.features;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.MediaMetadata;
@@ -23,6 +24,8 @@ import de.robv.android.xposed.XposedHelpers;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.OkHttpClient;
+import okhttp3.MediaType;
+import okhttp3.RequestBody;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -38,6 +41,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 
 /**
  * Experimental opt-in podcast SponsorBlock feature sheet and playback observer.
@@ -57,7 +61,6 @@ public final class PodcastSponsorSkip {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final PodcastSponsorSegments.SegmentCache CACHE = new PodcastSponsorSegments.SegmentCache(64);
-    private static final PodcastSponsorSegments.EpisodeTracker TRACKER = new PodcastSponsorSegments.EpisodeTracker();
     private static final PodcastSponsorSegments.TimestampGuard TIMESTAMP_GUARD = new PodcastSponsorSegments.TimestampGuard();
     private static final Object STATE_LOCK = new Object();
     private static final Object CALL_LOCK = new Object();
@@ -69,6 +72,52 @@ public final class PodcastSponsorSkip {
     private static volatile boolean initialized;
     private static volatile EpisodeSnapshot currentSnapshot;
     private static volatile String lastDiagnostic = "Idle (opt-in disabled)";
+
+    private static final PodcastSponsorSegments.SkipCoordinator COORDINATOR = new PodcastSponsorSegments.SkipCoordinator(
+            PodcastSponsorSkip::dispatchMediaSessionSeek,
+            System::currentTimeMillis,
+            new PodcastSponsorSegments.ConfirmationListener() {
+                @Override
+                public void onSkipConfirmed(PodcastSponsorSegments.AppliedSkip applied, boolean manualFeedback) {
+                    lastDiagnostic = "Skipped " + applied.segment.category + " to "
+                            + PodcastSponsorSegments.formatTimestamp(applied.targetPositionMs) + " (confirmed)";
+                    if (manualFeedback) {
+                        FeatureSheets.toast((applied.segment.isHighlight() ? "Jumped to Highlight" : "Skipped " + applied.segment.category) + " ("
+                                + PodcastSponsorSegments.formatTimestamp(applied.targetPositionMs) + "). Use Undo to jump back.");
+                    }
+                }
+
+                @Override
+                public void onSkipFailed(String reason, boolean manualFeedback) {
+                    if ("episode-changed".equals(reason)) {
+                        lastDiagnostic = "Pending skip cleared (episode changed)";
+                        return;
+                    }
+                    lastDiagnostic = "Skip seek not confirmed (" + reason + ")";
+                    if (manualFeedback) {
+                        FeatureSheets.toast("Spotify did not confirm the skip seek (" + reason + ").");
+                    }
+                }
+
+                @Override
+                public void onUndoConfirmed(PodcastSponsorSegments.AppliedSkip undone) {
+                    long target = Math.max(0L, undone.fromPositionMs);
+                    lastDiagnostic = "Undid skip -> returned to " + PodcastSponsorSegments.formatTimestamp(target)
+                            + " (segment suppressed until playhead exits)";
+                    FeatureSheets.toast("Returned to " + PodcastSponsorSegments.formatTimestamp(target));
+                }
+
+                @Override
+                public void onUndoFailed(String reason) {
+                    if ("episode-changed".equals(reason)) {
+                        lastDiagnostic = "Pending Undo cleared (episode changed)";
+                        return;
+                    }
+                    lastDiagnostic = "Undo seek not confirmed (" + reason + "); Undo remains retryable on this episode";
+                    FeatureSheets.toast("Spotify did not confirm Undo (" + reason + "). Tap Undo again to retry.");
+                }
+            }
+    );
 
     private static Call inFlightCall;
     private static String inFlightEpisodeId;
@@ -212,7 +261,7 @@ public final class PodcastSponsorSkip {
                 .apply();
         if (!enable) {
             cancelInFlight();
-            TRACKER.reset();
+            COORDINATOR.reset();
             lastDiagnostic = "Disabled by user";
         } else {
             lastDiagnostic = "Enabled (privacy notice acknowledged)";
@@ -257,6 +306,7 @@ public final class PodcastSponsorSkip {
             EpisodeSnapshot snap = extractSnapshot(state, stateTimestampMs);
             final long nowMs = System.currentTimeMillis();
             final long livePos;
+            final boolean enabled = isEnabled();
             synchronized (STATE_LOCK) {
                 if (!TIMESTAMP_GUARD.accept(stateTimestampMs, snap != null)) {
                     return;
@@ -265,7 +315,7 @@ public final class PodcastSponsorSkip {
                     if (currentSnapshot != null) {
                         currentSnapshot = null;
                         cancelInFlight();
-                        TRACKER.reset();
+                        COORDINATOR.reset();
                     }
                     return;
                 }
@@ -275,37 +325,31 @@ public final class PodcastSponsorSkip {
                     cancelInFlight();
                 }
                 livePos = snap.livePositionMs(nowMs);
-                TRACKER.onPosition(snap.episodeId, livePos, nowMs);
             }
 
-            if (!isEnabled()) {
-                return;
-            }
-            if (CACHE.canFetch(snap.episodeId, nowMs)) {
+            if (enabled && CACHE.canFetch(snap.episodeId, nowMs)) {
                 maybeFetchEpisodeSegments(snap.episodeId, false);
             }
 
-            Optional<List<PodcastSponsorSegments.Segment>> cached = CACHE.getSegments(snap.episodeId, nowMs);
-            if (cached.isPresent() && !cached.get().isEmpty() && snap.durationMs > 0L) {
-                List<PodcastSponsorSegments.Segment> usable = PodcastSponsorSegments.usableSegments(
-                        cached.get(), snap.durationMs, selectedCategories()
-                );
-                Optional<PodcastSponsorSegments.SkipDecision> auto = TRACKER.evaluateAutoSkip(
-                        snap.episodeId,
-                        livePos,
-                        usable,
-                        HOST_SEEK_DEVICE_VERIFIED,
-                        isAutoSkipOptIn(),
-                        snap.isPlaying,
-                        snap.isPaused,
-                        snap.isBuffering,
-                        snap.isAd,
-                        nowMs
-                );
-                if (auto.isPresent()) {
-                    performSeek(snap.episodeId, auto.get(), false);
-                }
-            }
+            List<PodcastSponsorSegments.Segment> rawCached = enabled
+                    ? CACHE.getSegments(snap.episodeId, nowMs).orElse(Collections.emptyList())
+                    : Collections.emptyList();
+            COORDINATOR.onPlaybackState(
+                    snap.episodeId,
+                    snap.durationMs,
+                    livePos,
+                    snap.timestampMs,
+                    snap.playbackSpeed,
+                    snap.isPlaying,
+                    snap.isPaused,
+                    snap.isBuffering,
+                    snap.isAd,
+                    rawCached,
+                    selectedCategories(),
+                    enabled,
+                    HOST_SEEK_DEVICE_VERIFIED,
+                    isAutoSkipOptIn()
+            );
         } catch (Throwable t) {
             XposedBridge.log("[SpotifyPlus] PodcastSponsorSkip state check skipped: " + t.getClass().getSimpleName());
         }
@@ -472,50 +516,145 @@ public final class PodcastSponsorSkip {
             @Override
             public void onFailure(Call c, IOException e) {
                 synchronized (CALL_LOCK) {
-                    if (inFlightCall == c) {
-                        inFlightCall = null;
-                        inFlightEpisodeId = null;
-                    }
+                    if (inFlightCall != c) return;
+                    inFlightCall = null;
+                    inFlightEpisodeId = null;
+                    if (c.isCanceled()) return;
+                    CACHE.putTransientFailure(episodeId, 0, System.currentTimeMillis());
+                    lastDiagnostic = "Network lookup failed (60s retry cooldown)";
                 }
-                if (c.isCanceled()) return;
-                CACHE.putTransientFailure(episodeId, 0, System.currentTimeMillis());
-                lastDiagnostic = "Network lookup failed (60s retry cooldown)";
             }
 
             @Override
             public void onResponse(Call c, Response response) {
-                synchronized (CALL_LOCK) {
-                    if (inFlightCall == c) {
-                        inFlightCall = null;
-                        inFlightEpisodeId = null;
-                    }
-                }
                 try (Response res = response) {
                     int code = res.code();
-                    long ts = System.currentTimeMillis();
-                    if (code == 404) {
-                        CACHE.putNotFound(episodeId, ts);
-                        lastDiagnostic = "No community segments submitted for this episode (HTTP 404)";
-                        return;
-                    }
+                    List<PodcastSponsorSegments.Segment> parsed = Collections.emptyList();
                     if (code == 200) {
                         ResponseBody body = res.body();
-                        String text = body != null ? body.string() : "[]";
-                        List<PodcastSponsorSegments.Segment> parsed = PodcastSponsorSegments.parseSegments(text, episodeId);
-                        CACHE.putSuccess(episodeId, parsed, ts);
-                        lastDiagnostic = parsed.isEmpty()
-                                ? "Prefix matched, 0 segments for this exact episode"
-                                : ("Loaded " + parsed.size() + " raw segment(s) for episode");
-                        return;
+                        parsed = PodcastSponsorSegments.parseSegments(body != null ? body.string() : "[]", episodeId);
                     }
-                    CACHE.putTransientFailure(episodeId, code, ts);
-                    lastDiagnostic = "SponsorBlock returned HTTP " + code + " (60s retry cooldown)";
-                } catch (Exception err) {
-                    CACHE.putTransientFailure(episodeId, 0, System.currentTimeMillis());
-                    lastDiagnostic = "Segment response parse failed (60s retry cooldown)";
+                    synchronized (CALL_LOCK) {
+                        if (inFlightCall != c || c.isCanceled()) return;
+                        inFlightCall = null;
+                        inFlightEpisodeId = null;
+                        long now = System.currentTimeMillis();
+                        if (code == 404) {
+                            CACHE.putNotFound(episodeId, now);
+                            lastDiagnostic = "No community segments submitted for this episode (HTTP 404)";
+                        } else if (code == 200) {
+                            CACHE.putSuccess(episodeId, parsed, now);
+                            lastDiagnostic = parsed.isEmpty() ? "0 community segments for this episode"
+                                    : "Loaded " + parsed.size() + " community segment(s)";
+                        } else {
+                            CACHE.putTransientFailure(episodeId, code, now);
+                            lastDiagnostic = "SponsorBlock returned HTTP " + code + " (60s retry cooldown)";
+                        }
+                    }
+                } catch (Exception error) {
+                    onFailure(c, new IOException("Could not read lookup response", error));
                 }
             }
         });
+    }
+
+    private static boolean dispatchMediaSessionSeek(long targetPositionMs) {
+        MediaController current = controller;
+        if (current == null) {
+            return false;
+        }
+        try {
+            PlaybackState ps = current.getPlaybackState();
+            boolean canSeek = mediaSessionSeekSupported
+                    || (ps != null && (ps.getActions() & PlaybackState.ACTION_SEEK_TO) != 0L);
+            if (!canSeek && ps != null) {
+                return false;
+            }
+            current.getTransportControls().seekTo(Math.max(0L, targetPositionMs));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static final String SUBMISSION_DISCLOSURE =
+            "SponsorBlock receives the full Spotify episode ID, timestamps, category, duration, "
+            + "and a locally generated random contributor ID. The segment is shared publicly. "
+            + "Spotify tokens and account identifiers are never sent.";
+    private static boolean submitting;
+    private static String submissionStatus = "";
+
+    private static SharedPreferences submissionPrefs() {
+        return appContext.getSharedPreferences("spotifyplus_sponsorblock_submission", Context.MODE_PRIVATE);
+    }
+
+    private static void submitSegment(EpisodeSnapshot source, String category, long start, long end, boolean highlight) {
+        EpisodeSnapshot latest = currentSnapshot;
+        if (!submissionPrefs().getBoolean("enabled", false) || submitting || latest == null || latest.isAd
+                || !source.episodeId.equals(latest.episodeId) || source.durationMs != latest.durationMs) {
+            FeatureSheets.toast("Submission unavailable. Check the current episode and sharing setting.");
+            return;
+        }
+        SharedPreferences prefs = submissionPrefs();
+        String contributor = prefs.getString("contributor_id", "");
+        if (contributor == null || contributor.isEmpty()) {
+            contributor = UUID.randomUUID().toString();
+            prefs.edit().putString("contributor_id", contributor).apply();
+        }
+        final String body;
+        try {
+            body = PodcastSponsorSegments.submission(source.episodeId, contributor, category,
+                    start, end, source.durationMs, highlight).toString();
+        } catch (IllegalArgumentException error) {
+            FeatureSheets.toast(error.getMessage());
+            return;
+        }
+        Request request = new Request.Builder()
+                .url(PodcastSponsorSegments.DEFAULT_SKIP_SEGMENTS_ENDPOINT)
+                .post(RequestBody.create(body, MediaType.get("application/json")))
+                .build();
+        submitting = true;
+        submissionStatus = "Submitting...";
+        httpClient.newBuilder().retryOnConnectionFailure(false).build().newCall(request).enqueue(new Callback() {
+            @Override public void onFailure(Call call, IOException error) {
+                MAIN.post(() -> finishSubmission(source.episodeId, 0));
+            }
+            @Override public void onResponse(Call call, Response response) {
+                try (Response result = response) {
+                    int code = result.code();
+                    MAIN.post(() -> finishSubmission(source.episodeId, code));
+                }
+            }
+        });
+    }
+
+    private static void finishSubmission(String episodeId, int code) {
+        submitting = false;
+        if (code >= 200 && code < 300) {
+            synchronized (CALL_LOCK) {
+                if (episodeId.equals(inFlightEpisodeId) && inFlightCall != null) {
+                    inFlightCall.cancel();
+                    inFlightCall = null;
+                    inFlightEpisodeId = null;
+                }
+                CACHE.invalidate(episodeId);
+            }
+            submissionStatus = "Segment submitted. It may take time to appear in the community list.";
+            EpisodeSnapshot latest = currentSnapshot;
+            if (latest != null && episodeId.equals(latest.episodeId) && isEnabled()) {
+                maybeFetchEpisodeSegments(episodeId, true);
+            }
+        } else {
+            submissionStatus = switch (code) {
+                case 0 -> "Submission could not be confirmed. Check the community list before trying again.";
+                case 400 -> "SponsorBlock rejected the timestamps or category (HTTP 400).";
+                case 403 -> "SponsorBlock moderation rejected the submission (HTTP 403).";
+                case 409 -> "SponsorBlock already has this segment (HTTP 409).";
+                case 429 -> "SponsorBlock rate limit reached (HTTP 429). Try later.";
+                default -> "SponsorBlock submission failed (HTTP " + code + ").";
+            };
+        }
+        FeatureSheets.toast(submissionStatus);
     }
 
     private static boolean performSeek(String episodeId, PodcastSponsorSegments.SkipDecision decision, boolean showFeedback) {
@@ -531,16 +670,29 @@ public final class PodcastSponsorSkip {
             if (showFeedback) FeatureSheets.toast("Spotify session does not currently advertise seek support.");
             return false;
         }
+        EpisodeSnapshot snap = currentSnapshot;
+        boolean matchesSnap = snap != null && Objects.equals(snap.episodeId, episodeId);
         long nowMs = System.currentTimeMillis();
-        current.getTransportControls().seekTo(decision.targetPositionMs);
-        TRACKER.recordAppliedSkip(episodeId, decision, nowMs);
-        lastDiagnostic = "Skipped " + decision.segment.category + " to "
-                + PodcastSponsorSegments.formatTimestamp(decision.targetPositionMs);
-        if (showFeedback) {
-            FeatureSheets.toast("Skipped " + decision.segment.category + " ("
-                    + PodcastSponsorSegments.formatTimestamp(decision.targetPositionMs) + "). Use Undo to jump back.");
+        if (!matchesSnap || snap.isAd || !isEnabled()) return false;
+        long originPos = matchesSnap ? snap.livePositionMs(nowMs) : decision.fromPositionMs;
+        long baselineTs = matchesSnap ? snap.timestampMs : 0L;
+        double originSpeed = matchesSnap ? snap.playbackSpeed : 1.0;
+        boolean originActive = !matchesSnap || (snap.isPlaying && !snap.isPaused && !snap.isBuffering);
+        boolean started = COORDINATOR.requestManualSkip(
+                episodeId,
+                new PodcastSponsorSegments.SkipDecision(decision.segment, originPos, decision.targetPositionMs),
+                originPos,
+                baselineTs,
+                originSpeed,
+                originActive,
+                showFeedback
+        );
+        if (started) {
+            lastDiagnostic = "Seeking " + decision.segment.category + " to "
+                    + PodcastSponsorSegments.formatTimestamp(decision.targetPositionMs)
+                    + " (awaiting playback confirmation)…";
         }
-        return true;
+        return started;
     }
 
     private static boolean performUndo() {
@@ -556,17 +708,25 @@ public final class PodcastSponsorSkip {
             FeatureSheets.toast("Spotify session does not currently advertise seek support.");
             return false;
         }
-        Optional<PodcastSponsorSegments.AppliedSkip> undone = TRACKER.undoSkip(System.currentTimeMillis());
-        if (!undone.isPresent()) {
+        PodcastSponsorSegments.AppliedSkip last = COORDINATOR.lastAppliedSkip();
+        if (last == null) {
             FeatureSheets.toast("No applied skip to undo for this episode.");
             return false;
         }
-        long target = Math.max(0L, undone.get().fromPositionMs);
-        current.getTransportControls().seekTo(target);
-        lastDiagnostic = "Undid skip -> returned to " + PodcastSponsorSegments.formatTimestamp(target)
-                + " (segment suppressed until playhead exits)";
-        FeatureSheets.toast("Returned to " + PodcastSponsorSegments.formatTimestamp(target));
-        return true;
+        EpisodeSnapshot snap = currentSnapshot;
+        boolean matchesSnap = snap != null && Objects.equals(snap.episodeId, last.episodeId);
+        long nowMs = System.currentTimeMillis();
+        long originPos = matchesSnap ? snap.livePositionMs(nowMs) : last.targetPositionMs;
+        long baselineTs = matchesSnap ? snap.timestampMs : 0L;
+        double originSpeed = matchesSnap ? snap.playbackSpeed : 1.0;
+        boolean originActive = !matchesSnap || (snap.isPlaying && !snap.isPaused && !snap.isBuffering);
+        boolean started = COORDINATOR.requestUndo(originPos, baselineTs, originSpeed, originActive);
+        if (started) {
+            lastDiagnostic = "Undoing skip to "
+                    + PodcastSponsorSegments.formatTimestamp(Math.max(0L, last.fromPositionMs))
+                    + " (awaiting playback confirmation)…";
+        }
+        return started;
     }
 
     private static String modString(int resId, String fallback) {
@@ -594,6 +754,69 @@ public final class PodcastSponsorSkip {
         final LinearLayout categoriesBox;
         final Button optInButton;
         final Button dataSaverButton;
+
+        String draftEpisode = "";
+        long draftStart = -1;
+        long draftEnd = -1;
+
+        void reviewSubmission(EpisodeSnapshot snap, boolean highlight) {
+            long start = highlight ? snap.livePositionMs(System.currentTimeMillis()) : draftStart;
+            long end = highlight ? start : draftEnd;
+            if (start < 0 || start >= snap.durationMs || end > snap.durationMs || (!highlight && start >= end)) {
+                FeatureSheets.toast("Mark valid timestamps within the episode.");
+                return;
+            }
+            String[] categories = PodcastSponsorSegments.ALL_CATEGORIES.stream()
+                    .filter(category -> highlight == "poi_highlight".equals(category)).toArray(String[]::new);
+            new AlertDialog.Builder(activity).setTitle("Choose a category").setItems(categories, (dialog, which) -> {
+                String category = categories[which];
+                String time = PodcastSponsorSegments.formatTimestamp(start)
+                        + (highlight ? "" : " to " + PodcastSponsorSegments.formatTimestamp(end));
+                new AlertDialog.Builder(activity).setTitle("Submit " + category + "?")
+                        .setMessage(snap.title + "\n" + time + "\n\n" + SUBMISSION_DISCLOSURE)
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Submit", (confirm, button) -> submitSegment(snap, category, start, end, highlight))
+                        .show();
+            }).show();
+        }
+
+        void showSubmission(EpisodeSnapshot snap) {
+            if (!snap.episodeId.equals(draftEpisode)) {
+                draftEpisode = snap.episodeId;
+                draftStart = draftEnd = -1;
+            }
+            boolean enabled = submissionPrefs().getBoolean("enabled", false);
+            actionsBox.addView(FeatureSheets.button(activity, enabled ? "Disable sharing segments" : "Enable sharing segments", () -> {
+                if (enabled) {
+                    submissionPrefs().edit().putBoolean("enabled", false).apply();
+                    renderLiveState();
+                    return;
+                }
+                new AlertDialog.Builder(activity).setTitle("Share segments with SponsorBlock?")
+                        .setMessage(SUBMISSION_DISCLOSURE).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Enable sharing", (dialog, which) -> {
+                            submissionPrefs().edit().putBoolean("enabled", true).apply();
+                            renderLiveState();
+                        }).show();
+            }));
+            if (!submissionStatus.isEmpty()) actionsBox.addView(FeatureSheets.text(activity, submissionStatus, 13));
+            if (!enabled || submitting || snap.isAd || snap.durationMs <= 0) return;
+            actionsBox.addView(FeatureSheets.button(activity, draftStart < 0 ? "Mark start" :
+                    "Mark start again (" + PodcastSponsorSegments.formatTimestamp(draftStart) + ")", () -> {
+                draftStart = snap.livePositionMs(System.currentTimeMillis());
+                draftEnd = -1;
+                renderLiveState();
+            }));
+            if (draftStart >= 0) {
+                actionsBox.addView(FeatureSheets.button(activity, draftEnd < 0 ? "Mark end" :
+                        "Mark end again (" + PodcastSponsorSegments.formatTimestamp(draftEnd) + ")", () -> {
+                    draftEnd = snap.livePositionMs(System.currentTimeMillis());
+                    renderLiveState();
+                }));
+                if (draftEnd > draftStart) actionsBox.addView(FeatureSheets.button(activity, "Review segment", () -> reviewSubmission(snap, false)));
+            }
+            actionsBox.addView(FeatureSheets.button(activity, "Mark and review highlight", () -> reviewSubmission(snap, true)));
+        }
 
         Page(Activity a, LinearLayout root) {
             this.activity = a;
@@ -628,7 +851,7 @@ public final class PodcastSponsorSkip {
 
             TextView gateNotice = FeatureSheets.text(a,
                     modString(R.string.sponsorblock_auto_skip_gated_notice,
-                            "Automatic skip remains gated off pending Spotify 9.2.0.2053 live seek validation on device. Manual segment view, Skip, and Undo Skip are available."),
+                            "Automatic skip remains gated off pending Spotify 9.2.0.2053 live seek validation on device and requires positive ±3s episode-duration evidence. Manual Skip and retryable Undo are available; for rows marked (duration unverified), check timestamps against dynamic-ad drift before skipping."),
                     13);
             gateNotice.setTextColor(0xff9fb0c9);
             gateNotice.setPadding(0, FeatureSheets.dp(a, 8), 0, FeatureSheets.dp(a, 8));
@@ -689,6 +912,7 @@ public final class PodcastSponsorSkip {
             categoriesBox.removeAllViews();
             Set<String> activeCats = new LinkedHashSet<>(selectedCategories());
             for (String cat : PodcastSponsorSegments.ALL_CATEGORIES) {
+                if ("poi_highlight".equals(cat)) continue;
                 boolean active = activeCats.contains(cat);
                 Button pill = FeatureSheets.button(activity, active ? (cat + " ✓") : cat, () -> {
                     Set<String> updated = new LinkedHashSet<>(selectedCategories());
@@ -738,14 +962,19 @@ public final class PodcastSponsorSkip {
                 renderLiveState();
             }));
 
-            PodcastSponsorSegments.AppliedSkip lastSkip = TRACKER.lastAppliedSkip();
+            showSubmission(snap);
+
+            PodcastSponsorSegments.AppliedSkip lastSkip = COORDINATOR.lastAppliedSkip();
             if (lastSkip != null && snap.episodeId.equals(lastSkip.episodeId)) {
-                actionsBox.addView(FeatureSheets.button(activity,
-                        "Undo last skip (return to " + PodcastSponsorSegments.formatTimestamp(lastSkip.fromPositionMs) + ")",
-                        () -> {
-                            performUndo();
-                            renderLiveState();
-                        }));
+                String undoLabel = COORDINATOR.hasPendingUndo()
+                        ? "Undoing skip… (awaiting playhead confirmation)"
+                        : ((lastSkip.segment.isHighlight() ? "Undo highlight jump (return to " : "Undo last skip (return to ") + PodcastSponsorSegments.formatTimestamp(lastSkip.fromPositionMs) + ")");
+                Button undoBtn = FeatureSheets.button(activity, undoLabel, () -> {
+                    performUndo();
+                    renderLiveState();
+                });
+                undoBtn.setEnabled(!COORDINATOR.hasPendingUndo());
+                actionsBox.addView(undoBtn);
             }
 
             Optional<List<PodcastSponsorSegments.Segment>> cached = CACHE.getSegments(snap.episodeId, nowMs);
@@ -764,29 +993,32 @@ public final class PodcastSponsorSkip {
             if (usable.isEmpty()) {
                 segmentsBox.addView(FeatureSheets.text(activity,
                         cached.get().isEmpty()
-                                ? "0 segments submitted for this episode."
+                                ? "SponsorBlock has no community segments for this episode yet (HTTP 404 or 0 results). Skip and Jump appear when usable segments exist. Undo appears after Spotify confirms a Skip or Jump."
                                 : "Segments exist, but none match your enabled categories or ±3s episode-duration tolerance.",
                         14));
                 return;
             }
 
             Optional<PodcastSponsorSegments.SkipDecision> activeNow = PodcastSponsorSegments.nextSkip(
-                    posMs, usable, TRACKER.suppressedKeys()
+                    posMs, usable, COORDINATOR.suppressedKeys()
             );
             if (activeNow.isPresent()) {
                 PodcastSponsorSegments.SkipDecision decision = activeNow.get();
                 Button skipActive = FeatureSheets.button(activity,
-                        "Skip active " + decision.segment.category + " -> "
-                                + PodcastSponsorSegments.formatTimestamp(decision.targetPositionMs),
+                        COORDINATOR.hasPendingSkip()
+                                ? "Seeking… (awaiting playhead confirmation)"
+                                : ("Skip active " + decision.segment.category + " -> "
+                                        + PodcastSponsorSegments.formatTimestamp(decision.targetPositionMs)),
                         () -> {
                             performSeek(snap.episodeId, decision, true);
                             renderLiveState();
                         });
+                skipActive.setEnabled(!COORDINATOR.hasPendingSkip());
                 skipActive.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff23634f));
                 actionsBox.addView(skipActive);
             }
 
-            Set<String> suppressed = TRACKER.suppressedKeys();
+            Set<String> suppressed = COORDINATOR.suppressedKeys();
             for (PodcastSponsorSegments.Segment seg : usable) {
                 LinearLayout row = new LinearLayout(activity);
                 row.setPadding(0, FeatureSheets.dp(activity, 4), 0, FeatureSheets.dp(activity, 4));
@@ -795,7 +1027,7 @@ public final class PodcastSponsorSkip {
                 TextView desc = FeatureSheets.text(activity, label, 14);
                 row.addView(desc, new LinearLayout.LayoutParams(0, -2, 1));
                 row.addView(FeatureSheets.button(activity,
-                        "Skip to " + PodcastSponsorSegments.formatTimestamp(seg.endMs),
+                        seg.isHighlight() ? "Jump to Highlight" : "Skip to " + PodcastSponsorSegments.formatTimestamp(seg.endMs),
                         () -> {
                             long currentPos = snap.livePositionMs(System.currentTimeMillis());
                             performSeek(snap.episodeId,

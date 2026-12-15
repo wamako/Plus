@@ -49,10 +49,29 @@ public final class ShufflePlusBridge {
                 plan=engine.collection(args.getString("context"),uris);
             } else throw ShuffleEngine.error("UNSUPPORTED");
             JSONArray tracks=new JSONArray();
-            if(plan.mode.equals("queue")) for(ShuffleEngine.Item track:plan.tracks)
-                tracks.put(new JSONObject().put("uri",track.uri).put("title",track.title).put("artist",track.artist));
-            return new JSONObject().put("ticket",plan.ticket).put("mode",plan.mode).put("count",plan.tracks.size())
-                    .put("expiresInSeconds",120).put("tracks",tracks);
+            JSONObject out=new JSONObject().put("ticket",plan.ticket).put("mode",plan.mode).put("count",plan.tracks.size())
+                    .put("expiresInSeconds",120);
+            if(plan.mode.equals("queue")) {
+                Object cur=NativeBackend.currentFromOptional(plan.snapshot.current);
+                boolean currentPresent=cur!=null;
+                Object rawCurrentUri=cur!=null?NativeBackend.call(cur,"uri"):null;
+                Object rawCurrentUid=cur!=null?NativeBackend.call(cur,"uid"):null;
+                String currentUri=rawCurrentUri==null?"":String.valueOf(rawCurrentUri);
+                String currentUid=rawCurrentUid==null?"":String.valueOf(rawCurrentUid);
+                out.put("currentPresent",currentPresent).put("currentUri",currentUri).put("currentUid",currentUid);
+                for(ShuffleEngine.Item track:plan.tracks) {
+                    Object nt=track.nativeTrack;
+                    Object rawUid=nt!=null?NativeBackend.call(nt,"uid"):null;
+                    String uid=rawUid==null?"":String.valueOf(rawUid);
+                    Object rawProvObj=nt!=null?NativeBackend.call(nt,"provider"):null;
+                    String rawProvider=rawProvObj==null?"":String.valueOf(rawProvObj);
+                    Map<?,?> md=nt!=null?(Map<?,?>)NativeBackend.call(nt,"metadata"):null;
+                    boolean isQueued=(md!=null&&Boolean.parseBoolean(String.valueOf(md.get("is_queued"))))||"queue".equals(rawProvider);
+                    String provider=isQueued?"queue":("autoplay".equals(rawProvider)?"autoplay":("context".equals(rawProvider)||rawProvider.isEmpty()?"context":rawProvider));
+                    tracks.put(new JSONObject().put("uri",track.uri).put("uid",uid).put("isQueued",isQueued).put("provider",provider).put("title",track.title).put("artist",track.artist));
+                }
+            }
+            return out.put("tracks",tracks);
         } catch(JSONException error) { throw ShuffleEngine.error("INPUT"); }
         catch(IllegalStateException error) {
             if(!operation.equals("shuffleplus.apply"))throw error;
@@ -69,12 +88,15 @@ public final class ShufflePlusBridge {
         JSONObject readback() throws Exception {
             ShuffleEngine.Snapshot snap=read();
             Object cur=currentFromOptional(snap.current);
-            String currentUri=cur!=null?String.valueOf(call(cur,"uri")):"";
-            String currentUid=cur!=null?String.valueOf(call(cur,"uid")):"";
+            Object rawCurrentUri=cur!=null?call(cur,"uri"):null;
+            Object rawCurrentUid=cur!=null?call(cur,"uid"):null;
+            String currentUri=rawCurrentUri==null?"":String.valueOf(rawCurrentUri);
+            String currentUid=rawCurrentUid==null?"":String.valueOf(rawCurrentUid);
             JSONArray upcoming=new JSONArray();
             for(ShuffleEngine.Item item:snap.next) {
                 Object nt=item.nativeTrack;
-                String uid=String.valueOf(call(nt,"uid"));
+                Object rawUid=call(nt,"uid");
+                String uid=rawUid==null?"":String.valueOf(rawUid);
                 Object rawProvObj=call(nt,"provider");
                 String rawProvider=rawProvObj==null?"":String.valueOf(rawProvObj);
                 Map<?,?> md=(Map<?,?>)call(nt,"metadata");
@@ -91,6 +113,7 @@ public final class ShufflePlusBridge {
             }
             return new JSONObject()
                     .put("revision",snap.revision)
+                    .put("currentPresent",cur!=null)
                     .put("currentUri",currentUri)
                     .put("currentUid",currentUid)
                     .put("upcoming",upcoming);

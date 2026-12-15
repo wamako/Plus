@@ -41,6 +41,7 @@ export function comparePlannedObservedOrder(planned, observed) {
   if (!rawTracks || !observed || !Array.isArray(observed.upcoming)) {
     return {
       status: "unknown",
+      verificationBasis: "uri",
       reasons: ["Live queue state is unavailable."],
       mode,
       currentMatches: null,
@@ -59,6 +60,8 @@ export function comparePlannedObservedOrder(planned, observed) {
   const plannedRows = rawTracks.map((t, idx) => ({
     position: idx + 1,
     uri: String(t?.uri || ""),
+    uid: typeof t?.uid === "string" ? t.uid : "",
+    isQueued: typeof t?.isQueued === "boolean" ? t.isQueued : null,
     title: String(t?.title || t?.uri || ""),
     artist: String(t?.artist || ""),
     occurrence: Number.isSafeInteger(t?.occurrence) ? t.occurrence : idx,
@@ -69,9 +72,60 @@ export function comparePlannedObservedOrder(planned, observed) {
   const totalExpectedUpcoming = isCollection
     ? Math.max(0, totalPlanned - (expectedCurrent ? 1 : 0))
     : totalPlanned;
-  const currentMatches = isCollection
-    ? (expectedCurrent ? Boolean(observed.currentUri && observed.currentUri === expectedCurrent.uri) : null)
-    : (planned?.currentUri ? (observed.currentUri ? observed.currentUri === planned.currentUri : null) : null);
+
+  const hasExplicitCurrentField =
+    Object.prototype.hasOwnProperty.call(observed, "currentUri") ||
+    Object.prototype.hasOwnProperty.call(observed, "currentPresent");
+  const observedCurrentUri =
+    observed.currentPresent === false
+      ? ""
+      : typeof observed.currentUri === "string"
+        ? observed.currentUri
+        : "";
+  const observedCurrentUid =
+    observed.currentPresent === false || !observedCurrentUri
+      ? ""
+      : typeof observed.currentUid === "string"
+        ? observed.currentUid
+        : "";
+  const playbackStopped =
+    observed.currentPresent === false ||
+    (hasExplicitCurrentField && !observedCurrentUri);
+
+  let currentMatches = null;
+  let currentMismatchReason = "";
+  if (isCollection) {
+    if (expectedCurrent) {
+      if (!observedCurrentUri) {
+        currentMatches = false;
+        currentMismatchReason = "Playback is stopped (no active current track in readback).";
+      } else if (observedCurrentUri !== expectedCurrent.uri) {
+        currentMatches = false;
+        currentMismatchReason = "Current track differs from the planned track.";
+      } else {
+        currentMatches = true;
+      }
+    } else if (playbackStopped) {
+      currentMatches = false;
+      currentMismatchReason = "Playback is stopped (no active current track in readback).";
+    }
+  } else if (playbackStopped) {
+    currentMatches = false;
+    currentMismatchReason = "Playback is stopped (no active current track in readback).";
+  } else if (planned?.currentUri) {
+    if (!observedCurrentUri) {
+      currentMatches = false;
+      currentMismatchReason = "Playback is stopped (no active current track in readback).";
+    } else if (observedCurrentUri !== planned.currentUri) {
+      currentMatches = false;
+      currentMismatchReason = "Current track differs from the planned track.";
+    } else if (planned.currentUid && observedCurrentUid && observedCurrentUid !== planned.currentUid) {
+      currentMatches = false;
+      currentMismatchReason = "Current track occurrence changed since the shuffle was applied.";
+    } else {
+      currentMatches = true;
+    }
+  }
 
   const cleanObserved = observed.upcoming
     .filter((item) => item && item.uri !== "spotify:delimiter" && item.uri !== "spotify:meta:delimiter")
@@ -96,10 +150,24 @@ export function comparePlannedObservedOrder(planned, observed) {
   const autoplayTailCount = tailItems.filter((item) => item.provider === "autoplay").length;
   const extraNonAutoplayTailCount = tailItems.length - autoplayTailCount;
 
+  const upcomingWindowHasUids =
+    !isCollection &&
+    expectedUpcoming.slice(0, windowSize).every((item) => Boolean(item.uid)) &&
+    windowItems.every((item) => Boolean(item.uid));
+  const itemsMatch = (planItem, obsItem) => {
+    if (!planItem || !obsItem || planItem.uri !== obsItem.uri) return false;
+    if (upcomingWindowHasUids && planItem.uid && obsItem.uid) {
+      return planItem.uid === obsItem.uid;
+    }
+    return true;
+  };
+  const itemIdentityKey = (item) =>
+    upcomingWindowHasUids && item?.uid ? `${item.uri}#${item.uid}` : item?.uri || "";
+
   let matchingPrefixCount = 0;
   while (
     matchingPrefixCount < windowSize &&
-    windowItems[matchingPrefixCount].uri === expectedUpcoming[matchingPrefixCount].uri
+    itemsMatch(expectedUpcoming[matchingPrefixCount], windowItems[matchingPrefixCount])
   ) {
     matchingPrefixCount++;
   }
@@ -111,14 +179,14 @@ export function comparePlannedObservedOrder(planned, observed) {
 
   for (let obsIdx = 0; obsIdx < windowItems.length; obsIdx++) {
     const obsItem = windowItems[obsIdx];
-    if (planCursor < expectedUpcoming.length && expectedUpcoming[planCursor].uri === obsItem.uri) {
+    if (planCursor < expectedUpcoming.length && itemsMatch(expectedUpcoming[planCursor], obsItem)) {
       planCursor++;
       continue;
     }
     let matchIdx = -1;
     const maxSearch = Math.min(expectedUpcoming.length, planCursor + LOOKAHEAD);
     for (let k = planCursor + 1; k < maxSearch; k++) {
-      if (expectedUpcoming[k].uri === obsItem.uri) {
+      if (itemsMatch(expectedUpcoming[k], obsItem)) {
         matchIdx = k;
         break;
       }
@@ -126,13 +194,13 @@ export function comparePlannedObservedOrder(planned, observed) {
     if (matchIdx > planCursor) {
       const remainingObsCounts = new Map();
       for (let r = obsIdx + 1; r < windowItems.length; r++) {
-        const u = windowItems[r].uri;
-        remainingObsCounts.set(u, (remainingObsCounts.get(u) || 0) + 1);
+        const key = itemIdentityKey(windowItems[r]);
+        remainingObsCounts.set(key, (remainingObsCounts.get(key) || 0) + 1);
       }
       let allMissingFromRemaining = true;
       for (let s = planCursor; s < matchIdx; s++) {
-        const candUri = expectedUpcoming[s].uri;
-        if ((remainingObsCounts.get(candUri) || 0) > 0) {
+        const candKey = itemIdentityKey(expectedUpcoming[s]);
+        if ((remainingObsCounts.get(candKey) || 0) > 0) {
           allMissingFromRemaining = false;
           break;
         }
@@ -156,8 +224,22 @@ export function comparePlannedObservedOrder(planned, observed) {
   }
 
   const unverifiedTailCount = Math.max(0, totalExpectedUpcoming - Math.max(windowSize, planCursor));
+  const currentHasOccurrenceUid = Boolean(
+    !isCollection &&
+      (!planned?.currentUri || (planned.currentUid && observedCurrentUid && planned.currentUid === observedCurrentUid)),
+  );
+  const verificationBasis =
+    !isCollection &&
+    upcomingWindowHasUids &&
+    currentHasOccurrenceUid &&
+    unverifiedTailCount === 0
+      ? "occurrence"
+      : "uri";
+
   const reasons = [];
-  if (currentMatches === false) reasons.push("Current track differs from the planned track.");
+  if (currentMatches === false) {
+    reasons.push(currentMismatchReason || "Current track differs from the planned track.");
+  }
   if (skipped.length > 0) reasons.push(`${skipped.length} planned song${skipped.length === 1 ? "" : "s"} skipped in observed window.`);
   if (unexpected.length > 0) reasons.push(`${unexpected.length} unexpected or reordered song${unexpected.length === 1 ? "" : "s"} observed.`);
   if (totalExpectedUpcoming > 0 && windowSize === 0) reasons.push("Spotify exposed zero upcoming songs for verification.");
@@ -176,6 +258,7 @@ export function comparePlannedObservedOrder(planned, observed) {
 
   return {
     status: confirmed ? "confirmed" : "partial",
+    verificationBasis,
     reasons,
     mode,
     currentMatches,
@@ -295,8 +378,35 @@ export class ShuffleClient {
     if (!Array.isArray(value?.tracks)) throw new Error("The queue preview was incomplete.");
     this.validate(value, value.tracks.length, "queue");
     value.tracks.forEach(t => idFromUri(t.uri, "track"));
+    const hasSectionFlags = value.tracks.every((t) => typeof t?.isQueued === "boolean");
+    const queuedSlots = hasSectionFlags ? value.tracks.filter((t) => t.isQueued === true).length : null;
+    const originalTracks = value.tracks.map((t, i) => ({
+      ...t,
+      uid: typeof t?.uid === "string" ? t.uid : "",
+      ...(typeof t?.isQueued === "boolean" ? { isQueued: t.isQueued } : {}),
+      occurrence: Number.isSafeInteger(t?.occurrence) ? t.occurrence : i,
+    }));
     const order = permutation(value.tracks.length, rng);
-    return { ...value, originalTracks: value.tracks.map((t, i) => ({ ...t, occurrence: Number.isSafeInteger(t?.occurrence) ? t.occurrence : i })), order, tracks: order.map(i => value.tracks[i]), used: false };
+    const shuffledTracks = order.map((srcIdx, outIdx) => {
+      const src = originalTracks[srcIdx];
+      return {
+        ...src,
+        ...(queuedSlots !== null ? { isQueued: outIdx < queuedSlots } : {}),
+      };
+    });
+    return {
+      ...value,
+      snapshotCurrentPresent:
+        typeof value.currentPresent === "boolean"
+          ? value.currentPresent
+          : Boolean(typeof value.currentUri === "string" && value.currentUri),
+      snapshotCurrentUri: typeof value.currentUri === "string" && value.currentUri ? value.currentUri : null,
+      snapshotCurrentUid: typeof value.currentUid === "string" ? value.currentUid : "",
+      originalTracks,
+      order,
+      tracks: shuffledTracks,
+      used: false,
+    };
   }
   async collection(tracks, context, job) {
     await this.capabilities(job);
@@ -322,33 +432,48 @@ export class ShuffleClient {
     if (!record || !Array.isArray(record.plannedTracks)) {
       throw new Error("Apply a shuffle first to inspect planned and observed order.");
     }
-    let currentUri = null;
-    try {
-      currentUri = this.api.Player?.getState?.()?.trackUri || this.api.Player?.getCurrentTrack?.()?.uri || null;
-    } catch {}
-    let upcoming = null;
+    let observedSnapshot = null;
     if (typeof this.api.ShufflePlus?.readback === "function") {
       try {
         const snap = await this.api.ShufflePlus.readback();
         check(job);
-        if (Array.isArray(snap?.upcoming)) {
-          if (typeof snap.currentUri === "string" && snap.currentUri) {
-            currentUri = snap.currentUri;
-          }
-          upcoming = snap.upcoming;
+        if (snap && Array.isArray(snap.upcoming)) {
+          const currentPresent =
+            snap.currentPresent === false
+              ? false
+              : Boolean(typeof snap.currentUri === "string" && snap.currentUri);
+          observedSnapshot = {
+            currentPresent,
+            currentUri: currentPresent && typeof snap.currentUri === "string" ? snap.currentUri : "",
+            currentUid: currentPresent && typeof snap.currentUid === "string" ? snap.currentUid : "",
+            upcoming: snap.upcoming,
+          };
         }
       } catch {
-        upcoming = null;
+        observedSnapshot = null;
       }
+      return comparePlannedObservedOrder(
+        {
+          mode: record.mode,
+          currentUri: record.capturedCurrentUri,
+          currentUid: record.capturedCurrentUid,
+          tracks: record.plannedTracks,
+          totalPlannedCount: record.totalPlannedCount,
+        },
+        observedSnapshot,
+      );
     }
+
     const hasQueueGet = typeof this.api.Queue?.get === "function";
     const hasUpNextGet = typeof this.api.UpNext?.get === "function";
-    if (!upcoming && (hasQueueGet || hasUpNextGet)) {
+    if (hasQueueGet || hasUpNextGet) {
       try {
         const qSnap = hasQueueGet ? this.api.Queue.get() : null;
         const uSnap = hasUpNextGet ? this.api.UpNext.get() : null;
         if (qSnap || uSnap) {
-          if (!currentUri) currentUri = uSnap?.current?.uri || qSnap?.current?.uri || null;
+          const fallbackCurrent = uSnap?.current || qSnap?.current || null;
+          const fallbackCurrentUri = typeof fallbackCurrent?.uri === "string" ? fallbackCurrent.uri : "";
+          const fallbackCurrentUid = typeof fallbackCurrent?.uid === "string" ? fallbackCurrent.uid : "";
           const combined = [];
           const seenUids = new Set();
           for (const item of qSnap?.next || []) {
@@ -359,30 +484,51 @@ export class ShuffleClient {
           for (const item of uSnap?.next || []) {
             if (!item?.uri) continue;
             if (item.uid && seenUids.has(item.uid)) continue;
-            combined.push({ ...item, isQueued: Boolean(item.metadata?.is_queued === "true"), provider: item.provider || "context" });
+            combined.push({
+              ...item,
+              isQueued: Boolean(item.metadata?.is_queued === "true"),
+              provider: item.provider || "context",
+            });
           }
-          upcoming = combined;
+          observedSnapshot = {
+            currentPresent: Boolean(fallbackCurrentUri),
+            currentUri: fallbackCurrentUri,
+            currentUid: fallbackCurrentUid,
+            upcoming: combined,
+          };
         }
       } catch {
-        upcoming = null;
+        observedSnapshot = null;
       }
-    } else if (!upcoming && record.mode === "queue" && typeof this.api.ShufflePlus?.previewQueue === "function") {
+    } else if (record.mode === "queue" && typeof this.api.ShufflePlus?.previewQueue === "function") {
       try {
         const snap = await this.api.ShufflePlus.previewQueue();
         check(job);
-        if (Array.isArray(snap?.tracks)) upcoming = snap.tracks;
+        if (Array.isArray(snap?.tracks)) {
+          const currentPresent =
+            snap.currentPresent === false
+              ? false
+              : Boolean(typeof snap.currentUri === "string" && snap.currentUri);
+          observedSnapshot = {
+            currentPresent,
+            currentUri: currentPresent && typeof snap.currentUri === "string" ? snap.currentUri : "",
+            currentUid: currentPresent && typeof snap.currentUid === "string" ? snap.currentUid : "",
+            upcoming: snap.tracks,
+          };
+        }
       } catch {
-        upcoming = null;
+        observedSnapshot = null;
       }
     }
     return comparePlannedObservedOrder(
       {
         mode: record.mode,
         currentUri: record.capturedCurrentUri,
+        currentUid: record.capturedCurrentUid,
         tracks: record.plannedTracks,
         totalPlannedCount: record.totalPlannedCount,
       },
-      upcoming ? { currentUri, upcoming } : null,
+      observedSnapshot,
     );
   }
   async previewUndo(job) {
@@ -400,26 +546,52 @@ export class ShuffleClient {
     if (record.mode !== "queue" || !Array.isArray(record.inverseOrder)) {
       throw new Error("Only upcoming-queue shuffles can be undone in place. Collection shuffles start new playback and do not overwrite active sessions.");
     }
+    const hasRecordedCurrentIdentity =
+      record.capturedCurrentPresent !== false &&
+      typeof record.capturedCurrentUri === "string" &&
+      record.capturedCurrentUri.length > 0 &&
+      typeof record.capturedCurrentUid === "string" &&
+      record.capturedCurrentUid.length > 0;
+    const hasRecordedTrackOccurrences =
+      record.plannedTracks.length > 0 &&
+      record.plannedTracks.every(
+        (t) =>
+          typeof t?.uri === "string" &&
+          t.uri.length > 0 &&
+          typeof t?.uid === "string" &&
+          t.uid.length > 0 &&
+          typeof t?.isQueued === "boolean",
+      );
+    if (!hasRecordedCurrentIdentity || !hasRecordedTrackOccurrences) {
+      throw new Error("The saved shuffle record lacks occurrence identities needed to undo safely. Load a new queue preview instead.");
+    }
+
     await this.capabilities(job);
-    let liveCurrent = null;
-    let liveUid = "";
-    let playerStateChecked = false;
-    if (typeof this.api.Player?.getState === "function") {
+
+    if (this.api.Player !== undefined) {
+      if (typeof this.api.Player?.getState !== "function") {
+        throw new Error("Playback state is unavailable. Undo was blocked.");
+      }
+      let pState;
       try {
-        const pState = this.api.Player.getState();
-        playerStateChecked = Boolean(pState && typeof pState === "object");
-        liveCurrent = pState?.trackUri || null;
-        liveUid = typeof pState?.uid === "string" ? pState.uid : "";
-      } catch {}
+        pState = this.api.Player.getState();
+      } catch {
+        throw new Error("Playback state could not be read. Undo was blocked.");
+      }
+      if (!pState || typeof pState !== "object") {
+        throw new Error("Playback state could not be read. Undo was blocked.");
+      }
+      if (typeof pState.trackUri !== "string" || !pState.trackUri) {
+        throw new Error("Playback is stopped. Undo was blocked so external changes are not overwritten.");
+      }
+      if (
+        pState.trackUri !== record.capturedCurrentUri ||
+        (typeof pState.uid === "string" && pState.uid.length > 0 && pState.uid !== record.capturedCurrentUid)
+      ) {
+        throw new Error("Playback advanced or changed externally since the last queue shuffle. Undo was blocked so external changes are not overwritten.");
+      }
     }
-    if (
-      playerStateChecked &&
-      record.capturedCurrentUri &&
-      (liveCurrent !== record.capturedCurrentUri ||
-        (record.capturedCurrentUid && liveUid !== record.capturedCurrentUid))
-    ) {
-      throw new Error("Playback advanced or changed externally since the last queue shuffle. Undo was blocked so external changes are not overwritten.");
-    }
+
     let live;
     try {
       live = await this.api.ShufflePlus.previewQueue();
@@ -429,19 +601,56 @@ export class ShuffleClient {
     check(job);
     if (!Array.isArray(live?.tracks)) throw new Error("The queue preview was incomplete.");
     this.validate(live, live.tracks.length, "queue");
+
+    if (
+      live.currentPresent !== true ||
+      typeof live.currentUri !== "string" ||
+      !live.currentUri ||
+      typeof live.currentUid !== "string" ||
+      !live.currentUid
+    ) {
+      throw new Error("Playback is stopped or playback state is missing from the native queue snapshot. Undo was blocked.");
+    }
+    if (live.currentUri !== record.capturedCurrentUri || live.currentUid !== record.capturedCurrentUid) {
+      throw new Error("Playback advanced or changed externally since the last queue shuffle. Undo was blocked so external changes are not overwritten.");
+    }
     if (
       live.tracks.length !== record.plannedTracks.length ||
-      live.tracks.some((t, idx) => t?.uri !== record.plannedTracks[idx]?.uri)
+      live.tracks.some((t, idx) => {
+        const expected = record.plannedTracks[idx];
+        return (
+          !t ||
+          typeof t.uid !== "string" ||
+          !t.uid ||
+          typeof t.isQueued !== "boolean" ||
+          t.uri !== expected.uri ||
+          t.uid !== expected.uid ||
+          t.isQueued !== expected.isQueued
+        );
+      })
     ) {
       throw new Error("The upcoming queue changed externally since the last shuffle. Undo was blocked so external changes are not overwritten.");
     }
     live.tracks.forEach((t) => idFromUri(t.uri, "track"));
     const order = [...record.inverseOrder];
+    const queuedSlots = live.tracks.filter((t) => t.isQueued === true).length;
+    const originalTracks = live.tracks.map((t, i) => ({
+      ...t,
+      uid: t.uid,
+      isQueued: t.isQueued,
+      occurrence: i,
+    }));
     return {
       ...live,
-      originalTracks: live.tracks.map((t, i) => ({ ...t, occurrence: i })),
+      snapshotCurrentPresent: true,
+      snapshotCurrentUri: live.currentUri,
+      snapshotCurrentUid: live.currentUid,
+      originalTracks,
       order,
-      tracks: order.map((i) => live.tracks[i]),
+      tracks: order.map((srcIdx, outIdx) => ({
+        ...originalTracks[srcIdx],
+        isQueued: outIdx < queuedSlots,
+      })),
       isUndo: true,
       undoOperationId: record.operationId,
       used: false,
@@ -457,13 +666,21 @@ export class ShuffleClient {
     if (this.needsReview()) throw new Error("Inspect the previous shuffle's playback and acknowledge it before starting another.");
     if (plan.used) throw new Error("This confirmation was already used. Load a new preview.");
     plan.used = true;
+    const hasPlanSnapshotCurrent =
+      plan.mode === "queue" &&
+      (typeof plan.snapshotCurrentPresent === "boolean" || typeof plan.snapshotCurrentUri === "string");
+    let capturedCurrentPresent = false;
     let capturedCurrentUri = null;
     let capturedCurrentUid = "";
-    try {
-      const pState = this.api.Player?.getState?.();
-      capturedCurrentUri = pState?.trackUri || null;
-      capturedCurrentUid = typeof pState?.uid === "string" ? pState.uid : "";
-    } catch {}
+    if (hasPlanSnapshotCurrent) {
+      capturedCurrentPresent = Boolean(plan.snapshotCurrentPresent && plan.snapshotCurrentUri);
+      capturedCurrentUri = capturedCurrentPresent ? plan.snapshotCurrentUri : null;
+      capturedCurrentUid =
+        capturedCurrentPresent && typeof plan.snapshotCurrentUid === "string" ? plan.snapshotCurrentUid : "";
+    } else if (plan.mode === "collection") {
+      capturedCurrentUri = plan.tracks?.[0]?.uri || null;
+      capturedCurrentPresent = Boolean(capturedCurrentUri);
+    }
     const journal = beginJournal(this.api.Platform.Storage,
       { ticket: plan.ticket, mode: plan.mode, requested: plan.count, phase: "pending", startedAt: Date.now() }, JOURNAL);
     try {
@@ -475,6 +692,8 @@ export class ShuffleClient {
       try {
         const compact = (t, i, keepLabels = true) => ({
           uri: String(t?.uri || ""),
+          ...(typeof t?.uid === "string" && t.uid ? { uid: t.uid } : {}),
+          ...(typeof t?.isQueued === "boolean" ? { isQueued: t.isQueued } : {}),
           ...(keepLabels ? {
             title: String(t?.title || t?.uri || "").slice(0, 180),
             artist: String(t?.artist || "").slice(0, 140),
@@ -484,11 +703,12 @@ export class ShuffleClient {
         const keepLabels = (plan.tracks?.length || 0) <= 1000;
         if (plan.isUndo) {
           this.api.Platform.Storage.set(HISTORY_KEY, {
-            version: 1,
+            version: 2,
             operationId: journal.operationId,
             undoneOperationId: plan.undoOperationId || "",
             mode: "queue",
             recordedAt: journal.startedAt,
+            capturedCurrentPresent,
             capturedCurrentUri,
             capturedCurrentUid,
             totalPlannedCount: plan.count,
@@ -511,12 +731,13 @@ export class ShuffleClient {
                   : idx,
               }));
           this.api.Platform.Storage.set(HISTORY_KEY, {
-            version: 1,
+            version: 2,
             operationId: journal.operationId,
             mode: plan.mode,
             recordedAt: journal.startedAt,
-            capturedCurrentUri: plan.mode === "collection" ? (plan.tracks?.[0]?.uri || null) : capturedCurrentUri,
-            capturedCurrentUid: plan.mode === "collection" ? "" : capturedCurrentUid,
+            capturedCurrentPresent,
+            capturedCurrentUri,
+            capturedCurrentUid,
             totalPlannedCount: plan.count,
             plannedTracks: plannedSlice.map((t, i) => compact(t, i, keepLabels)),
             originalTracks: sourceOriginal ? sourceOriginal.map((t, i) => compact(t, i, keepLabels)) : null,

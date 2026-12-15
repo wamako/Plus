@@ -327,3 +327,321 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
     registry.unregisterScript("com.wamako.bookmarksplus");
   }
 });
+
+test("Mounted cross-extension discovery prefs: Queue & Bookmarks+ artist exclusions refresh an already-open Playlist Plus view, Shuffle+ honors saved shared artist cap, and unload cleans up", async () => {
+  const storage = new Map();
+  const errors = [];
+  const playlistUri = "spotify:playlist:1111111111111111111111";
+  const trackRick = {
+    uri: "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+    title: "Never Gonna Give You Up",
+    artist: "Rick Astley",
+    artists: [{ name: "Rick Astley", uri: "spotify:artist:0gxyHStUsqpMadRV0Di1Qt" }],
+    album: { title: "Whenever You Need Somebody", date: "1987-11-16" },
+    durationMs: 213000,
+    explicit: false,
+  };
+  const trackDaft1 = {
+    uri: "spotify:track:1111111111111111111112",
+    title: "One More Time",
+    artist: "Daft Punk",
+    artists: [{ name: "Daft Punk", uri: "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi" }],
+    album: { title: "Discovery", date: "2001-03-12" },
+    durationMs: 320000,
+    explicit: false,
+  };
+  const trackDaft2 = {
+    uri: "spotify:track:1111111111111111111113",
+    title: "Digital Love",
+    artist: "Daft Punk",
+    artists: [{ name: "Daft Punk", uri: "spotify:artist:4tZwfgrHOc3mvqYlEYSvVi" }],
+    album: { title: "Discovery", date: "2001-03-12" },
+    durationMs: 301000,
+    explicit: false,
+  };
+  const trackMap = new Map([
+    [trackRick.uri, trackRick],
+    [trackDaft1.uri, trackDaft1],
+    [trackDaft2.uri, trackDaft2],
+  ]);
+
+  // Mirror StorageHook.resolvePrefsName: @suite/* keys share "com.wamako.suite" across com.wamako.* extensions
+  const resolveStoreKey = (scriptId, key) =>
+    scriptId.startsWith("com.wamako.") && String(key).startsWith("@suite/")
+      ? `com.wamako.suite:${key}`
+      : `${scriptId}:${key}`;
+
+  // Pre-seed shared discovery prefs with maxPerArtist = 1 before loading Shuffle+
+  storage.set("com.wamako.suite:@suite/discovery-prefs-v1", {
+    version: 1,
+    explicitFilter: "off",
+    excludedVersionPresets: {},
+    excludedArtists: {},
+    maxPerArtist: 1,
+    respectSmartSkipBans: true,
+  });
+
+  const logger = {
+    child() {
+      return this;
+    },
+    info() {},
+    warn() {},
+    error(...args) {
+      errors.push(args);
+    },
+  };
+  const registry = new ScriptRegistry(logger, (...args) => errors.push(args));
+  const ui = new UITargetRegistry({
+    async request(op) {
+      if (op === "ui.inspect") {
+        return { name: "nowPlaying.page", available: true, operations: ["replace", "overlay"], instances: 0, conflicts: [] };
+      }
+      return {};
+    },
+    registerSurface() {},
+    unregisterSurface() {},
+    report(_owner, err) {
+      errors.push(["ui.report", err]);
+    },
+  });
+
+  const runtime = {
+    registry,
+    getHostVersion: () => "9.2.0-test",
+    verifyInstalledExtensionIntegrity: () => "unverified",
+    ui,
+    platformData: { clientVersion: "9.2.0.2053", osName: "Android", osVersion: "17", sdkVersion: 37 },
+    session: { accessToken: "test-token" },
+    storageGet: (s, k) => {
+      const sk = resolveStoreKey(s, k);
+      return storage.has(sk) ? structuredClone(storage.get(sk)) : null;
+    },
+    storageSet: (s, k, v) => storage.set(resolveStoreKey(s, k), structuredClone(v)),
+    storageRemove: (s, k) => storage.delete(resolveStoreKey(s, k)),
+    registerSideDrawer() {},
+    registerContextMenu() {},
+    createWorkletContext: () => true,
+    createAnimationAdapter: () => ({}),
+    disposeWorkletContext() {},
+    unregisterScript: (s) => registry.unregisterScript(s),
+    logScript(_s, level, args) {
+      if (level === "error") errors.push(args);
+    },
+    callApiSync(op) {
+      if (op === "player.state") {
+        return {
+          trackUri: trackRick.uri,
+          contextUri: playlistUri,
+          isPlaying: true,
+          isPaused: false,
+          positionMs: 12000,
+        };
+      }
+      if (op === "player.currentTrack") return trackRick;
+      if (op === "player.progress") return 12000;
+      if (op === "queue.get") return { next: [] };
+      if (op === "upNext.get") return { current: { uri: trackRick.uri }, next: [] };
+      if (op === "clipboard.write") return null;
+      throw new Error(`Unexpected sync API: ${op}`);
+    },
+    async requestApi(op) {
+      if (op === "shuffleplus.capabilities") {
+        return {
+          version: 1,
+          host: 25,
+          queueRevision: "observer-initial-cas",
+          queueEntryProvider: "native-factory-default",
+          observerReadiness: "await-initial-state",
+          collectionVerification: "provider-aware-autoplay",
+          collectionMode: "first-track-explicit-queue",
+          route: "native-play-and-setqueue",
+          queueMode: "native-editor-options",
+          playerReady: true,
+          limit: 10000,
+        };
+      }
+      if (op === "liked.capabilities") {
+        return { version: 1, contextRead: false, collectionRead: false, extendedMetadataBatch: false };
+      }
+      if (op === "artist.get") {
+        return { name: "Artist", genre: ["synthpop"] };
+      }
+      if (op === "playlists.get") {
+        return {
+          uri: playlistUri,
+          name: "Test Mix",
+          total: 3,
+          items: [{ uri: trackRick.uri }, { uri: trackDaft1.uri }, { uri: trackDaft2.uri }],
+        };
+      }
+      if (op === "library.list") return { items: [], total: 0 };
+      throw new Error(`Unexpected async API: ${op}`);
+    },
+    async getTrack(u) {
+      return trackMap.get(u) || trackRick;
+    },
+    getCurrentTrack: () => trackRick,
+    getProgress: () => 12000,
+    closeSurface: (s) => {
+      registry.unmountSurface(s, "sideDrawer");
+      return true;
+    },
+    navigate: () => true,
+    sendCommand() {},
+    toast() {},
+    navigateBack() {},
+  };
+
+  const webItems = [trackRick, trackDaft1, trackDaft2].map((t, i) => ({
+    added_at: `2026-01-0${i + 1}T00:00:00Z`,
+    track: {
+      uri: t.uri,
+      name: t.title,
+      artists: t.artists,
+      album: { name: t.album.title, release_date: t.album.date },
+      duration_ms: t.durationMs,
+      explicit: false,
+    },
+  }));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    const body = u.includes("/artists")
+      ? { artists: [{ id: "0gxyHStUsqpMadRV0Di1Qt", genres: ["pop"] }, { id: "4tZwfgrHOc3mvqYlEYSvVi", genres: ["french house"] }], genres: ["pop"] }
+      : {
+          name: "Test Mix",
+          total: webItems.length,
+          next: null,
+          items: webItems,
+          tracks: { total: webItems.length, next: null, items: webItems },
+        };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => body,
+    };
+  };
+
+  const loader = new ScriptLoader(runtime, logger);
+  const surfaceTrees = new Map();
+  for (const sid of ["playlistSurface", "bookmarksSurface", "shuffleSurface"]) {
+    setCommitListener(sid, () => {
+      for (const mounted of registry.mountedSurfaces.values()) {
+        if (mounted.surfaceId === sid) {
+          surfaceTrees.set(sid, mounted.root.getTree());
+        }
+      }
+    });
+  }
+  const readSurface = (sid) => {
+    for (const mounted of registry.mountedSurfaces.values()) {
+      if (mounted.surfaceId === sid) {
+        const t = mounted.root.getTree();
+        surfaceTrees.set(sid, t);
+        return text(t);
+      }
+    }
+    return text(surfaceTrees.get(sid));
+  };
+  const findButton = (sid, label) =>
+    nodes(surfaceTrees.get(sid)).find((n) => n.props?.onPress?.id && text(n) === label);
+  const pressOn = (sid, label) => {
+    readSurface(sid);
+    const b = findButton(sid, label);
+    assert.ok(b, `Missing button '${label}' on ${sid} (text: ${readSurface(sid).slice(0, 300)})`);
+    dispatchReactEvent(b.props.onPress.id, { surfaceId: sid });
+  };
+  const waitUntil = async (predicate, label) => {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await delay();
+    }
+    assert.fail(`Timed out waiting for ${label}`);
+  };
+
+  try {
+    loader.loadScript(path.join(root, "build/SpotifyPlus-Local-Extensions/playlist-plus"), "user");
+    loader.loadScript(path.join(root, "build/SpotifyPlus-Local-Extensions/bookmarks-plus"), "user");
+    loader.loadScript(path.join(root, "build/SpotifyPlus-ShufflePlus/shuffle-plus"), "user");
+
+    const drawerByScript = new Map();
+    for (const entry of registry.getSideDrawerItems().values()) {
+      drawerByScript.set(entry.scriptId, entry);
+    }
+
+    // 1. Mount Playlist Plus AND Queue & Bookmarks+ simultaneously in separate surfaces
+    registry.mountSurface(
+      "com.wamako.playlistplus",
+      { id: "playlistSurface", type: "sideDrawer" },
+      drawerByScript.get("com.wamako.playlistplus").item.onClick(),
+    );
+    registry.mountSurface(
+      "com.wamako.bookmarksplus",
+      { id: "bookmarksSurface", type: "sideDrawer" },
+      drawerByScript.get("com.wamako.bookmarksplus").item.onClick(),
+    );
+
+    await waitUntil(() => readSurface("playlistSurface").includes("Load and classify genres"), "Playlist Plus mount");
+    pressOn("playlistSurface", "Load and classify genres");
+    await waitUntil(
+      () =>
+        readSurface("playlistSurface").includes("Never Gonna Give You Up") &&
+        readSurface("playlistSurface").includes("One More Time"),
+      "Playlist Plus loaded tracks",
+    );
+
+    // 2. Save artist exclusion for Rick Astley inside Queue & Bookmarks+ while Playlist Plus stays open!
+    await waitUntil(
+      () => Boolean(readSurface("bookmarksSurface") && findButton("bookmarksSurface", "Exclude Rick Astley from Discovery")),
+      "Queue & Bookmarks+ exclude button",
+    );
+    pressOn("bookmarksSurface", "Exclude Rick Astley from Discovery");
+
+    // 3. Already-open Playlist Plus automatically refreshes and hides Rick Astley while keeping Daft Punk!
+    await waitUntil(
+      () =>
+        !readSurface("playlistSurface").includes("Never Gonna Give You Up") &&
+        readSurface("playlistSurface").includes("One More Time"),
+      "already-open Playlist Plus live refresh after Queue & Bookmarks+ artist exclusion",
+    );
+
+    // 4. Mount Shuffle+ and verify Local Taste Radio honors the saved shared maxPerArtist = 1 (not hardcoded 2!)
+    registry.mountSurface(
+      "com.wamako.shuffleplus",
+      { id: "shuffleSurface", type: "sideDrawer" },
+      drawerByScript.get("com.wamako.shuffleplus").item.onClick(),
+    );
+    await waitUntil(() => readSurface("shuffleSurface").includes("Local Taste Radio"), "Shuffle+ mount");
+    pressOn("shuffleSurface", "Local Taste Radio");
+    await waitUntil(() => readSurface("shuffleSurface").includes("Deterministic radio seed"), "Shuffle+ radio controls");
+    pressOn("shuffleSurface", "Load and shuffle collection");
+    await waitUntil(
+      () => readSurface("shuffleSurface").includes("1 songs loaded"),
+      "Shuffle+ Local Taste Radio enforces saved maxPerArtist=1 + Rick Astley exclusion (1 of 2 Daft Punk songs kept)",
+    );
+    assert.ok(!readSurface("shuffleSurface").includes("Never Gonna Give You Up"));
+
+    // Changing artist cap to 3 in Shuffle+ persists back to @suite/discovery-prefs-v1 and updates preview to 2 Daft Punk songs
+    pressOn("shuffleSurface", "Cap: 3 per artist");
+    await waitUntil(
+      () => readSurface("shuffleSurface").includes("2 songs loaded"),
+      "Shuffle+ artist cap change to 3 updates preview and shared prefs",
+    );
+    assert.equal(storage.get("com.wamako.suite:@suite/discovery-prefs-v1").maxPerArtist, 3);
+  } finally {
+    for (const s of [...registry.getScripts()]) {
+      runtime.unregisterScript(s.manifest.id);
+    }
+    globalThis.fetch = originalFetch;
+  }
+
+  // 5. Verify complete extension cleanup on unload (no leaked scripts, surfaces, cleanup callbacks, or errors)
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(registry.getScripts().length, 0);
+  assert.equal(registry.mountedSurfaces.size, 0);
+  assert.equal(registry.cleanupCallbacks.size, 0);
+  assert.equal(registry.eventHandlers.size, 0);
+  assert.deepEqual(errors, []);
+});

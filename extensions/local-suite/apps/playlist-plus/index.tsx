@@ -1,5 +1,5 @@
 import { LIKED_URI } from "../../shared/liked-songs.mjs";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient, formatLikedLoadTiming } from "../../shared/data.mjs";
@@ -11,12 +11,14 @@ import {
   unknownGenreCount,
 } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
-import { KEYWORD_PRESETS } from "../../shared/smart-skip.mjs";
+import { KEYWORD_PRESETS, SmartSkipStore } from "../../shared/smart-skip.mjs";
 import {
   DiscoveryPrefsStore,
   LOCAL_COLLECTION_IDS,
   LOCAL_COLLECTION_LABELS,
+  matchesDiscoveryFilters,
   projectDiscoveryView,
+  subscribeDiscoveryPrefs,
 } from "../../shared/local-discovery.mjs";
 import {
   Page,
@@ -70,6 +72,20 @@ function App() {
     [metadataRecovery, setMetadataRecovery] = useState<any>(null),
     task = useTask(),
     settings = useGenreSettings();
+  useEffect(
+    () =>
+      subscribeDiscoveryPrefs(S.Platform.Storage, (nextPrefs) => {
+        setRadioArtistCap(String(nextPrefs.maxPerArtist || 2));
+        setDiscoveryTick((n) => n + 1);
+        const skipState = new SmartSkipStore(S.Platform.Storage).readState();
+        setShuffle((prev) =>
+          prev
+            ? prev.filter((t) => matchesDiscoveryFilters(t, nextPrefs, skipState).allowed)
+            : null,
+        );
+      }),
+    [],
+  );
   const hydratedTracks = useMemo(
     () => (data ? statsBridge.hydrateTracks(data.tracks, ratingsStore) : []),
     [data, ratingTick],

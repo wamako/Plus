@@ -48,6 +48,7 @@ function poll() {
     if (!raw?.uri || raw.uri !== state.trackUri) return;
     tracker.sample(
       {
+        uid: typeof (state as any)?.uid === "string" ? (state as any).uid : (typeof (raw as any)?.uid === "string" ? (raw as any).uid : ""),
         track: normalizeTrack({ ...raw, explicit: undefined }),
         positionMs: state.positionMs,
         isPlaying: state.isPlaying,

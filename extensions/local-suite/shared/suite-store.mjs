@@ -108,44 +108,112 @@ export class StatsBridge {
     }
     flushBurstRun(list.length);
 
+    const isSameContinuousOccurrence = (left, right) => {
+      if (!left || !right || left.uri !== right.uri) return false;
+      if (left.occurrenceId && right.occurrenceId) {
+        return left.occurrenceId === right.occurrenceId;
+      }
+      if (left.occurrenceId || right.occurrenceId) return false;
+      if (left.uid && right.uid && left.uid !== right.uid) return false;
+      if (left.play) return false;
+      if (
+        typeof left.endPositionMs === "number" &&
+        typeof right.startPositionMs === "number"
+      ) {
+        const hasMatchingUid = Boolean(left.uid && right.uid && left.uid === right.uid);
+        const leftEndAt =
+          Number(left.lastSampleAt) ||
+          ((Number(left.startedAt) || 0) + (Number(left.listenedMs) || 0));
+        const rightStartAt = Number(right.startedAt) || 0;
+        if (leftEndAt > 0 && rightStartAt > 0) {
+          const gapMs = rightStartAt - leftEndAt;
+          if (gapMs < 0) return false;
+          if (!hasMatchingUid && gapMs > 15 * 60 * 1000) return false;
+        }
+        if (!hasMatchingUid && (left.endPositionMs < 3000 || right.startPositionMs < 2000)) {
+          return false;
+        }
+        return (
+          Boolean(right.seeked && hasMatchingUid) ||
+          (right.startPositionMs >= Math.max(0, left.endPositionMs - 1500) &&
+            right.startPositionMs <= left.endPositionMs + 2500)
+        );
+      }
+      return false;
+    };
+
     const byUri = new Map();
-    for (let i = 0; i < list.length; i++) {
-      const row = list[i];
-      const uri = row?.uri;
-      if (!uri || !/^spotify:track:/.test(uri)) continue;
-      const ms = Number(row.listenedMs) || 0;
-      const started = Number(row.startedAt) || 0;
+    let i = 0;
+    while (i < list.length) {
+      const first = list[i];
+      const uri = first?.uri;
+      if (!uri || !/^spotify:track:/.test(uri)) {
+        i++;
+        continue;
+      }
+      let endIdx = i;
+      let totalMs = Number(first.listenedMs) || 0;
+      let anyPlay = Boolean(first.play);
+      let anySeeked = Boolean(first.seeked);
+      let anyBurst = burstIndices.has(i);
+      let maxDuration = Number(first.durationMs) || 0;
+      const started = Number(first.startedAt) || 0;
+      let lastActivityAt = Number(first.lastSampleAt) || (started + totalMs);
+      let title = first.title || "";
+      let artist = first.artist || "";
+
+      while (endIdx + 1 < list.length && isSameContinuousOccurrence(list[endIdx], list[endIdx + 1])) {
+        endIdx++;
+        const seg = list[endIdx];
+        const segMs = Number(seg.listenedMs) || 0;
+        const segStart = Number(seg.startedAt) || 0;
+        totalMs += segMs;
+        if (seg.play) anyPlay = true;
+        if (seg.seeked) anySeeked = true;
+        if (burstIndices.has(endIdx)) anyBurst = true;
+        const segDur = Number(seg.durationMs) || 0;
+        if (segDur > maxDuration) maxDuration = segDur;
+        const segEnd = Number(seg.lastSampleAt) || (segStart + segMs);
+        if (segEnd > lastActivityAt) lastActivityAt = segEnd;
+        if (!title && seg.title) title = seg.title;
+        if (!artist && seg.artist) artist = seg.artist;
+      }
+
+      const qualifiesAsPlay =
+        anyPlay ||
+        totalMs >= 30000 ||
+        (maxDuration > 0 && totalMs >= maxDuration * 0.9);
+
       const prev = byUri.get(uri) || {
         uri,
-        title: row.title || "",
-        artist: row.artist || "",
+        title,
+        artist,
         count: 0,
         skipCount: 0,
         lastPlayed: 0,
         listenedMs: 0,
       };
-      if (row.play) {
+      if (qualifiesAsPlay) {
         prev.count += 1;
         if (started > prev.lastPlayed) prev.lastPlayed = started;
       } else {
         const isCompletedSession =
-          i < list.length - 1 || (started > 0 && nowMs - (started + ms) > 60000);
-        const splitSameTrack = i < list.length - 1 && list[i + 1]?.uri === uri;
+          endIdx < list.length - 1 || (started > 0 && nowMs - lastActivityAt > 60000);
         if (
           isCompletedSession &&
-          !splitSameTrack &&
-          !row.seeked &&
-          ms < 30000 &&
-          !burstIndices.has(i)
+          !anySeeked &&
+          totalMs < 30000 &&
+          !anyBurst
         ) {
           prev.skipCount += 1;
         }
       }
-      prev.listenedMs += ms;
-      if (!prev.lastPlayed && started > 0 && row.play) prev.lastPlayed = started;
-      if (!prev.title && row.title) prev.title = row.title;
-      if (!prev.artist && row.artist) prev.artist = row.artist;
+      prev.listenedMs += totalMs;
+      if (!prev.lastPlayed && started > 0 && qualifiesAsPlay) prev.lastPlayed = started;
+      if (!prev.title && title) prev.title = title;
+      if (!prev.artist && artist) prev.artist = artist;
       byUri.set(uri, prev);
+      i = endIdx + 1;
     }
     const sorted = [...byUri.values()]
       .sort((a, b) => b.count - a.count || b.skipCount - a.skipCount || b.lastPlayed - a.lastPlayed)

@@ -115,6 +115,19 @@ Each item is an independent review slice with its focused tests green before mov
 34. Run full package/emulator/device acceptance and record evidence per feature, not as a single app-wide compatibility claim.
 35. Keep two research spikes out of production controls until proven: Spotify-only timer fade with volume restore/output-route behavior; stable audio-session access for EQ/DSP/per-device profiles.
 
+### Phase 5 priority — Beautiful Lyrics word timing
+
+**Reported issue:** On Spotify 9.2.0.2053, Beautiful Lyrics 1.0.0 shows line-level highlighting for “Red Water” even with automatic generation enabled. The prior chat reports the message “Spotify cached audio request is unavailable” and that only Split Lyrics was available in the observed menu. The cloud session did not inspect the phone or establish the cause; matching version labels do not prove identical installed and repository builds. Treat the audio failure as a reproduction target, not a confirmed root cause. Word/syllable timing improvements are medium confidence; a fix for Spotify cached-audio access is a research gate until a supported path is demonstrated.
+
+Complete this investigation at the start of Phase 5, before adding providers (items 20–23):
+
+1. Identify the actual installed patched APK/module and active Beautiful Lyrics extension build; compare their packaged assets and versions with the working-tree build without assuming version labels establish identical code. Preserve existing phone data.
+2. Reproduce on the reported song and other tracks on the S24 Ultra. Record the active lyrics component, source timing type, auto-generation setting, menu availability, generation state and exact error, without recording credentials or private library contents. Distinguish the extension generator from the separate native lyrics UI and manual Split Lyrics editor.
+3. Trace the generator’s Spotify audio request, host capability and error handling. Determine whether failure is track-specific, due to unavailable cached audio, Spotify 9.2 compatibility, or another cause. Review the existing pinned Android extension and retained packaging patches; compare [upstream Beautiful Lyrics](https://github.com/surfbryce/beautiful-lyrics) as design evidence, not as a drop-in Android implementation. Record any access, licensing, privacy, and performance constraints before selecting a solution. Do not bypass playback protections or introduce a download pipeline.
+4. Prefer trustworthy provider-supplied word/syllable timings where available and correctly matched. Investigate supported on-device alignment only when audio access is available; keep line-synced lyrics and manual timing as fallbacks. Do not invent precise word timestamps from line timestamps alone or claim all tracks can be generated.
+5. Expose clear line-synced, word/syllable-synced, generating, and generation-unavailable/error states, with an actionable reason where known. Preserve existing offsets, manual edits, source attribution, cache integrity and cancellation across track changes and app restarts.
+6. Add focused tests for supported and unavailable audio, provider timing, alignment success/failure/cancellation, stale callbacks, manual edit preservation and fallback. On the phone verify several tracks, including the reported song, provider-timed and line-only cases, generation when available, the unavailable-audio message, and generated/manual timing persistence after reopening. Record observed outcomes and limitations in docs/ROADMAP_ACCEPTANCE.md; do not mark generation fixed solely from a successful build or unit tests.
+
 ## 5. **Edge Cases & Verification**
 
 Run in the configured Node 22/Python 3.12/JDK/Android SDK environment with pinned API-2 inputs. These are implementation acceptance commands; this planning task does not run tests or change source.

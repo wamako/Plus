@@ -30,7 +30,7 @@ test('Shuffle+ bundle through real pinned loader: no writes on preview, native a
    if(op==='shuffleplus.capabilities')return {version:1,host:25,queueRevision:"observer-initial-cas",queueEntryProvider:"native-factory-default",observerReadiness:"await-initial-state",collectionVerification:"provider-aware-autoplay",collectionMode:"first-track-explicit-queue",route:"native-play-and-setqueue",queueMode:"native-editor-options",playerReady:true,limit:10000};
    if(op==='shuffleplus.diagnostics')return {host:25,mode:'queue',outcome:'unknown',queueUnchanged:true};
    if(op==='shuffleplus.copyDiagnostics')return true;
-   if(op==='shuffleplus.queue')return {mode:'queue',ticket,count:3,tracks:[1,1,2].map(n=>({uri:uri(n),title:'Song '+n,artist:'Artist'}))};
+   if(op==='shuffleplus.queue')return {mode:'queue',ticket,count:3,currentPresent:true,currentUri:uri(1),currentUid:'cur-uid-1',tracks:[1,1,2].map((n,i)=>({uri:uri(n),uid:'q-uid-'+i,isQueued:false,provider:'context',title:'Song '+n,artist:'Artist'}))};
    if(op==='shuffleplus.prepare'){if(prepareHold)await prepareHold;if(failPrepare)throw new Error(failPrepare);return {mode:'collection',ticket,count:args.uris.length};}
    if(op==='shuffleplus.apply'){if(fail)throw new Error(fail);return {verification:"visible-order",autoplayTailCount:args.order.length===10000?2:0,selectionCompleteInWindow:true,applied:args.order.length}}
    if(op==='album.get')return {uri:args.uri,name:'Album',disc:[{number:1,track:Array.from({length:args.uri===largeAlbum?10000:2},(_,i)=>({gid:(i+1).toString(16).padStart(32,'0')}))}]};

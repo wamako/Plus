@@ -1,17 +1,18 @@
 import { HOST } from "../../shared/build-info.mjs";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient, formatLikedLoadTiming } from "../../shared/data.mjs";
 import { ShuffleClient, shuffleTracks, playbackRange, SHUFFLE_LIMIT } from "../../shared/shuffle.mjs";
 import { applyRecoveredMetadata, smartShuffle, weightedForgottenShuffle } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
-import { projectDiscoveryView } from "../../shared/local-discovery.mjs";
+import { DiscoveryPrefsStore, projectDiscoveryView, subscribeDiscoveryPrefs } from "../../shared/local-discovery.mjs";
 import { LIKED_URI } from "../../shared/liked-songs.mjs";
 import { Page, Label, Field, Button, Choices, Results, useTask, Status, initialUri, currentContext, register, useLikedSource, LikedSongsSource } from "../../shared/ui";
 const dataClient = new DataClient(S), shuffleClient = new ShuffleClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage), statsBridge = new StatsBridge(S.Platform.Storage);
-function orderTracks(list: any[], mode: string, radioSeed = "shuffle-radio-1", artistCap = 2) {
+const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
+function orderTracks(list: any[], mode: string, radioSeed = "shuffle-radio-1", artistCap = discoveryPrefsStore.readState().maxPerArtist) {
   if (mode === "artist") return smartShuffle(list);
   if (mode === "forgotten") return weightedForgottenShuffle(statsBridge.hydrateTracks(list, ratingsStore));
   if (mode === "radio") {
@@ -29,7 +30,7 @@ function App() {
     [data, setData] = useState<any>(null), [tracks, setTracks] = useState<any[]>([]),
     [shuffleMode, setShuffleMode] = useState("fisher"),
     [radioSeed, setRadioSeed] = useState("radio-1"),
-    [artistCap, setArtistCap] = useState("2"),
+    [artistCap, setArtistCap] = useState(() => String(discoveryPrefsStore.readState().maxPerArtist)),
     [orderReadback, setOrderReadback] = useState<any>(null),
     [part, setPart] = useState(0), [rangeSize, setRangeSize] = useState(SHUFFLE_LIMIT), [plan, setPlan] = useState<any>(null),
     [confirmation, setConfirmation] = useState<string | null>(null),
@@ -37,6 +38,31 @@ function App() {
     [metadataBatchSize, setMetadataBatchSize] = useState("50"), batchRef = useRef("50"), [metadataRecovery, setMetadataRecovery] = useState<any>(null),
     task = useTask(), liked = useLikedSource();
   const [previewVersion, setPreviewVersion] = useState(0);
+  const artistCapRef = useRef(artistCap);
+  artistCapRef.current = artistCap;
+  const shuffleModeRef = useRef(shuffleMode);
+  shuffleModeRef.current = shuffleMode;
+  const radioSeedRef = useRef(radioSeed);
+  radioSeedRef.current = radioSeed;
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  useEffect(
+    () =>
+      subscribeDiscoveryPrefs(S.Platform.Storage, (nextPrefs) => {
+        const nextCap = String(nextPrefs.maxPerArtist);
+        artistCapRef.current = nextCap;
+        setArtistCap(nextCap);
+        const curData = dataRef.current;
+        if (curData?.mode === "collection" && curData.tracks?.length && shuffleModeRef.current === "radio") {
+          setPlan(null);
+          setConfirmation(null);
+          setOutcome("");
+          setTracks(orderTracks(curData.tracks, "radio", radioSeedRef.current, nextPrefs.maxPerArtist));
+          setPart(0);
+        }
+      }),
+    [],
+  );
   const range = playbackRange(tracks.length, rangeSize, part),
     selected = data?.mode === "queue" ? tracks : tracks.slice(range.from, range.to),
     needsReview = shuffleClient.needsReview(),
@@ -61,7 +87,7 @@ function App() {
   }
   function clear() { setPlan(null); setConfirmation(null); setOutcome(""); }
   function change(value: string) { input.current = value; setUri(value); clear(); setData(null); setTracks([]); setPart(0); }
-  function load(value = input.current, mode = shuffleMode) {
+  function load(value = input.current, mode = shuffleModeRef.current) {
     clear(); setData(null); setTracks([]); setPart(0);
     task.run(async (job, progress) => {
       await shuffleClient.capabilities(job);
@@ -69,7 +95,7 @@ function App() {
       const publishCollection = (loaded: any) => {
         const snapshot = { ...loaded, mode: "collection" };
         setData(snapshot);
-        setTracks(orderTracks(snapshot.tracks, mode, radioSeed, Number(artistCap)));
+        setTracks(orderTracks(snapshot.tracks, mode, radioSeedRef.current, Number(artistCapRef.current)));
       };
       const source = await dataClient.collection(value, job, progress, {
         username: liked.savedUsername,
@@ -109,7 +135,7 @@ function App() {
     {shuffleClient.previous()?.diagnostics ? <Label muted>{JSON.stringify(shuffleClient.previous().diagnostics)}</Label> : null}
     {lastHistory ? <Button title="Inspect observed playback order" disabled={task.busy} onPress={() => task.run(job => shuffleClient.readbackOrder(job), report => setOrderReadback(report))} /> : null}
     {orderReadback ? <View>
-      <Label muted>{`Readback (${orderReadback.mode}): ${orderReadback.status} · planned ${orderReadback.plannedCount} · matched prefix ${orderReadback.matchingPrefixCount}/${orderReadback.observedWindowCount} · skipped ${orderReadback.skipped.length} · unexpected ${orderReadback.unexpected.length}${orderReadback.autoplayTailCount ? ` · Autoplay tail ${orderReadback.autoplayTailCount}` : ""}`}</Label>
+      <Label muted>{`Readback (${orderReadback.mode}): ${orderReadback.status} (${orderReadback.verificationBasis === "occurrence" ? "occurrence order" : "URI order only"}) · planned ${orderReadback.plannedCount} · matched prefix ${orderReadback.matchingPrefixCount}/${orderReadback.observedWindowCount} · skipped ${orderReadback.skipped.length} · unexpected ${orderReadback.unexpected.length}${orderReadback.autoplayTailCount ? ` · Autoplay tail ${orderReadback.autoplayTailCount}` : ""}`}</Label>
       {orderReadback.reasons?.length ? <Label muted>{orderReadback.reasons.join(" ")}</Label> : null}
       {orderReadback.skipped?.length ? <Label muted>{`Skipped planned positions: ${orderReadback.skipped.slice(0, 6).map((row: any) => `#${row.position} ${row.title}`).join(", ")}${orderReadback.skipped.length > 6 ? "…" : ""}`}</Label> : null}
       {orderReadback.observed?.length ? <Label muted>{`Observed window preview: ${orderReadback.observed.slice(0, 5).map((row: any) => `${row.position}. ${row.title}`).join(" · ")}${orderReadback.observed.length > 5 ? "…" : ""}`}</Label> : null}
@@ -130,10 +156,27 @@ function App() {
     <LikedSongsSource settings={liked} busy={task.busy} onLoad={() => { change(LIKED_URI); load(LIKED_URI); }} />
     <Field label="Playlist or album link / URI" value={uri} onChange={change} />
     <Button title="Use current playing context" disabled={task.busy} onPress={() => change(currentContext())} />
-    <Choices value={shuffleMode} onChange={(mode) => { setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeed, Number(artistCap))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"]]} />
+    <Choices value={shuffleMode} onChange={(mode) => { shuffleModeRef.current = mode; setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeedRef.current, Number(artistCapRef.current))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"]]} />
     {shuffleMode === "radio" ? <View>
       <Field label="Deterministic radio seed" value={radioSeed} onChange={(next) => { setRadioSeed(next); if (data?.mode === "collection" && data.tracks?.length) { clear(); setTracks(orderTracks(data.tracks, "radio", next, Number(artistCap))); setPart(0); } }} />
-      <Choices value={artistCap} onChange={(cap) => { setArtistCap(cap); if (data?.mode === "collection" && data.tracks?.length) { clear(); setTracks(orderTracks(data.tracks, "radio", radioSeed, Number(cap))); setPart(0); } }} items={[["1", "Cap: 1 per artist"], ["2", "Cap: 2 per artist"], ["3", "Cap: 3 per artist"], ["5", "Cap: 5 per artist"]]} />
+      <Choices
+        value={artistCap}
+        onChange={(cap) => {
+          artistCapRef.current = cap;
+          setArtistCap(cap);
+          discoveryPrefsStore.setMaxPerArtist(Number(cap));
+          if (data?.mode === "collection" && data.tracks?.length) {
+            clear();
+            setTracks(orderTracks(data.tracks, "radio", radioSeed, Number(cap)));
+            setPart(0);
+          }
+        }}
+        items={
+          ["1", "2", "3", "5"].includes(artistCap)
+            ? [["1", "Cap: 1 per artist"], ["2", "Cap: 2 per artist"], ["3", "Cap: 3 per artist"], ["5", "Cap: 5 per artist"]]
+            : [[artistCap, `Cap: ${artistCap} per artist`], ["1", "Cap: 1 per artist"], ["2", "Cap: 2 per artist"], ["3", "Cap: 3 per artist"], ["5", "Cap: 5 per artist"]]
+        }
+      />
       <Label muted>Deterministic local radio scores history, likes, playlists, genres, recency and popularity locally with no social endpoint. Shared excluded artists and opt-in filters are respected.</Label>
     </View> : null}
     <Button title="Load and shuffle collection" disabled={task.busy} onPress={() => load()} />

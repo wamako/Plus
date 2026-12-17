@@ -64,7 +64,7 @@ public class LineVocals implements SyncableVocals {
         glowSpring = new Spring(0.0, 0.5, 1.0);
 
         lyricText = new GradientTextView(activity);
-        lyricText.setText(isRomanized ? vocal.romanizedText : vocal.text);
+        lyricText.setText(LyricsPhase3Settings.resolveDisplayText(vocal.text, vocal.romanizedText, isRomanized));
         lyricText.setLineState(true);
 
         lyricText.setTextColor(Color.WHITE);
@@ -77,7 +77,7 @@ public class LineVocals implements SyncableVocals {
         }
 
         lineGradient = prefs.getBoolean("lyric_enable_line_gradient", true);
-        calmerMotion = LyricsPhase3Settings.isCalmerMotion(prefs);
+        calmerMotion = LyricsPhase3Settings.isReducedMotion(activity, prefs);
 
         container.addView(lyricText);
         setToGeneralState(false);

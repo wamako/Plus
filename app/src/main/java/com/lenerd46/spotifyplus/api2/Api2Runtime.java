@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
 public final class Api2Runtime {
-    private static final String LYRICS_SEED_REV = "83238365a1-w3";
+    private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
     private static final String SUITE_SEED_REV = "phase3-discovery-shuffle-0.4.0";
     private static volatile boolean enabled,started;
@@ -97,12 +97,40 @@ public final class Api2Runtime {
         new UiInspectorHook().init(loader,dex);
         new SongChangeHook().init(loader,dex);
         new SleepTimerHook().init(loader,dex);
-        new ComposeHeaderTarget().init(loader,dex);
-        new MenuUITargets().init(loader,dex);
-        new PageUITargets().init(loader,dex);
-        new RegionUITargets().init(loader,dex);
-        new ComposeRegionTargets().init(loader,dex);
+        // Compose renderer hooks are provisional on Spotify 9.2.
+        if (!"9.2.0.2053".equals(Utils.spotifyVersion)) {
+            new ComposeHeaderTarget().init(loader,dex);
+            new MenuUITargets().init(loader,dex);
+            new PageUITargets().init(loader,dex);
+            new RegionUITargets().init(loader,dex);
+            new ComposeRegionTargets().init(loader,dex);
+        }
         com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
+        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);
+        }
+    }
+    private static void logUiPlacementDiagnostics() {
+        String[] placements = {
+            "contextMenu.header", "contextMenu.action", "contextMenu.root", "contextMenu.actions",
+            "navigation.drawer", "navigation.bar", "navigation.item", "queue.page",
+            "home.page", "search.page", "library.page", "playlist.page", "album.page", "artist.page",
+            "artist.discography.page", "settings.page", "profile.page", "miniPlayer.root",
+            "playlist.header", "album.header", "artist.header", "library.header",
+            "playlist.actions", "album.actions", "artist.actions", "search.field", "search.results",
+            "search.filters", "library.filters", "nowPlaying.page", "lyrics.page"
+        };
+        try {
+            for (String placement : placements) {
+                org.json.JSONObject result = (org.json.JSONObject)
+                        com.lenerd.spotifyplus.module.scripting.UITargets.execute(
+                                "ui.inspect", new org.json.JSONObject().put("target", placement));
+                android.util.Log.i("PlusUiPlacement", placement + " available="
+                        + result.getBoolean("available") + " operations=" + result.getJSONArray("operations"));
+            }
+        } catch (Exception error) {
+            android.util.Log.w("PlusUiPlacement", "Inspection failed: " + error.getClass().getSimpleName());
+        }
     }
     private static void start(Activity activity){
         try{

@@ -128,6 +128,18 @@ Complete this investigation at the start of Phase 5, before adding providers (it
 5. Expose clear line-synced, word/syllable-synced, generating, and generation-unavailable/error states, with an actionable reason where known. Preserve existing offsets, manual edits, source attribution, cache integrity and cancellation across track changes and app restarts.
 6. Add focused tests for supported and unavailable audio, provider timing, alignment success/failure/cancellation, stale callbacks, manual edit preservation and fallback. On the phone verify several tracks, including the reported song, provider-timed and line-only cases, generation when available, the unavailable-audio message, and generated/manual timing persistence after reopening. Record observed outcomes and limitations in docs/ROADMAP_ACCEPTANCE.md; do not mark generation fixed solely from a successful build or unit tests.
 
+### Phase 5 follow-up pass — additional lyric sources
+
+After validating the current Phase 5 candidate on the phone:
+
+1. Evaluate AMLL TTML lookup by Spotify track ID, including coverage, recording identity, word timing, duet and background-vocal handling, attribution, and caching.
+2. Review Spotify_lyric's confidence matching, manual correction, and per-source offsets. Add appropriate controls while preserving existing per-track offsets and edits.
+3. Research NetEase, QQ Music, Kugou, and Musixmatch access, licensing, reliability, recording matches, and available timing. Implement a source only after its contract and matching are verified.
+4. Consider floating lyrics as an optional presentation improvement after the main lyrics view and timing pass device acceptance.
+5. Validate local-file alignment on the phone and continue the supported Spotify audio-input investigation. Keep Visualizer generation disabled until the owner changes that decision.
+
+References: [Spotify_lyric](https://github.com/absswds/Spotify_lyric), [MusixMatch-Lyrics](https://github.com/Paxsenix0/MusixMatch-Lyrics), and [FloatingLyrics](https://github.com/thfProjects/FloatingLyrics).
+
 ## 5. **Edge Cases & Verification**
 
 Run in the configured Node 22/Python 3.12/JDK/Android SDK environment with pinned API-2 inputs. These are implementation acceptance commands; this planning task does not run tests or change source.

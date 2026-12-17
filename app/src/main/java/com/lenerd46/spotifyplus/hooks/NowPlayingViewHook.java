@@ -39,6 +39,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.SpotifyTrack;
+import com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsPhase3Settings;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -1038,10 +1039,13 @@ final class NowPlayingControlsHook extends SpotifyHook {
 
             @Override
             public void onViewDetachedFromWindow(View view) {
-                if(!created.open) return;
+                if(!created.open && !created.transitioning) return;
                 created.open = false;
+                cancelTransition(created);
                 created.handler.removeCallbacks(created.hideControls);
-                if(created.artwork != null) created.artwork.setAlpha(1f);
+                setControlVisibility(created, true, false);
+                restoreNativeViews(created, false);
+                restoreArtwork(created);
                 BeautifulLyricsHook.removeEmbedded(false);
             }
         });
@@ -1058,7 +1062,7 @@ final class NowPlayingControlsHook extends SpotifyHook {
         Activity activity = References.currentActivity;
         ViewGroup overlay = findGroup(root, "revised_template_overlay");
         if(activity == null || overlay == null) return;
-        boolean opened = BeautifulLyricsHook.showEmbedded(activity, overlay, () -> closeLyrics(root, true), () -> showControls(root));
+        boolean opened = BeautifulLyricsHook.showEmbedded(activity, overlay, animated -> closeLyrics(root, animated), () -> showControls(root));
         if(!opened) return;
         state.open = true;
         hideForLyrics(state, find(root, "player_overlay_header"));
@@ -1069,27 +1073,70 @@ final class NowPlayingControlsHook extends SpotifyHook {
         suppressStickyHeader(root, state);
         if(root.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) setControlVisibility(state, false, false);
         else showControls(root);
-        animateArtworkIntoLyrics(root, state);
+        if (LyricsPhase3Settings.isReducedMotion(root.getContext(), root.getContext().getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE))) {
+            View artwork = findArtwork(find(root, "track_carousel"), root);
+            if (artwork != null) {
+                state.artwork = artwork;
+                artwork.setAlpha(0f);
+            }
+            ImageView cover = BeautifulLyricsHook.getEmbeddedCover();
+            if (cover != null) {
+                state.embeddedCover = cover;
+                cover.setAlpha(1f);
+            }
+        } else {
+            animateArtworkIntoLyrics(root, state);
+        }
     }
 
     private void closeLyrics(View root, boolean animated) {
         if (BeautifulLyricsHook.confirmCancelLyricsSync()) return;
         LyricsState state = state(root);
-        if(!state.open || state.transitioning) return;
+        boolean shouldAnimate = animated && !LyricsPhase3Settings.isReducedMotion(
+                root.getContext(),
+                root.getContext().getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE));
+        if(shouldAnimate) {
+            if(!state.open || state.transitioning) return;
+        } else {
+            if(!state.open && !state.transitioning && !BeautifulLyricsHook.isEmbeddedShowing()) return;
+            cancelTransition(state);
+        }
         state.open = false;
         state.handler.removeCallbacks(state.hideControls);
         setControlVisibility(state, true, false);
-        restoreNativeViews(state);
+        restoreNativeViews(state, shouldAnimate);
         Runnable finish = () -> BeautifulLyricsHook.removeEmbedded(false);
-        if(!animated || !animateArtworkOutOfLyrics(root, state, finish)) finish.run();
+        if(!shouldAnimate || !animateArtworkOutOfLyrics(root, state, finish)) {
+            restoreArtwork(state);
+            finish.run();
+        }
     }
 
-    private void restoreNativeViews(LyricsState state) {
+    private void cancelTransition(LyricsState state) {
+        state.transitionToken++;
+        if(state.transitionSnapshot != null) {
+            state.transitionSnapshot.animate().cancel();
+            detach(state.transitionSnapshot);
+            state.transitionSnapshot = null;
+        }
+        state.transitioning = false;
+    }
+
+    private void restoreArtwork(LyricsState state) {
+        if(state.artwork != null) {
+            state.artwork.animate().cancel();
+            state.artwork.setAlpha(1f);
+            state.artwork = null;
+        }
+        state.embeddedCover = null;
+    }
+
+    private void restoreNativeViews(LyricsState state, boolean animated) {
         for(Map.Entry<View, Integer> entry : state.hiddenViews.entrySet()) {
             View view = entry.getKey();
             view.animate().cancel();
             view.setVisibility(entry.getValue());
-            if(entry.getValue() == View.VISIBLE) {
+            if(animated && entry.getValue() == View.VISIBLE) {
                 view.setAlpha(0f);
                 view.animate().alpha(1f).setDuration(220).start();
             } else view.setAlpha(1f);
@@ -1104,13 +1151,15 @@ final class NowPlayingControlsHook extends SpotifyHook {
         if(overlay == null || artwork == null || cover == null || artwork.getWidth() == 0 || artwork.getHeight() == 0) {
             return;
         }
+        cancelTransition(state);
+        int token = ++state.transitionToken;
         state.transitioning = true;
         state.artwork = artwork;
         state.embeddedCover = cover;
         cover.setAlpha(0f);
         overlay.post(() -> {
-            if(!state.open || !artwork.isAttachedToWindow() || !cover.isAttachedToWindow()) {
-                state.transitioning = false;
+            if(state.transitionToken != token || !state.open || !artwork.isAttachedToWindow() || !cover.isAttachedToWindow()) {
+                if(state.transitionToken == token) state.transitioning = false;
                 cover.setAlpha(1f);
                 return;
             }
@@ -1120,6 +1169,7 @@ final class NowPlayingControlsHook extends SpotifyHook {
                 cover.setAlpha(1f);
                 return;
             }
+            state.transitionSnapshot = snapshot;
             int[] overlayLocation = new int[2];
             int[] artworkLocation = new int[2];
             int[] coverLocation = new int[2];
@@ -1136,7 +1186,9 @@ final class NowPlayingControlsHook extends SpotifyHook {
             float targetScaleX = cover.getWidth() / (float) artwork.getWidth();
             float targetScaleY = cover.getHeight() / (float) artwork.getHeight();
             snapshot.animate().x(coverLocation[0] - overlayLocation[0]).y(coverLocation[1] - overlayLocation[1]).scaleX(targetScaleX).scaleY(targetScaleY).setDuration(460).setInterpolator(new DecelerateInterpolator()).withLayer().withEndAction(() -> {
+                if(state.transitionToken != token) return;
                 detach(snapshot);
+                if(state.transitionSnapshot == snapshot) state.transitionSnapshot = null;
                 cover.setAlpha(1f);
                 state.transitioning = false;
             }).start();
@@ -1150,7 +1202,10 @@ final class NowPlayingControlsHook extends SpotifyHook {
         if(overlay == null || artwork == null || cover == null || artwork.getWidth() == 0 || artwork.getHeight() == 0 || !cover.isAttachedToWindow()) return false;
         ImageView snapshot = artworkSnapshot(cover);
         if(snapshot == null) return false;
+        cancelTransition(state);
+        int token = ++state.transitionToken;
         state.transitioning = true;
+        state.transitionSnapshot = snapshot;
         int[] overlayLocation = new int[2];
         int[] artworkLocation = new int[2];
         int[] coverLocation = new int[2];
@@ -1167,7 +1222,9 @@ final class NowPlayingControlsHook extends SpotifyHook {
         snapshot.setElevation(dp(root, 32));
         cover.setAlpha(0f);
         snapshot.animate().x(artworkLocation[0] - overlayLocation[0]).y(artworkLocation[1] - overlayLocation[1]).scaleX(1f).scaleY(1f).setDuration(460).setInterpolator(new DecelerateInterpolator()).withLayer().withEndAction(() -> {
+            if(state.transitionToken != token) return;
             detach(snapshot);
+            if(state.transitionSnapshot == snapshot) state.transitionSnapshot = null;
             artwork.setAlpha(1f);
             state.artwork = null;
             state.embeddedCover = null;
@@ -1426,6 +1483,8 @@ final class NowPlayingControlsHook extends SpotifyHook {
         final Map<View, Integer> originalVisibilities = new WeakHashMap<>();
         boolean open;
         boolean transitioning;
+        int transitionToken;
+        ImageView transitionSnapshot;
         Runnable hideControls;
     }
 }

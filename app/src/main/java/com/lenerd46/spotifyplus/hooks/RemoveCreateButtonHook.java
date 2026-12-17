@@ -807,6 +807,18 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     superLow.setChecked(true);
                                 });
 
+                                MaterialSwitch lrclib = view.findViewById(R.id.switch_lyrics_lrclib);
+                                lrclib.setChecked(prefs.getBoolean("lyrics_lrclib_enabled", false));
+                                lrclib.setOnCheckedChangeListener((button, value) ->
+                                        prefs.edit().putBoolean("lyrics_lrclib_enabled", value).apply());
+                                MaterialSwitch lyricsPlus = view.findViewById(R.id.switch_lyrics_lyricsplus);
+                                lyricsPlus.setChecked(prefs.getBoolean("lyrics_lyricsplus_enabled", false));
+                                lyricsPlus.setOnCheckedChangeListener((button, value) ->
+                                        prefs.edit().putBoolean("lyrics_lyricsplus_enabled", value).apply());
+                                MaterialSwitch genius = view.findViewById(R.id.switch_lyrics_genius);
+                                genius.setChecked(prefs.getBoolean("lyrics_genius_enabled", false));
+                                genius.setOnCheckedChangeListener((button, value) ->
+                                        prefs.edit().putBoolean("lyrics_genius_enabled", value).apply());
                                 MaterialSwitch swapTranslations = view.findViewById(R.id.switch_swap_translations);
                                 MaterialSwitch hideOriginal = view.findViewById(R.id.switch_hide_original);
                                 TextInputLayout translationLanguageLayout = view.findViewById(R.id.translation_language_layout);

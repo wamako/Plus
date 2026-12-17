@@ -12,7 +12,38 @@ public final class ContextMenuHook extends SpotifyHook {
     private static final Map<Object,String> headerUris=Collections.synchronizedMap(new WeakHashMap<>());
     public static void recordHeaderUri(Object header,String uri){if(header!=null&&uri!=null)headerUris.put(header,uri);}
     public static String uriForHeader(Object header){return header==null?null:headerUris.get(header);}
-    protected void hookSetup(){SpotifyNativeBridge.registerHandler("menu",this);}
+    protected void hookSetup(){
+        SpotifyNativeBridge.registerHandler("menu", this);
+        var button = com.lenerd.spotifyplus.module.fingerprint.HookFingerprints.find(
+                com.lenerd.spotifyplus.module.symbols.MenuSymbols.NOW_PLAYING_BUTTON_CONSTRUCTOR);
+        var getter = com.lenerd.spotifyplus.module.fingerprint.HookFingerprints.find(
+                com.lenerd.spotifyplus.module.symbols.MenuSymbols.NOW_PLAYING_BUTTON_VIEW);
+        if (button.isPresent() && getter.isPresent()) {
+            de.robv.android.xposed.XposedBridge.hookMethod(button.get(), new de.robv.android.xposed.XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
+                    try {
+                        Object view = getter.get().invoke(param.thisObject);
+                        if (view instanceof android.view.View control) {
+                            NativeMenuLauncher.captureNowPlayingButton(control.getContext(), control);
+                        }
+                    } catch (ReflectiveOperationException error) {
+                        logError(error);
+                    }
+                }
+            });
+        }
+        // Capture the native launcher without hooking the Compose renderer.
+        var launcher = com.lenerd.spotifyplus.module.fingerprint.HookFingerprints.find(
+                com.lenerd.spotifyplus.module.symbols.MenuSymbols.LAUNCH);
+        launcher.ifPresent(method -> de.robv.android.xposed.XposedBridge.hookMethod(method,
+                new de.robv.android.xposed.XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable()) NativeMenuLauncher.captureLauncher(currentActivity, param.thisObject);
+                    }
+                }));
+    }
     protected void beforeHook(SpotifyCallback p){}protected void afterHook(SpotifyCallback p){}
     public Object handle(String command,Object[] args){try{
         if(command.equals("register")){

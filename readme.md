@@ -48,6 +48,21 @@ Marketplace, and the separate Beautiful Lyrics seek path remain deferred. See
 the [roadmap](PLAN.md) and [acceptance notes](docs/ROADMAP_ACCEPTANCE.md) for
 the evidence and outstanding work.
 
+Phase 5 Beautiful Lyrics acceptance on the Galaxy S24 Ultra (Spotify
+9.2.0.2053) covered provider word timing, source switching, offline retry,
+timing correction and Split Lyrics draft preservation, the extension song
+menu and Like/Unlike, and Genius lookup and dialog teardown. Cross-provider
+backing vocals and romanization were visible on the phone. Embedded and API-2
+Lyrics opened and closed with Android animations disabled, and API-2
+swipe-to-dismiss passed at the normal animation setting.
+
+Live cross-provider translation, repeated-line romanization and conflicting
+provider romanization checks, further Logue alignment testing, and additional
+provider research are deferred to the [Phase 5 follow-up](PLAN.md).
+Visualizer generation stays disabled. See the
+[Phase 5 acceptance record](docs/ROADMAP_ACCEPTANCE.md#phase-5-closeout-disposition)
+for the tested scenarios and limits.
+
 CI restores checksum-pinned runtime inputs, builds clean Release and mixed
 Debug/Release, runs native/JavaScript/UI tests, and checks patched Spotify startup
 in the configured emulator. See [build inputs](docs/RETAINED_RUNTIME_INPUTS.md)

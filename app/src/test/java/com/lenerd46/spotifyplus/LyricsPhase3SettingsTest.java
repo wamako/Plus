@@ -46,4 +46,24 @@ public class LyricsPhase3SettingsTest {
         assertEquals("+250ms", LyricsOffsetStore.formatOffsetLabel(250));
         assertEquals("-150ms", LyricsOffsetStore.formatOffsetLabel(-150));
     }
+
+    @Test
+    public void romanizedDisplayTextFallsBackSafelyToOriginalText() {
+        assertEquals("Original", LyricsPhase3Settings.resolveDisplayText("Original", "Rom", false));
+        assertEquals("Rom", LyricsPhase3Settings.resolveDisplayText("Original", "Rom", true));
+        assertEquals("Original", LyricsPhase3Settings.resolveDisplayText("Original", null, true));
+        assertEquals("Original", LyricsPhase3Settings.resolveDisplayText("Original", "   ", true));
+        assertEquals("", LyricsPhase3Settings.resolveDisplayText(null, null, true));
+        assertEquals("LeadRom", LyricsPhase3Settings.firstNonBlank("LeadRom", "GroupRom"));
+        assertEquals("GroupRom", LyricsPhase3Settings.firstNonBlank("  ", "GroupRom"));
+        assertEquals("", LyricsPhase3Settings.firstNonBlank(null, ""));
+    }
+
+    @Test
+    public void reducedMotionHonorsCalmerMotionOrDisabledSystemAnimators() {
+        assertFalse(LyricsPhase3Settings.isReducedMotion(false, true));
+        assertTrue(LyricsPhase3Settings.isReducedMotion(true, true));
+        assertTrue(LyricsPhase3Settings.isReducedMotion(false, false));
+        assertTrue(LyricsPhase3Settings.isReducedMotion(true, false));
+    }
 }

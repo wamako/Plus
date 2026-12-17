@@ -134,7 +134,7 @@ public final class NowPlayingHeartHook extends SpotifyHook {
         button.performHapticFeedback(android.os.Build.VERSION.SDK_INT < 30 ? 1 : 16);
 
         try {
-            sendPlayerCollectionAction(button.getContext(), wasLiked);
+            sendPlayerCollectionAction(button.getContext(), wasLiked, true);
             XposedBridge.log("[SpotifyPlus][NowPlayingHeart] Spotify notification "
                     + (wasLiked ? "Unlike" : "Like") + " action sent");
         } catch (Throwable t) {
@@ -150,6 +150,22 @@ public final class NowPlayingHeartHook extends SpotifyHook {
         if (liked == null) return;
         states.put(button, liked);
         render(button, liked);
+    }
+
+    public static boolean setLyricsLiked(Context context, boolean desired, java.util.function.BooleanSupplier current)
+            throws Exception {
+        if (!current.getAsBoolean()) throw new IllegalStateException("The current song changed");
+        Boolean before = readPlayerLikedState(context);
+        if (before == null) throw new IllegalStateException("Spotify's media notification is unavailable");
+        if (before == desired) return before;
+        if (!current.getAsBoolean()) throw new IllegalStateException("The current song changed");
+        sendPlayerCollectionAction(context, before, true);
+        for (int i = 0; i < 12; i++) {
+            Thread.sleep(150);
+            if (!current.getAsBoolean()) throw new IllegalStateException("The current song changed");
+            if (Boolean.valueOf(desired).equals(readPlayerLikedState(context))) return desired;
+        }
+        throw new IllegalStateException("Spotify did not confirm the saved state");
     }
 
     private static Boolean readPlayerLikedState(Context context) {
@@ -179,7 +195,7 @@ public final class NowPlayingHeartHook extends SpotifyHook {
         return null;
     }
 
-    private static void sendPlayerCollectionAction(Context context, boolean wasLiked)
+    private static void sendPlayerCollectionAction(Context context, boolean wasLiked, boolean allowUnnamed)
             throws PendingIntent.CanceledException {
         NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -209,7 +225,7 @@ public final class NowPlayingHeartHook extends SpotifyHook {
             // Spotify's media notification always places its collection action first. Only
             // use that as a compatibility fallback when it is not recognizably the opposite
             // operation, so a stale notification can never invert the requested action.
-            if (Notification.CATEGORY_TRANSPORT.equals(notification.category)
+            if (allowUnnamed && Notification.CATEGORY_TRANSPORT.equals(notification.category)
                     && notification.actions.length >= 4) {
                 Notification.Action first = notification.actions[0];
                 if (first != null && first.actionIntent != null) {

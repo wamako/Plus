@@ -381,6 +381,414 @@ def patch_beautiful_lyrics_bundle(bundle_js: Path) -> bool:
 
 
 def apply(assets: Path) -> None:
+    loader = assets / "nodejs" / "loader" / "script-loader.js"
+    if loader.is_file():
+        text = loader.read_text(encoding="utf-8")
+        guard = "if (!entry.isDirectory() || entry.name.startsWith('.'))"
+        if guard not in text:
+            original = "if (!entry.isDirectory())"
+            if original not in text:
+                raise ValueError("Extension discovery guard missing")
+            loader.write_text(text.replace(original, guard, 1), encoding="utf-8")
+    patch_word_timing_api(assets / "nodejs" / "loader" / "script-api.js")
+    patch_lyrics_provider_api(assets / "nodejs" / "loader")
     bundle_js = assets / "api2-extensions" / "beautiful-lyrics" / "index.js"
     if bundle_js.is_file():
         patch_beautiful_lyrics_bundle(bundle_js)
+
+        patch_lyrics_song_menu(bundle_js)
+        patch_extension_word_timing(bundle_js)
+        patch_lyrics_accessible_actions(bundle_js)
+        patch_track_source_selection(bundle_js)
+        patch_lyrics_liked_write(bundle_js)
+        patch_phase5_lyrics_controls(bundle_js)
+        patch_local_wav_help_labels(bundle_js)
+        patch_lyrics_sheet_backing(bundle_js)
+
+
+def patch_lyrics_sheet_backing(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    sheet = text.index("function LyricsSheet(")
+    anchor = """      flex: 1,
+      borderTopLeftRadius: cornerRadius,
+      borderTopRightRadius: cornerRadius,
+      overflow: "hidden"
+    }, sheetStyle]"""
+    # The shade behind the sheet is intentionally translucent. Give the moving
+    # sheet its own opaque surface even when its animated artwork is absent.
+    backing = anchor.replace("      flex: 1,", '      flex: 1,\n      backgroundColor: "#121212",')
+    if backing in text[sheet:]:
+        return
+    if anchor not in text[sheet:]:
+        raise ValueError("Beautiful Lyrics sheet backing anchor missing")
+    bundle.write_text(text[:sheet] + text[sheet:].replace(anchor, backing, 1), encoding="utf-8")
+
+
+def patch_local_wav_help_labels(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if 'label: "Show local WAV instructions"' in text:
+        return
+    edits = {
+        "Automatically generate lyrics": "Show local WAV instructions",
+        "When a song only has line by line lyrics, start generating word synced lyrics a few seconds after it starts playing with the lyrics open.": "Show how to align a local WAV when a song has line-timed lyrics. Spotify audio is not used.",
+        "Spotify audio input unavailable. Choose a local WAV or use Split Lyrics.": "Automatic alignment from Spotify audio is off. Choose a matching local WAV.",
+    }
+    for old, new in edits.items():
+        text = replace_lyrics_anchor(text, old, new)
+    bundle.write_text(text, encoding="utf-8")
+
+
+def replace_lyrics_anchor(text: str, anchor: str, replacement: str) -> str:
+    if anchor not in text:
+        raise ValueError(f"Phase 5 lyrics bundle anchor missing: {anchor[:110]}")
+    return text.replace(anchor, replacement, 1)
+
+
+def patch_lyrics_provider_api(loader: Path) -> None:
+    api = loader / "script-api.js"
+    if api.is_file():
+        text = api.read_text(encoding="utf-8")
+        if "chooseLyricsSource:" not in text:
+            text = replace_lyrics_anchor(text, "lookupWordTiming: (track, original) =>", """chooseLyricsSource: track => runtime.requestApi('lyrics.chooseSource', { uri: spotifyUri(track) }),
+                showGeniusLyrics: track => runtime.requestApi('lyrics.genius', {
+                    uri: spotifyUri(track), title: track.title, artist: track.artist
+                }),
+                alignLocalLyrics: (track, source) => runtime.requestApi('lyrics.alignLocal', {
+                    uri: spotifyUri(track), durationMs: track.durationMs, source
+                }),
+                lookupWordTiming: (track, disableAi, source) =>""")
+            text = replace_lyrics_anchor(text, "title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, original",
+                                         "id: track.id, title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, disableAi, source")
+            api.write_text(text, encoding="utf-8")
+    runtime = loader / "host-runtime.js"
+    if runtime.is_file():
+        text = runtime.read_text(encoding="utf-8")
+        if "'lyrics.providerChanged'" not in text:
+            text = replace_lyrics_anchor(text, "const spotifyEvents = new Set(['contextChanged'", "const spotifyEvents = new Set(['lyrics.providerChanged', 'contextChanged'")
+            runtime.write_text(text, encoding="utf-8")
+
+
+def patch_phase5_lyrics_controls(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if "const [providerStatus, setProviderStatus]" in text:
+        return
+    swap = replace_lyrics_anchor
+    text = swap(text, "  const [providerLyrics, setProviderLyrics]", """  const [providerStatus, setProviderStatus] = (0, import_react29.useState)("");
+  const [lyricsOptionsUri, setLyricsOptionsUri] = (0, import_react29.useState)(null);
+  const [highContrast, setHighContrast] = (0, import_react29.useState)(
+    () => import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.highContrast") === true
+  );
+  const [providerLyrics, setProviderLyrics]""")
+    text = swap(text, "      setProviderLyrics(void 0);", "      setProviderStatus(\"\");\n      setProviderLyrics(void 0);")
+    start = text.index('        const response = await fetch(`https://spotifyplus-api.devon-shoutz.workers.dev/api/lyrics/${current3.id}')
+    end = text.index('        const interludeDuration', start)
+    text = text[:start] + """        const result = await import_spotifyplus11.SpotifyPlus.lookupWordTiming(current3, disableAi,
+          import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + current3.id)).catch(() => null);
+        if (cancelled) return;
+        if (result?.status) setProviderStatus(result.status);
+        let raw = result?.lyrics;
+        if (!raw) throw new Error(!result || result.retryable
+          ? "Lyrics could not load. Check your connection."
+          : "Lyrics are unavailable for this song.");
+""" + text[end:]
+    text = swap(text, "if (providerLyrics && loadedLyrics) setGenerationSource(providerLyrics.trackId, loadedLyrics);",
+                "if (providerLyrics?.sourceTiming === \"Line\") setGenerationSource(providerLyrics.trackId, providerLyrics.raw);")
+    text = swap(text, "        if (lineOnlyLyrics && raw.Type", "        const sourceTiming = raw.Type;\n        if (lineOnlyLyrics && raw.Type")
+    text = swap(text, "              OppositeAligned: group.OppositeAligned,\n              Text: group.Lead", """              OppositeAligned: group.OppositeAligned,
+              TranslatedText: group.Lead.TranslatedText, TranslationLanguage: group.Lead.TranslationLanguage,
+              RomanizedText: group.Lead.RomanizedText,
+              Text: group.Lead""")
+    text = swap(text, "          trackId: current3.id,\n          raw,", "          trackId: current3.id,\n          raw,\n          sourceTiming,")
+    text = swap(text, "  }, [songRevision, updateLiked, disableAi, lineOnlyLyrics]);", """  }, [songRevision, updateLiked, disableAi, lineOnlyLyrics]);
+  (0, import_react29.useEffect)(() => {
+    const events = import_spotifyplus11.SpotifyPlus.Events;
+    const refresh = uri => {
+      if (import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri === uri) setSongRevision(value => value + 1);
+    };
+    events.on("lyrics.providerChanged", refresh);
+    return () => events.off("lyrics.providerChanged", refresh);
+  }, []);""")
+    start = text.index("function startGeneration(trackId) {")
+    end = text.index("\n}", start) + 2
+    text = text[:start] + """function startGeneration(trackId) {
+  if (!canGenerate(trackId)) return;
+  const api = import_spotifyplus10.SpotifyPlus;
+  const track = api.Player.getCurrentTrack();
+  if (track?.id !== trackId) return;
+  void api.alignLocalLyrics(track, sources.get(trackId)).then(ok => {
+    if (!ok) api.toast("Could not open local audio alignment");
+  }).catch(() => api.toast("Could not open local audio alignment"));
+}""" + text[end:]
+    start = text.index('  (0, import_react29.useEffect)(() => {\n    const trackId = track?.id;\n    if (lineOnlyLyrics || !autoGenerate2')
+    end = text.index("  }, [autoGenerate2, track?.id, loadedLyrics, lineOnlyLyrics]);", start) + len("  }, [autoGenerate2, track?.id, loadedLyrics, lineOnlyLyrics]);")
+    text = text[:start] + text[end:]
+    start = text.index('          !generationLyrics && providerLyrics?.raw?.Source === "LRCLIB"')
+    end = text.index('          songActionsUri && songActionsUri === track?.uri', start)
+    text = text[:start] + """          track && (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+            onPress: () => setLyricsOptionsUri(lyricsOptionsUri === track.uri ? null : track.uri),
+            accessibilityRole: "button", accessibilityLabel: "Lyrics options",
+            style: { color: "#FFFFFF", paddingHorizontal: 24, paddingVertical: 8 },
+            children: "Lyrics options" + (providerLyrics ? " · " + (lineOnlyLyrics || providerLyrics.sourceTiming === "Line"
+              ? "Line timing" : providerLyrics.sourceTiming === "Syllable" ? "Word timing" : "Unsynced") + " · "
+              + (providerLyrics.raw.Source || "Original lyrics") + (providerLyrics.raw.UpstreamSource ? " (" + providerLyrics.raw.UpstreamSource + ")" : "") : "")
+          }),
+          !lyrics && !loading && track && (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+            onPress: retryLyrics, accessibilityRole: "button", accessibilityLabel: "Retry loading lyrics",
+            style: { color: "#FFFFFF", paddingHorizontal: 28, paddingVertical: 12, backgroundColor: "#333333" },
+            children: "Retry lyrics"
+          }),
+          lyricsOptionsUri && lyricsOptionsUri === track?.uri
+            ? (0, import_jsx_runtime13.jsxs)(import_react30.View, {
+              style: { paddingHorizontal: 24, paddingBottom: 8, backgroundColor: highContrast ? "#0A0A0A" : void 0 },
+              children: [
+                providerStatus && (0, import_jsx_runtime13.jsx)(import_react30.Text, { style: { color: "#FFFFFF" }, children: providerStatus }),
+                providerLyrics?.raw?.EnrichmentSource && (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+                  style: { color: "#FFFFFF" }, children: "Enrichment source · " + providerLyrics.raw.EnrichmentSource
+                }),
+                autoGenerate2 && providerLyrics?.sourceTiming === "Line" && !lineOnlyLyrics &&
+                  (0, import_jsx_runtime13.jsx)(import_react30.Text, { style: { color: "#FFFFFF" }, children: "Spotify audio input unavailable. Choose a local WAV or use Split Lyrics." }),
+                ...[
+                  ["Choose lyrics source", async () => {
+                    try {
+                      if (!await import_spotifyplus11.SpotifyPlus.chooseLyricsSource(track)) throw new Error();
+                    } catch (_) { import_spotifyplus11.SpotifyPlus.toast("Could not open lyrics sources"); }
+                  }],
+                  ["Reload lyrics", retryLyrics],
+                  ...(providerLyrics?.sourceTiming === "Line" ? [["Align local WAV file", () => startGeneration(track.id)]] : []),
+                  [lineOnlyLyrics ? "Use available word timing" : "Show line timing only", () => {
+                    import_spotifyplus11.SpotifyPlus.Platform.Storage.set("lyrics.lineOnly", !lineOnlyLyrics);
+                    setLineOnlyLyrics(!lineOnlyLyrics);
+                  }],
+                  [highContrast ? "Use artwork background" : "Use high-contrast background", () => {
+                    import_spotifyplus11.SpotifyPlus.Platform.Storage.set("lyrics.highContrast", !highContrast);
+                    setHighContrast(!highContrast);
+                  }],
+                  ["Song story and annotations · Genius", async () => {
+                    try {
+                      if (!await import_spotifyplus11.SpotifyPlus.showGeniusLyrics(track)) throw new Error();
+                    } catch (_) { import_spotifyplus11.SpotifyPlus.toast("Could not open Genius"); }
+                  }]
+                ].map(([label, action]) => (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+                  onPress: action, accessibilityRole: "button", style: { color: "#FFFFFF", paddingVertical: 7 }, children: label
+                }, label))
+              ]
+            }) : null,
+""" + text[end:]
+    start = text.index('                  [import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + track.id)')
+    end = text.index('                ].map(([label, action])', start)
+    text = text[:start] + '                  ["Open song in Spotify", () => import_spotifyplus11.SpotifyPlus.Navigation.openSpotify(track.uri)]\n' + text[end:]
+    text = swap(text, '        position: "relative"\n      }, children: [\n        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_react30.View, { style: {\n          flex: 1,\n          flexDirection: landscape',
+                '        position: "relative",\n        backgroundColor: highContrast ? "#0A0A0A" : void 0\n      }, children: [\n        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_react30.View, { style: {\n          flex: 1,\n          flexDirection: landscape')
+    text = swap(text, "    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(AnimatedBackground, { imageUrl: track?.album.image, style: {", "    !highContrast && !reducedMotion && (0, import_jsx_runtime13.jsx)(AnimatedBackground, { imageUrl: track?.album.image, style: {")
+    text = swap(text, "  const [songRevision, setSongRevision] = (0, import_react29.useState)(0);", """  const [songRevision, setSongRevision] = (0, import_react29.useState)(0);
+  const retryLyrics = (0, import_react29.useCallback)(() => setSongRevision(value => value + 1), []);""")
+    text = swap(text, """}, children: error === "fetch failed" ? "Lyrics could not load. Check your connection and tap to retry." : error ?? "Lyrics unavailable" }),
+              onPress: () => setSongRevision((value) => value + 1),
+              accessibilityLabel: "Retry loading lyrics" })""", """}, children: error ?? "Lyrics unavailable" }),
+              })""")
+    text = swap(text, "  metadata.RomanizedText = localRomanization(metadata.Text, information.language);",
+                "  metadata.RomanizedText ??= localRomanization(metadata.Text, information.language);")
+    text = swap(text, "async function addTranslations(lyrics, target, signal) {\n  signal.throwIfAborted();\n  const result = cloneLyrics(lyrics);\n  const rows = leadRows(result).filter((row) => row.text.trim());\n  const uniqueLines = [...new Set(rows.map((row) => row.text.trim()))];\n",
+                "async function addTranslations(lyrics, target, signal) {\n  signal.throwIfAborted();\n  const result = cloneLyrics(lyrics);\n  const rows = leadRows(result).filter((row) => row.text.trim());\n")
+    text = swap(text, "  const results = await translateNative(uniqueLines, normalizedTarget, signal);", """  const hasProviderTranslation = row => (row.metadata.TranslatedText?.trim() || row.metadata.Translation?.length) &&
+    row.metadata.TranslationLanguage && sameLanguage(row.metadata.TranslationLanguage, normalizedTarget);
+  const uniqueLines = [...new Set(rows.filter(row => !hasProviderTranslation(row)).map(row => row.text.trim()))];
+  const results = uniqueLines.length ? await translateNative(uniqueLines, normalizedTarget, signal) : [];""")
+    text = swap(text, "  if (uniqueLines.length && !translations.size) {", "  if (uniqueLines.length && !translations.size && !rows.some(hasProviderTranslation)) {")
+    text = swap(text, "    const translated = translations.get(row.text.trim());\n    if (!translated) return;", """    const provider = hasProviderTranslation(row);
+    if (provider && row.metadata.Translation?.length && !("Text" in row.metadata)) return;
+    const translated = provider && row.metadata.TranslatedText ? { text: row.metadata.TranslatedText } : translations.get(row.text.trim());
+    if (!translated) {
+      delete row.metadata.TranslatedText;
+      delete row.metadata.Translation;
+      return;
+    }""")
+    text = swap(text, '    if ("Text" in row.metadata) row.metadata.RomanizedText = reading(row.text);',
+                '    if ("Text" in row.metadata) row.metadata.RomanizedText ??= reading(row.text);')
+    text = swap(text, "    if (row.syllables.length) {\n      if (source !==", "    if (row.syllables.length && !row.metadata.Pronunciation?.length) {\n      if (source !==")
+    bundle.write_text(text, encoding="utf-8")
+
+
+def patch_lyrics_song_menu(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    original = 'import_spotifyplus11.SpotifyPlus.toast("Could not open the song menu");'
+    if original not in text:
+        return
+    start = text.rfind('\n  const openContextMenu = async () => {', 0, text.index(original))
+    if start < 0:
+        raise ValueError("Beautiful Lyrics menu anchor missing")
+    declaration = '\n  const [songActionsUri, setSongActionsUri] = (0, import_react29.useState)(null);'
+    text = text[:start] + declaration + text[start:]
+    text = text.replace(original, 'setSongActionsUri(track.uri);', 1)
+    anchor = 'children: header }) : header,'
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics header anchor missing")
+    text = text.replace(anchor, anchor + """
+          songActionsUri && songActionsUri === track?.uri ? (0, import_jsx_runtime13.jsx)(ChromeButton, {
+            name: "heart", label: liked ? "Unlike song" : "Like song", filled: liked,
+            onPress: () => { setSongActionsUri(null); void toggleLike(); }
+          }) : null,""", 1)
+    bundle.write_text(text, encoding="utf-8")
+
+def patch_word_timing_api(path: Path) -> None:
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    if "lookupWordTiming:" in text:
+        return
+    anchor = "            request: (name, payload = {}) => this.runtime.request(name, payload),"
+    if anchor not in text:
+        raise ValueError("Extension API anchor missing")
+    text = text.replace(anchor, """            ...(scriptId === 'com.lenerd.beautifullyrics' ? {
+                setLyricsTrackLiked: async (track, liked) => {
+                    return runtime.requestApi('lyrics.setLiked', { uri: spotifyUri(track), liked });
+                },
+                lookupWordTiming: (track, original) => runtime.requestApi('lyrics.wordTiming', {
+                    title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, original
+                }),
+            } : {}),
+""" + anchor, 1)
+    path.write_text(text, encoding="utf-8")
+
+
+def patch_extension_word_timing(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if "lookupWordTiming?.(current3, raw)" not in text:
+        anchor = "        const raw = await response.json();\n        const interludeDuration"
+        if anchor not in text:
+            raise ValueError("Beautiful Lyrics fetch anchor missing")
+        text = text.replace(anchor, """        let raw = await response.json();
+        if (!cancelled && raw.Type === "Line") {
+          try {
+            raw = await import_spotifyplus11.SpotifyPlus.lookupWordTiming?.(current3, raw) ?? raw;
+          } catch (_) {
+          }
+        }
+        if (cancelled) return;
+        const interludeDuration""", 1)
+    if 'providerLyrics?.raw?.Source === "LRCLIB"' not in text:
+        anchor = "}, children: error }) })"
+        if anchor not in text:
+            raise ValueError("Beautiful Lyrics retry anchor missing")
+        text = text.replace(anchor, """}, children: error === "fetch failed" ? "Lyrics could not load. Check your connection and tap to retry." : error ?? "Lyrics unavailable" }),
+              onPress: () => setSongRevision((value) => value + 1),
+              accessibilityLabel: "Retry loading lyrics" })""", 1)
+        header = 'children: header }) : header,'
+        text = text.replace(header, header + """
+          !generationLyrics && providerLyrics?.raw?.Source === "LRCLIB"
+            ? (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+              style: { color: "#FFFFFF", paddingHorizontal: 24, paddingBottom: 6 },
+              children: lineOnlyLyrics ? "Line display · Timing source: LRCLIB" : "Word timing: LRCLIB"
+            }) : null,""", 1)
+    bundle.write_text(text, encoding="utf-8")
+
+def patch_lyrics_accessible_actions(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if "const [lineOnlyLyrics, setLineOnlyLyrics]" in text:
+        return
+    anchor = "  const [providerLyrics, setProviderLyrics] = (0, import_react29.useState)();"
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics settings anchor missing")
+    text = text.replace(anchor, """  const [lineOnlyLyrics, setLineOnlyLyrics] = (0, import_react29.useState)(
+    () => import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.lineOnly") === true
+  );
+""" + anchor, 1)
+    anchor = "        const transformed = transformLyrics(raw, interludeDuration);"
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics transformation anchor missing")
+    text = text.replace(anchor, """        if (lineOnlyLyrics && raw.Type === "Syllable") {
+          raw = { ...raw, Type: "Line", Content: raw.Content.map(group => {
+            if (!group.Lead) return group;
+            return {
+              Type: "Vocal", StartTime: group.Lead.StartTime, EndTime: group.Lead.EndTime,
+              OppositeAligned: group.OppositeAligned,
+              Text: group.Lead.Syllables.map(word => word.Text + (word.IsPartOfWord ? "" : " ")).join("").trim()
+            };
+          }) };
+        }
+""" + anchor, 1)
+    text = text.replace("[songRevision, updateLiked, disableAi]);", "[songRevision, updateLiked, disableAi, lineOnlyLyrics]);", 1)
+    text = text.replace("\n    if (!autoGenerate2 || !trackId ||", "\n    if (lineOnlyLyrics || !autoGenerate2 || !trackId ||", 1)
+    text = text.replace("[autoGenerate2, track?.id, loadedLyrics]);", "[autoGenerate2, track?.id, loadedLyrics, lineOnlyLyrics]);", 1)
+    text = text.replace("generationLyrics ? transformGeneration(generationLyrics) : loadedLyrics", "generationLyrics && !lineOnlyLyrics ? transformGeneration(generationLyrics) : loadedLyrics", 1)
+    text = text.replace("[generationLyrics, loadedLyrics, transformGeneration]", "[generationLyrics, loadedLyrics, transformGeneration, lineOnlyLyrics]", 1)
+    anchor = """songActionsUri === track?.uri ? (0, import_jsx_runtime13.jsx)(ChromeButton, {
+            name: "heart", label: liked ? "Unlike song" : "Like song", filled: liked,
+            onPress: () => { setSongActionsUri(null); void toggleLike(); }
+          }) : null,"""
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics fallback menu anchor missing")
+    text = text.replace(anchor, """songActionsUri === track?.uri
+            ? (0, import_jsx_runtime13.jsxs)(import_react30.View, {
+              style: { paddingHorizontal: 24, paddingBottom: 8 },
+              children: [
+                (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+                  accessibilityRole: "button", onPress: toggleLike,
+                  style: { color: "#FFFFFF", fontSize: 17, paddingVertical: 10 },
+                  children: liked ? "Unlike song" : "Like song"
+                }),
+                ...[
+                  ["Open song in Spotify", () => import_spotifyplus11.SpotifyPlus.Navigation.openSpotify(track.uri)],
+                  ["Find song on Genius", () => import_spotifyplus11.SpotifyPlus.Navigation.openExternal(
+                    "https://genius.com/search?q=" + encodeURIComponent(track.title + " " + track.artist)
+                  )],
+                  [lineOnlyLyrics ? "Use word timing when available" : "Show line timing only", () => {
+                    import_spotifyplus11.SpotifyPlus.Platform.Storage.set("lyrics.lineOnly", !lineOnlyLyrics);
+                    setLineOnlyLyrics(!lineOnlyLyrics);
+                  }]
+                ].map(([label, action]) => (0, import_jsx_runtime13.jsx)(import_react30.Text, {
+                  onPress: action, accessibilityRole: "button", accessibilityLabel: label,
+                  style: { color: "#FFFFFF", fontSize: 17, paddingVertical: 10 },
+                  children: label
+                }, label))
+              ]
+            }) : null,""", 1)
+    bundle.write_text(text, encoding="utf-8")
+
+def patch_track_source_selection(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if "lyrics.source:" in text:
+        return
+    original = 'if (!cancelled && raw.Type === "Line") {'
+    if original not in text:
+        raise ValueError("Beautiful Lyrics provider selection anchor missing")
+    text = text.replace(original, """if (!cancelled && raw.Type === "Line" &&
+            import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + current3.id) !== "default") {""", 1)
+    anchor = '                  ["Open song in Spotify",'
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics menu source anchor missing")
+    text = text.replace(anchor, """                  [import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + track.id) === "default"
+                    ? "Use preferred timing for this song" : "Use original lyrics for this song", () => {
+                      const storage = import_spotifyplus11.SpotifyPlus.Platform.Storage;
+                      const key = "lyrics.source:" + track.id;
+                      if (storage.get(key) === "default") storage.remove(key);
+                      else storage.set(key, "default");
+                      setSongRevision(value => value + 1);
+                    }],
+""" + anchor, 1)
+    bundle.write_text(text, encoding="utf-8")
+
+def patch_lyrics_liked_write(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    start = text.index("\n  const toggleLike = ")
+    stop = text.index("\n  };", start)
+    if "await import_spotifyplus11.SpotifyPlus.setLyricsTrackLiked" in text[start:stop]:
+        return
+    text = text[:start] + """
+  const toggleLike = async () => {
+    if (!track || likedWritePending.current) return;
+    likedWritePending.current = true;
+    const requested = !likedRef.current;
+    try {
+      const confirmed = await import_spotifyplus11.SpotifyPlus.setLyricsTrackLiked(track, requested);
+      if (import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri === track.uri) updateLiked(confirmed);
+    } catch (error) {
+      import_spotifyplus11.SpotifyPlus.toast(error.message || "Could not update Liked Songs");
+    } finally {
+      likedWritePending.current = false;
+    }""" + text[stop:]
+    anchor = "\n  const likedRef = (0, import_react29.useRef)(false);"
+    if anchor not in text:
+        raise ValueError("Beautiful Lyrics liked state anchor missing")
+    text = text.replace(anchor, anchor + "\n  const likedWritePending = (0, import_react29.useRef)(false);", 1)
+    bundle.write_text(text, encoding="utf-8")

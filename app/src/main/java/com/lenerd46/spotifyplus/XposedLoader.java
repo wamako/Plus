@@ -77,6 +77,8 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                     protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                         int requestCode = (int) param.args[0];
                         Intent data = (Intent) param.args[2];
+                        if (com.lenerd46.spotifyplus.hooks.LocalLyricsAlignment.onActivityResult(
+                                (Activity) param.thisObject, requestCode, (int) param.args[1], data)) return;
 
                         if (requestCode == 9072022 && data != null) {
                             Uri tree = data.getData();

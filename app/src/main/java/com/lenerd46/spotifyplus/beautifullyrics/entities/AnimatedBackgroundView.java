@@ -97,7 +97,7 @@ public class AnimatedBackgroundView extends View {
         }
         downsampleFactor = selectedDownsampleFactor;
         blobCount = selectedBlobCount;
-        calmerMotion = LyricsPhase3Settings.isCalmerMotion(prefs);
+        calmerMotion = LyricsPhase3Settings.isReducedMotion(ctx, prefs);
 
         renderThread = new HandlerThread("FluidBG");
         renderThread.start();

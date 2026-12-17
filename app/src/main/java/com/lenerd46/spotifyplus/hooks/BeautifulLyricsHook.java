@@ -98,6 +98,17 @@ public class BeautifulLyricsHook extends SpotifyHook {
     private LyricsReportDialog reportDialog;
     private View syncHiddenContent;
     private JsonObject syncSource;
+    private String lyricsProviderStatus = "";
+    private String mergeReport = "";
+    private final Map<String, Long> firstRendered = new java.util.TreeMap<>();
+    private android.app.AlertDialog lyricsProbeDialog;
+
+    private void noteRendered(String field, double start) {
+        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG)
+            firstRendered.merge(field, Math.round(start * 1000), Math::min);
+    }
+    private int oppositeGroups, backingGroups, providerTranslations, renderedRomanized;
+    private long lyricsRecordingDuration;
     private boolean communitySynced;
     private final AtomicInteger translationSession = new AtomicInteger();
     private final List<TranslationBinding> translationBindings = new ArrayList<>();
@@ -167,7 +178,8 @@ public class BeautifulLyricsHook extends SpotifyHook {
     private Call activeLyricsCall;
     private Call activeSubmitterAvatarCall;
     private ExecutorService lyricsExecutor;
-    private String currentTrackUri;
+    private volatile String currentTrackUri;
+    private volatile GeniusDialogSession geniusSession;
     private int previousStatusBarColor;
     private int previousNavigationBarColor;
     private int previousSystemUiVisibility;
@@ -185,7 +197,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
     private int underlyingAccessibility;
     private boolean underlyingSuspended;
     private boolean embeddedMode;
-    private Runnable embeddedCloseRequest;
+    private java.util.function.Consumer<Boolean> embeddedCloseRequest;
     private Runnable embeddedInteraction;
 
     public static void showOverlay(Activity activity, boolean scrollToTop) {
@@ -204,7 +216,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         return hook != null && !hook.embeddedMode && hook.overlayHost != null && hook.overlayActivity == activity;
     }
 
-    public static boolean showEmbedded(Activity activity, ViewGroup parent, Runnable closeRequest, Runnable interaction) {
+    public static boolean showEmbedded(Activity activity, ViewGroup parent, java.util.function.Consumer<Boolean> closeRequest, Runnable interaction) {
         BeautifulLyricsHook hook = instance;
         return hook != null && hook.openEmbedded(activity, parent, closeRequest, interaction);
     }
@@ -337,7 +349,10 @@ public class BeautifulLyricsHook extends SpotifyHook {
                         Object state = param.getResult();
                         References.playerState = new WeakReference<>(state);
                         References.notifyPlayerStateChanged(state);
-                        if (!com.lenerd46.spotifyplus.api2.Api2Runtime.isEnabled()) handleTrackChange();
+                        // API-2 also uses this overlay; suppressing its updates leaves the
+                        // previous song (and any Genius dialog) visible after playback changes.
+                        try { handleTrackChange(); }
+                        catch (Throwable error) { XposedBridge.log(error); }
                     }
                 });
 
@@ -434,7 +449,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         }
     }
 
-    private boolean openEmbedded(Activity activity, ViewGroup parent, Runnable closeRequest, Runnable interaction) {
+    private boolean openEmbedded(Activity activity, ViewGroup parent, java.util.function.Consumer<Boolean> closeRequest, Runnable interaction) {
         if(activity == null || parent == null || activity.isFinishing() || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed())) return false;
         SpotifyTrack track = References.getTrackTitle(lpparm, bridge);
         if(track == null) {
@@ -442,7 +457,10 @@ public class BeautifulLyricsHook extends SpotifyHook {
             return false;
         }
         try {
-            if(overlayHost != null) finishDismiss(overlayHost);
+            if(overlayHost != null) {
+                if(embeddedMode) finishDismiss(overlayHost);
+                else dismissOverlay(false);
+            }
             embeddedMode = true;
             embeddedCloseRequest = closeRequest;
             embeddedInteraction = interaction;
@@ -687,15 +705,15 @@ public class BeautifulLyricsHook extends SpotifyHook {
     }
 
     private void requestEmbeddedClose() {
-        if (syncEditor != null) { syncEditor.requestCancel(); return; }
-        Runnable closeRequest = embeddedCloseRequest;
-        if(closeRequest != null) closeRequest.run();
+        dismissOverlay(true);
     }
 
     private void removeEmbeddedInternal(boolean animated) {
-        if(overlayHost == null || dismissing) return;
+        if(overlayHost == null || (animated && dismissing)) return;
+        closeGeniusSession();
         dismissing = true;
         FrameLayout host = overlayHost;
+        host.animate().cancel();
         if(animated && host.isAttachedToWindow()) host.animate().alpha(0f).setDuration(200).setInterpolator(new DecelerateInterpolator()).withEndAction(() -> finishDismiss(host)).start();
         else finishDismiss(host);
     }
@@ -920,6 +938,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         SpotifyTrack displayTrack = current != null && Objects.equals(current.uri, track.uri) ? current : track;
         String writers = json.has("SongWriters") ? json.getAsJsonArray("SongWriters").asList().stream().map(JsonElement::getAsString).collect(Collectors.joining(", ")) : "";
         LyricsSubmitter submitter = parseLyricsSubmitter(json.get("SubmittedBy"));
+        updateSyncAvailability(json);
         ProviderLyrics provider = new ProviderLyrics();
         if ("Syllable".equals(json.get("Type").getAsString())) {
             communitySynced = json.has("Community") && json.get("Community").getAsBoolean();
@@ -929,12 +948,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
             renderSyllableLyrics(overlayActivity, transformed, overlayLyricsContainer, displayTrack, writers, submitter);
             beginTranslations(overlayActivity, transformed, overlayLyricsContainer, translationSession.get());
         } else {
-            syncSource = json.deepCopy(); syncButton.setVisibility(View.VISIBLE);
             provider.lineLyrics = new Gson().fromJson(json, LineSyncedLyrics.class);
             TransformedLyrics transformed = LyricUtilities.transformLyrics(provider, overlayActivity);
             renderLineLyrics(overlayActivity, transformed, overlayLyricsContainer, displayTrack, writers);
             beginTranslations(overlayActivity, transformed, overlayLyricsContainer, translationSession.get());
         }
+    }
+
+    private void updateSyncAvailability(JsonObject lyrics) {
+        syncSource = WordTimedLyrics.canSync(lyrics) ? lyrics : null;
+        if (syncButton != null) syncButton.setVisibility(syncSource == null ? View.GONE : View.VISIBLE);
     }
 
     private void loadTrack(SpotifyTrack track) {
@@ -961,11 +984,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
         Activity activity = overlayActivity;
         if (activity == null || overlayHost == null) return;
         SpotifyTrack track = References.getTrackTitle(lpparm, bridge);
+        GeniusDialogSession previous = geniusSession;
         if (track == null || Objects.equals(track.uri, currentTrackUri)) return;
+        if (previous != null) previous.invalidate();
         activity.runOnUiThread(() -> {
-            if (overlayHost == null || overlayActivity != activity || Objects.equals(track.uri, currentTrackUri)) return;
-            XposedBridge.log("[SpotifyPlus] Beautiful Lyrics track changed to " + track.uri);
-            loadTrack(track);
+            if (previous != null && geniusSession == previous) closeGeniusSession();
+            if (overlayHost == null || overlayActivity != activity) return;
+            // A newer player state may have arrived while this callback was queued.
+            SpotifyTrack latest = References.getTrackTitle(lpparm, bridge);
+            if (latest == null || Objects.equals(latest.uri, currentTrackUri)) return;
+            loadTrack(latest);
         });
     }
 
@@ -974,10 +1002,35 @@ public class BeautifulLyricsHook extends SpotifyHook {
     }
 
     private void showNoLyrics(Activity activity, SpotifyTrack track, int session, String reason) {
-        XposedBridge.log("[SpotifyPlus] No lyrics available for " + track.uri + ": " + reason);
+        showNoLyrics(activity, track, session, reason, false);
+    }
+
+    private void showNoLyrics(Activity activity, SpotifyTrack track, int session, String reason, boolean retryable) {
+        XposedBridge.log("[SpotifyPlus] Lyrics unavailable: " + reason);
         activity.runOnUiThread(() -> {
             if (!isOverlaySessionActive(activity, track, session)) return;
-            Toast.makeText(activity, References.getString(R.string.ui_no_lyrics_found_for_this_song), Toast.LENGTH_LONG).show();
+            updateSyncAvailability(null);
+            lyricsProviderStatus = reason.isEmpty() ? "Lyrics unavailable" : "Lyrics unavailable · " + reason;
+            overlayLyricsContainer.removeAllViews();
+            TextView message = new TextView(activity);
+            message.setTextColor(android.graphics.Color.WHITE);
+            message.setTextSize(18);
+            message.setPadding(dpToPx(24, activity), dpToPx(24, activity), dpToPx(24, activity), dpToPx(12, activity));
+            message.setText(References.getString(retryable
+                    ? R.string.ui_lyrics_connection_error : R.string.ui_no_lyrics_found_for_this_song));
+            if (reason.startsWith(WordTimedLyrics.LRCLIB) || reason.startsWith(WordTimedLyrics.LYRICS_PLUS)
+                    || reason.startsWith("No matching ") || reason.startsWith("No local timing")) message.setText(reason);
+            overlayLyricsContainer.addView(message);
+            if (retryable) {
+                android.widget.Button retry = new android.widget.Button(activity);
+                retry.setText(References.getString(R.string.ui_lyrics_retry));
+                retry.setOnClickListener(view -> {
+                    if (!isOverlaySessionActive(activity, track, session)) return;
+                    overlayLyricsContainer.removeAllViews();
+                    renderLyrics(activity, track, overlayLyricsContainer, overlayCover, translationSession.incrementAndGet());
+                });
+                overlayLyricsContainer.addView(retry);
+            }
         });
     }
 
@@ -987,20 +1040,32 @@ public class BeautifulLyricsHook extends SpotifyHook {
     }
 
     private void dismissOverlay(boolean animated) {
-        if (overlayHost == null || dismissing) return;
+        if (overlayHost == null || (animated && dismissing)) return;
         if (syncEditor != null) { syncEditor.requestCancel(); return; }
-        dismissing = true;
-        FrameLayout host = overlayHost;
-        resumeUnderlyingContent();
-        if (animated && host.isAttachedToWindow()) {
-            float destination = Math.max(host.getHeight(), host.getResources().getDisplayMetrics().heightPixels);
-            host.animate().translationY(destination).alpha(0.92f).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(() -> finishDismiss(host)).start();
-        } else {
-            finishDismiss(host);
-        }
+        GeniusDialogSession.dispatchDismiss(embeddedMode, animated, this::closeGeniusSession, embeddedCloseRequest,
+                () -> overlayHost != null && (!animated || !dismissing),
+                () -> removeEmbeddedInternal(animated),
+                () -> {
+                    dismissing = true;
+                    FrameLayout host = overlayHost;
+                    host.animate().cancel();
+                    resumeUnderlyingContent();
+                    if (animated && host.isAttachedToWindow()) {
+                        float destination = Math.max(host.getHeight(), host.getResources().getDisplayMetrics().heightPixels);
+                        host.animate().translationY(destination).alpha(0.92f).setDuration(260).setInterpolator(new DecelerateInterpolator()).withEndAction(() -> finishDismiss(host)).start();
+                    } else {
+                        finishDismiss(host);
+                    }
+                });
     }
 
     private void finishDismiss(FrameLayout host) {
+        host.animate().cancel();
+        if (overlayHost != host) {
+            ViewParent staleParent = host.getParent();
+            if (staleParent instanceof ViewGroup) ((ViewGroup) staleParent).removeView(host);
+            return;
+        }
         Activity activity = overlayActivity;
         boolean wasEmbedded = embeddedMode;
         ViewParent hostParent = host.getParent();
@@ -1070,14 +1135,28 @@ public class BeautifulLyricsHook extends SpotifyHook {
         underlyingSuspended = false;
     }
 
+    private void closeGeniusSession() {
+        if (geniusSession != null) {
+            geniusSession.close();
+            geniusSession = null;
+        }
+    }
+
     private void clearTrackResources() {
+        closeGeniusSession();
         removeSyncEditor();
-        syncSource = null;
+        updateSyncAvailability(null);
+        lyricsProviderStatus = "";
+        mergeReport = "";
+        if (lyricsProbeDialog != null) lyricsProbeDialog.dismiss();
+        lyricsProbeDialog = null;
+        firstRendered.clear();
+        oppositeGroups = backingGroups = providerTranslations = 0;
+        lyricsRecordingDuration = 0;
         communitySynced = false;
         if (reportDialog != null) reportDialog.dispose();
         reportDialog = null;
         if (reportButton != null) reportButton.setVisibility(View.GONE);
-        if (syncButton != null) syncButton.setVisibility(View.GONE);
         stop = true;
         if (progressFrameCallback != null) {
             Choreographer.getInstance().removeFrameCallback(progressFrameCallback);
@@ -1179,6 +1258,10 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
     private void renderStaticLyrics(Activity activity, TransformedLyrics transformedLyrics,
                                     LinearLayout lyricsContainer) {
+        SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
+        boolean showRomanized = LyricsPhase3Settings.isShowRomanized(prefs);
+        firstRendered.clear();
+        oppositeGroups = backingGroups = providerTranslations = renderedRomanized = 0;
         for (var line : transformedLyrics.lyrics.staticLyrics.lines) {
             LinearLayout lineStack = new LinearLayout(activity);
             lineStack.setOrientation(LinearLayout.VERTICAL);
@@ -1189,7 +1272,11 @@ public class BeautifulLyricsHook extends SpotifyHook {
             lineStack.setLayoutParams(params);
 
             TextView text = new TextView(activity);
-            text.setText(line.text);
+            String displayText = LyricsPhase3Settings.resolveDisplayText(line.text, line.romanizedText, showRomanized);
+            if (showRomanized && line.romanizedText != null && !line.romanizedText.isBlank()) {
+                renderedRomanized++;
+            }
+            text.setText(displayText);
             text.setTextColor(Color.WHITE);
             text.setTextSize(26f);
             text.setTypeface(References.beautifulFont.get());
@@ -1218,8 +1305,8 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
         String language = transformedLyrics.language == null ? "" : transformedLyrics.language.trim();
         SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
-        String targetLanguage = LyricsTranslationService.normalizeTargetLanguage(prefs.getString("lyrics_translation_language", LyricsTranslationService.DEFAULT_TARGET_LANGUAGE));
-        if (targetLanguage.isEmpty()) targetLanguage = LyricsTranslationService.DEFAULT_TARGET_LANGUAGE;
+        String configuredLanguage = LyricsTranslationService.normalizeTargetLanguage(prefs.getString("lyrics_translation_language", LyricsTranslationService.DEFAULT_TARGET_LANGUAGE));
+        String targetLanguage = configuredLanguage.isEmpty() ? LyricsTranslationService.DEFAULT_TARGET_LANGUAGE : configuredLanguage;
         if (!LyricsTranslationService.shouldTranslateLanguage(language, targetLanguage) || translationBindings.isEmpty()) {
             if (translationButton != null) {
                 translationButton.setVisibility(View.GONE);
@@ -1235,18 +1322,17 @@ public class BeautifulLyricsHook extends SpotifyHook {
         updateTranslationButtonState(prefs.getBoolean("lyrics_translations_enabled", false), true);
 
         List<String> lines = translationBindings.stream()
+                .filter(binding -> !binding.hasProviderTranslation(targetLanguage))
                 .map(binding -> binding.sourceText)
                 .filter(text -> text != null && !text.isBlank())
                 .collect(Collectors.toList());
 
-        cancelTranslationRequests();
-        translationService = new LyricsTranslationService(targetLanguage);
-        translationService.translateLines(lines, translations -> activity.runOnUiThread(() -> {
+        java.util.function.Consumer<Map<String, TranslationResult>> deliver = translations -> activity.runOnUiThread(() -> {
             if (pageTranslationSession != translationSession.get() || activity.isFinishing()) {
                 return;
             }
 
-            applyTranslations(activity, translations);
+            applyTranslations(activity, translations, targetLanguage);
             if (translationViews.isEmpty()) {
                 translationButton.setVisibility(View.GONE);
                 translationsReady = false;
@@ -1256,21 +1342,27 @@ public class BeautifulLyricsHook extends SpotifyHook {
             translationsReady = true;
             translationButton.setEnabled(true);
             applyTranslationVisibility(activity);
-        }));
+        });
+        cancelTranslationRequests();
+        if (lines.isEmpty()) deliver.accept(Collections.emptyMap());
+        else {
+            translationService = new LyricsTranslationService(targetLanguage);
+            translationService.translateLines(lines, deliver::accept);
+        }
     }
 
-    private void applyTranslations(Activity activity, Map<String, TranslationResult> translations) {
+    private void applyTranslations(Activity activity, Map<String, TranslationResult> translations, String language) {
         translationViews.clear();
 
         for (TranslationBinding binding : translationBindings) {
             TranslationResult result = translations.get(binding.sourceText);
-            if (result == null || result.translatedText.isBlank()) {
-                continue;
-            }
+            String translated = binding.hasProviderTranslation(language) ? binding.providerTranslation
+                    : result == null ? "" : result.translatedText;
+            if (translated.isBlank()) continue;
 
             if (binding.kind == TranslationKind.SYLLABLE) {
                 List<TimedTranslationToken> tokens = LyricsTranslationMapper.mapTokens(
-                        binding.sourceSyllables, result.translatedText);
+                        binding.sourceSyllables, translated);
                 if (tokens.isEmpty()) {
                     continue;
                 }
@@ -1294,7 +1386,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 translationViews.add(binding.translationContainer);
             } else if (binding.kind == TranslationKind.LINE) {
                 LineVocal translatedLine = new LineVocal();
-                translatedLine.text = result.translatedText;
+                translatedLine.text = translated;
                 translatedLine.startTime = binding.lineVocal.startTime;
                 translatedLine.endTime = binding.lineVocal.endTime;
                 translatedLine.oppositeAligned = binding.lineVocal.oppositeAligned;
@@ -1306,7 +1398,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 binding.animationGroup.add(translatedVocals);
                 translationViews.add(binding.translationContainer);
             } else {
-                binding.staticTranslation.setText(result.translatedText);
+                binding.staticTranslation.setText(translated);
                 binding.hasTranslation = true;
                 translationViews.add(binding.staticTranslation);
             }
@@ -1575,7 +1667,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
                 String cachedLyrics = LYRICS_RESPONSE_CACHE.get(id);
                 if (cachedLyrics != null && !cachedLyrics.isBlank()) {
-                    handleLyricsResponseString(activity, track, lyricsContainer, pageTranslationSession, id, cachedLyrics);
+                    resolveLyrics(activity, track, lyricsContainer, pageTranslationSession, prefs, id, cachedLyrics);
                     return;
                 }
 
@@ -1597,7 +1689,8 @@ public class BeautifulLyricsHook extends SpotifyHook {
                         if (!response.isSuccessful() || response.body() == null) {
                             int responseCode = response.code();
                             response.close();
-                            showNoLyrics(activity, track, pageTranslationSession, "HTTP " + responseCode);
+                            resolveLyrics(activity, track, lyricsContainer, pageTranslationSession, prefs, id, null,
+                                    responseCode == 404 ? "" : "Original lyrics HTTP " + responseCode);
                             return;
                         }
                         String contentFull;
@@ -1613,13 +1706,14 @@ public class BeautifulLyricsHook extends SpotifyHook {
                             showNoLyrics(activity, track, pageTranslationSession, "empty response");
                             return;
                         }
-                        handleLyricsResponseString(activity, track, lyricsContainer, pageTranslationSession, id, contentFull);
+                        resolveLyrics(activity, track, lyricsContainer, pageTranslationSession, prefs, id, contentFull);
                     }
 
                     @Override
                     public void onFailure(@NotNull Call call, @NotNull IOException e) {
                         if (call.isCanceled() || !isOverlaySessionActive(activity, track, pageTranslationSession)) return;
-                        showNoLyrics(activity, track, pageTranslationSession, e.getMessage() == null ? "request failed" : e.getMessage());
+                        resolveLyrics(activity, track, lyricsContainer, pageTranslationSession, prefs, id, null,
+                                "Original lyrics could not connect");
                     }
                 });
             } catch (Exception ex) {
@@ -1698,7 +1792,67 @@ public class BeautifulLyricsHook extends SpotifyHook {
         }
     }
 
-    private void handleLyricsResponseString(Activity activity, SpotifyTrack track, LinearLayout lyricsContainer, int pageTranslationSession, String id, String contentFull) {
+    private static String selectedLyricsSource(SharedPreferences prefs, String id) {
+        String source = prefs.getString("lyrics_provider_" + id, prefs.getBoolean("lyrics_original_" + id, false)
+                ? WordTimedLyrics.ORIGINAL : "Preferred timing");
+        return source;
+    }
+
+    private void resolveLyrics(Activity activity, SpotifyTrack track, LinearLayout container, int session,
+                               SharedPreferences prefs, String id, String original) {
+        resolveLyrics(activity, track, container, session, prefs, id, original, "");
+    }
+
+    private void resolveLyrics(Activity activity, SpotifyTrack track, LinearLayout container, int session,
+                               SharedPreferences prefs, String id, String original, String originalStatus) {
+        if (!isOverlaySessionActive(activity, track, session)) return;
+        JsonObject base;
+        try {
+            base = original == null ? null : WordTimedLyrics.object(JsonParser.parseString(original));
+        } catch (RuntimeException invalid) {
+            base = null;
+        }
+        if (base != null && validLyrics(base)) LYRICS_RESPONSE_CACHE.put(id, original);
+        else base = null;
+        long duration = verifiedLyricsDuration(track);
+        if (duration <= 0 && WordTimedLyrics.canSync(base)) {
+            duration = com.lenerd.spotifyplus.module.scripting.SpotifyServices.lookupCurrentTrackDuration(track.uri);
+            if (!isOverlaySessionActive(activity, track, session)) return;
+        }
+        String source = selectedLyricsSource(prefs, id);
+        var lookup = WordTimedLyrics.LOCAL.equals(source) ? WordTimedLyrics.localTiming(activity, id)
+                : WordTimedLyrics.select(track, duration, base, source, prefs, SHARED_HTTP_CLIENT);
+        String content = lookup.lyrics() != null ? lookup.lyrics() : base == null ? null : original;
+        if (!isOverlaySessionActive(activity, track, session)) return;
+        if (content == null) {
+            String status = lookup.status().isEmpty() ? originalStatus : lookup.status();
+            showNoLyrics(activity, track, session, status, !status.isEmpty());
+            return;
+        }
+        handleLyricsResponseString(activity, track, container, session, content, lookup.status(), duration);
+    }
+
+    private long verifiedLyricsDuration(SpotifyTrack track) {
+        if (track == null) return 0L;
+        if (track.duration > 0L) return LocalLyricsAlignment.verifiedDuration(track.uri, track.duration, null, 0L);
+        var controller = syncMediaController;
+        var metadata = controller == null ? null : controller.getMetadata();
+        return LocalLyricsAlignment.verifiedDuration(track.uri, 0L,
+                metadata == null ? null : metadata.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID),
+                metadata == null ? 0L : metadata.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
+    }
+
+    private static boolean validLyrics(JsonObject lyrics) {
+        String type = WordTimedLyrics.string(lyrics, "Type");
+        return switch (type) {
+            case "Static" -> !WordTimedLyrics.array(lyrics.get("Lines")).isEmpty();
+            case "Line", "Syllable" -> !WordTimedLyrics.array(lyrics.get("Content")).isEmpty();
+            default -> false;
+        };
+    }
+
+    private void handleLyricsResponseString(Activity activity, SpotifyTrack track, LinearLayout lyricsContainer, int pageTranslationSession,
+                                            String contentFull, String status, long recordingDuration) {
         JsonElement parsedResponse;
         try {
             parsedResponse = JsonParser.parseString(contentFull);
@@ -1710,13 +1864,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
             showNoLyrics(activity, track, pageTranslationSession, "response was not a JSON object");
             return;
         }
-        JsonObject jsonObject = parsedResponse.getAsJsonObject();
+        JsonObject original = parsedResponse.getAsJsonObject();
+        WordTimedLyrics.applyDisplayOffset(original);
+        boolean lineOnly = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE).getBoolean("lyrics_line_only", false);
+        JsonObject jsonObject = lineOnly ? WordTimedLyrics.lineDisplay(original) : original;
         JsonElement typeElement = jsonObject.get("Type");
         if (typeElement == null || !typeElement.isJsonPrimitive()) {
             showNoLyrics(activity, track, pageTranslationSession, "missing lyric type");
             return;
         }
-        String content = contentFull;
+        String content = jsonObject.toString();
         String type = typeElement.getAsString();
         String lyricsField = type.equals("Static") ? "Lines" : type.equals("Syllable") || type.equals("Line") ? "Content" : "";
         JsonElement lyricsElement = lyricsField.isEmpty() ? null : jsonObject.get(lyricsField);
@@ -1724,7 +1881,6 @@ public class BeautifulLyricsHook extends SpotifyHook {
             showNoLyrics(activity, track, pageTranslationSession, lyricsField.isEmpty() ? "unsupported lyric type " + type : "empty " + type + " lyrics");
             return;
         }
-        LYRICS_RESPONSE_CACHE.put(id, contentFull);
         var writers = jsonObject.get("SongWriters");
         String writtenBy;
         if (writers != null && writers.isJsonArray()) {
@@ -1744,6 +1900,21 @@ public class BeautifulLyricsHook extends SpotifyHook {
         handler.post(() -> {
             if (!isOverlaySessionActive(activity, track, pageTranslationSession)) return;
             try {
+                updateSyncAvailability(original);
+                lyricsRecordingDuration = recordingDuration;
+                String source = WordTimedLyrics.string(original, "Source");
+                if (source.isBlank()) source = WordTimedLyrics.ORIGINAL;
+                String upstream = WordTimedLyrics.string(original, "UpstreamSource");
+                String timing = type.equals("Syllable") ? "Word timing" : type.equals("Line") ? "Line timing" : "Unsynced";
+                lyricsProviderStatus = timing + " · " + source + (upstream.isEmpty() ? "" : " (" + upstream + ")");
+                String enrichment = WordTimedLyrics.string(original, "EnrichmentSource");
+                if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) {
+                    mergeReport = WordTimedLyrics.string(original, "PlusMergeQA");
+                }
+                if (!enrichment.isEmpty()) lyricsProviderStatus += "\nEnrichment source · " + enrichment;
+                if (!status.isEmpty()) lyricsProviderStatus += "\n" + status;
+                communitySynced = false;
+                if (reportButton != null) reportButton.setVisibility(View.GONE);
                 if (type.equals("Syllable")) {
                     communitySynced = jsonObject.has("Community") && jsonObject.get("Community").getAsBoolean();
                     if (reportButton != null) reportButton.setVisibility(communitySynced ? View.VISIBLE : View.GONE);
@@ -1759,8 +1930,6 @@ public class BeautifulLyricsHook extends SpotifyHook {
                     renderSyllableLyrics(activity, transformedLyrics, lyricsContainer, track, writtenBy, submitter);
                     beginTranslations(activity, transformedLyrics, lyricsContainer, pageTranslationSession);
                 } else if (type.equals("Line")) {
-                    syncSource = jsonObject.deepCopy();
-                    if (syncButton != null) syncButton.setVisibility(View.VISIBLE);
                     Gson gson = new Gson();
                     LineSyncedLyrics providerLyrics = gson.fromJson(content, LineSyncedLyrics.class);
                     ProviderLyrics lyrics = new ProviderLyrics();
@@ -1796,12 +1965,13 @@ public class BeautifulLyricsHook extends SpotifyHook {
         if (backgroundContainer == null) return;
         SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
         String staticPalette = LyricsPhase3Settings.getStaticPalette(prefs);
-        if (LyricsPhase3Settings.isStaticPalette(staticPalette)) {
+        boolean highContrast = prefs.getBoolean("lyrics_high_contrast", false);
+        if (highContrast || LyricsPhase3Settings.isStaticPalette(staticPalette)) {
             backgroundContainer.removeAllViews();
             animatedBackground = null;
             backgroundScrim = null;
-            int primary = LyricsPhase3Settings.primaryColorForPalette(staticPalette);
-            int secondary = LyricsPhase3Settings.secondaryColorForPalette(staticPalette);
+            int primary = highContrast ? 0xFF101010 : LyricsPhase3Settings.primaryColorForPalette(staticPalette);
+            int secondary = highContrast ? primary : LyricsPhase3Settings.secondaryColorForPalette(staticPalette);
             activeLyricsAccentColor = primary;
             GradientDrawable gradient = new GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1866,15 +2036,18 @@ public class BeautifulLyricsHook extends SpotifyHook {
         Context target = context != null ? context : overlayActivity;
         if (target == null) return false;
         SharedPreferences prefs = target.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
-        return LyricsPhase3Settings.isCalmerMotion(prefs);
+        return LyricsPhase3Settings.isReducedMotion(target, prefs);
     }
 
     private void attachLongPressShare(View view, String lineText) {
         if (view == null || lineText == null || lineText.trim().isEmpty()) return;
         view.setLongClickable(true);
+        int session = translationSession.get();
+        SpotifyTrack track = activeLyricsTrack;
         view.setOnLongClickListener(v -> {
             Activity activity = overlayActivity;
-            if (activity == null || activity.isFinishing()) return false;
+            if (activity == null || track == null || activity.isFinishing() || !view.isAttachedToWindow()
+                    || !isOverlaySessionActive(activity, track, session)) return false;
             LyricShareHelper.showLineActionDialog(activity, lineText, activeLyricsTrack, activeLyricsAlbumArt, activeLyricsAccentColor);
             return true;
         });
@@ -2051,6 +2224,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
             if (i > 0) lp.setMarginStart(dpToPx(6, activity));
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> {
+                if (prefs.getBoolean("lyrics_offset_haptics", false)) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                }
                 int updated = LyricsOffsetStore.nudgeOffsetMs(prefs, trackUri, delta);
                 valueLabel.setText(LyricsOffsetStore.formatOffsetLabel(updated));
                 updateSyncOffsetChip();
@@ -2060,9 +2236,102 @@ public class BeautifulLyricsHook extends SpotifyHook {
         }
         root.addView(buttonRow);
 
-        new android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Lyrics Timing Offset")
-                .setView(root)
+        android.widget.CheckBox haptics = new android.widget.CheckBox(activity);
+        haptics.setText("Vibrate when adjusting lyric timing");
+        haptics.setChecked(prefs.getBoolean("lyrics_offset_haptics", false));
+        haptics.setOnCheckedChangeListener((view, enabled) ->
+                prefs.edit().putBoolean("lyrics_offset_haptics", enabled).apply());
+        root.addView(haptics);
+
+        android.widget.EditText transfer = new android.widget.EditText(activity);
+        transfer.setSingleLine();
+        transfer.setHint("Paste timing correction");
+        root.addView(transfer);
+        Button copy = new Button(activity);
+        copy.setText("Copy timing correction");
+        copy.setOnClickListener(v -> {
+            String correction = trackUri + " " + LyricsOffsetStore.getOffsetMs(prefs, trackUri);
+            android.content.ClipboardManager clipboard = activity.getSystemService(android.content.ClipboardManager.class);
+            if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lyrics timing correction", correction));
+        });
+        root.addView(copy);
+        Button apply = new Button(activity);
+        apply.setText("Apply pasted correction");
+        apply.setOnClickListener(v -> {
+            String value = transfer.getText().toString().trim();
+            String prefix = trackUri + " ";
+            try {
+                if (!Objects.equals(currentTrackUri, trackUri) || !value.startsWith(prefix)) {
+                    throw new IllegalArgumentException();
+                }
+                int offset = Integer.parseInt(value.substring(prefix.length()));
+                if (offset != LyricsOffsetStore.clampOffsetMs(offset)) throw new IllegalArgumentException();
+                LyricsOffsetStore.setOffsetMs(prefs, trackUri, offset);
+                valueLabel.setText(LyricsOffsetStore.formatOffsetLabel(offset));
+                updateSyncOffsetChip();
+                lastTimestamp = -9999d;
+            } catch (IllegalArgumentException error) {
+                transfer.setError("Enter a valid correction for this song");
+            }
+        });
+        root.addView(apply);
+
+        String id = trackUri.substring(trackUri.lastIndexOf(':') + 1);
+        TextView status = new TextView(activity);
+        status.setText(lyricsProviderStatus);
+        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) {
+            status.setOnLongClickListener(view -> {
+                lyricsProbeDialog = new android.app.AlertDialog.Builder(activity).setTitle("Lyrics diagnostics")
+                        .setMessage((mergeReport.isEmpty() ? "No qualifying merge" : mergeReport)
+                                + "\nAll rendered groups including primary source"
+                                + "\nOpposite alignment " + oppositeGroups + " · backing " + backingGroups + " · romanized " + renderedRomanized
+                                + "\nProvider translation bindings " + providerTranslations
+                                + "\nFirst rendered or bound (ms) " + firstRendered)
+                        .setPositiveButton("Close", null).show();
+                return true;
+            });
+        }
+        root.addView(status);
+        android.widget.CheckBox lineOnly = new android.widget.CheckBox(activity);
+        lineOnly.setText("Show line timing only");
+        lineOnly.setChecked(prefs.getBoolean("lyrics_line_only", false));
+        root.addView(lineOnly);
+        android.widget.CheckBox romanizedToggle = new android.widget.CheckBox(activity);
+        romanizedToggle.setText("Show romanized text");
+        romanizedToggle.setChecked(LyricsPhase3Settings.isShowRomanized(prefs));
+        root.addView(romanizedToggle);
+        android.widget.CheckBox contrast = new android.widget.CheckBox(activity);
+        contrast.setText("High-contrast background");
+        contrast.setChecked(prefs.getBoolean("lyrics_high_contrast", false));
+        contrast.setOnCheckedChangeListener((view, enabled) -> {
+            prefs.edit().putBoolean("lyrics_high_contrast", enabled).apply();
+            updateOverlayBackground(activity, activeLyricsTrack, activeLyricsAlbumArt, prefs.getBoolean("lyric_enable_background", true));
+        });
+        root.addView(contrast);
+        Button source = new Button(activity);
+        source.setText("Lyrics source · " + selectedLyricsSource(prefs, id));
+        root.addView(source);
+        Button retry = new Button(activity);
+        retry.setText("Reload lyrics");
+        root.addView(retry);
+        Button meaning = new Button(activity);
+        meaning.setText("Song story and annotations · Genius");
+        root.addView(meaning);
+        Button align = new Button(activity);
+        align.setText("Align local WAV file");
+        String noAlignment = LocalLyricsAlignment.unavailableReason(syncSource, lyricsRecordingDuration);
+        align.setEnabled(noAlignment == null);
+        root.addView(align);
+        if (noAlignment != null) {
+            TextView reason = new TextView(activity);
+            reason.setText(noAlignment);
+            root.addView(reason);
+        }
+
+        android.app.AlertDialog controls = new android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Lyrics options and timing")
+
+                .setView(scrollTimingControls(activity, root))
                 .setNeutralButton("Reset (0ms)", (d, w) -> {
                     LyricsOffsetStore.setOffsetMs(prefs, trackUri, 0);
                     updateSyncOffsetChip();
@@ -2070,6 +2339,96 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 })
                 .setPositiveButton("Done", null)
                 .show();
+        Runnable reload = () -> {
+            controls.dismiss();
+            if (Objects.equals(currentTrackUri, trackUri) && activeLyricsTrack != null) loadTrack(activeLyricsTrack);
+        };
+        lineOnly.setOnCheckedChangeListener((view, enabled) -> {
+            prefs.edit().putBoolean("lyrics_line_only", enabled).apply();
+            reload.run();
+        });
+        romanizedToggle.setOnCheckedChangeListener((view, enabled) -> {
+            prefs.edit().putBoolean(LyricsPhase3Settings.PREF_SHOW_ROMANIZED, enabled).apply();
+            reload.run();
+        });
+        source.setOnClickListener(view -> chooseLyricsSource(activity, id, reload));
+        retry.setOnClickListener(view -> reload.run());
+        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) {
+            meaning.setOnLongClickListener(view -> {
+                lyricsProbeDialog = new android.app.AlertDialog.Builder(activity).setTitle("Genius checks")
+                        .setItems(new String[]{"Hold result for 15 seconds", "Close lyrics with lookup open",
+                                "Close lyrics with story open", "Close lyrics with search open", "Close lyrics with override open"}, (dialog, choice) -> {
+                            if (activeLyricsTrack == null || overlayActivity != activity || !controls.isShowing()
+                                    || !Objects.equals(currentTrackUri, trackUri)) return;
+                            controls.dismiss();
+                            closeGeniusSession();
+                            FrameLayout host = overlayHost;
+                            if (choice >= 2) {
+                                String stage = new String[]{"Story", "Search", "Override"}[choice - 2];
+                                geniusSession = GeniusLyrics.show(activity, activeLyricsTrack,
+                                        () -> overlayHost == host && overlayActivity == activity && Objects.equals(currentTrackUri, trackUri),
+                                        new GeniusDialogSession.DebugTeardown(stage, () -> dismissOverlay(false)));
+                                return;
+                            }
+                            geniusSession = GeniusLyrics.probe(activity, activeLyricsTrack,
+                                    () -> overlayHost == host && overlayActivity == activity && Objects.equals(currentTrackUri, trackUri),
+                                    choice == 0 ? null : () -> dismissOverlay(false));
+                        }).show();
+                return true;
+            });
+        }
+        meaning.setOnClickListener(view -> {
+            if (activeLyricsTrack == null || !Objects.equals(currentTrackUri, trackUri)) return;
+            controls.dismiss();
+            closeGeniusSession();
+            geniusSession = GeniusLyrics.show(activity, activeLyricsTrack, () -> overlayActivity == activity && Objects.equals(currentTrackUri, trackUri));
+        });
+        align.setOnClickListener(view -> {
+            SpotifyTrack playing = References.getTrackTitle(lpparm, bridge);
+            if (syncSource == null || playing == null || !trackUri.equals(playing.uri)
+                    || !trackUri.equals(currentTrackUri)) return;
+            int session = translationSession.get();
+            long freshDuration = verifiedLyricsDuration(playing);
+            long verifiedDuration = freshDuration > 0 ? freshDuration : lyricsRecordingDuration;
+            controls.dismiss();
+            LocalLyricsAlignment.choose(activity, id, verifiedDuration, syncSource, () -> {
+                if (overlayActivity != activity || translationSession.get() != session
+                        || !trackUri.equals(currentTrackUri)) return false;
+                SpotifyTrack now = References.getTrackTitle(lpparm, bridge);
+                return now != null && trackUri.equals(now.uri);
+            }, reload);
+        });
+    }
+
+    public static void chooseLyricsSource(Activity activity, String id, Runnable changed) {
+        var prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
+        List<String> available = new ArrayList<>(List.of(WordTimedLyrics.PREFERRED, WordTimedLyrics.ORIGINAL,
+                WordTimedLyrics.LRCLIB, WordTimedLyrics.LYRICS_PLUS));
+        if (LocalLyricsAlignment.saved(activity, id) != null) available.add(WordTimedLyrics.LOCAL);
+        String[] sources = available.toArray(new String[0]);
+        int checked = java.util.Arrays.asList(sources).indexOf(selectedLyricsSource(prefs, id));
+        new android.app.AlertDialog.Builder(activity).setTitle("Lyrics source for this track")
+                .setSingleChoiceItems(sources, checked, (dialog, index) -> {
+                    dialog.dismiss();
+                    String source = sources[index];
+                    String optIn = index == 2 ? "lyrics_lrclib_enabled" : index == 3 ? "lyrics_lyricsplus_enabled" : null;
+                    Runnable save = () -> {
+                        var edit = prefs.edit().putString("lyrics_provider_" + id, source);
+                        if (optIn != null) edit.putBoolean(optIn, true);
+                        edit.apply();
+                        changed.run();
+                    };
+                    if (optIn == null || prefs.getBoolean(optIn, false)) save.run();
+                    else new android.app.AlertDialog.Builder(activity).setTitle("Enable " + source + "?")
+                            .setMessage("Lookup sends track title, artist, album and duration to " + source + ".")
+                            .setPositiveButton("Enable", (d, w) -> save.run()).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private android.widget.ScrollView scrollTimingControls(Activity activity, View controls) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.addView(controls);
+        return scroll;
     }
 
     private LyricsSubmitter parseLyricsSubmitter(JsonElement element) {
@@ -2191,6 +2550,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
         int fontSize = getConfiguredFontSizeSp(currentLineSpacingMode);
 
         SyllableSyncedLyrics lyrics = transformedLyrics.lyrics.syllableLyrics;
+        boolean showRomanized = LyricsPhase3Settings.isShowRomanized(prefs);
+        firstRendered.clear();
+        oppositeGroups = backingGroups = providerTranslations = renderedRomanized = 0;
 
         int i = 0;
         for (var vocalGroup : lyrics.content) {
@@ -2257,6 +2619,8 @@ public class BeautifulLyricsHook extends SpotifyHook {
                         dpToPx(4, activity));
 
                 if (set.oppositeAligned) {
+                    oppositeGroups++;
+                    noteRendered("OppositeAligned", set.lead.startTime);
                     parms.addRule(RelativeLayout.ALIGN_PARENT_END);
                     parms.setMargins(dpToPx(35, activity), dpToPx(lineSpacing, activity), dpToPx(25, activity), 0);
 
@@ -2269,9 +2633,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
                 List<SyllableVocals> vocals = new ArrayList<>();
                 double startTime = set.lead.startTime;
+                boolean leadHasSyllableRomanized = showRomanized && hasSyllableRomanization(set.lead.syllables);
+                String groupRomanized = showRomanized && !leadHasSyllableRomanized
+                        ? LyricsPhase3Settings.firstNonBlank(set.lead.romanizedText, set.romanizedText) : "";
 
-                SyllableVocals sv = set.lead.syllables.isEmpty() ? null : new SyllableVocals(vocalGroupContainer, set.lead.syllables, false, false,
+                SyllableVocals sv = set.lead.syllables.isEmpty() ? null : new SyllableVocals(vocalGroupContainer, set.lead.syllables, false, leadHasSyllableRomanized,
                         set.oppositeAligned, activity, fontSize);
+                if (sv != null && leadHasSyllableRomanized) {
+                    renderedRomanized++;
+                    noteRendered("RomanizedText", set.lead.startTime);
+                }
                 ActivityChangedListener followVocal = info -> {
                     View lineView = (View) info.view.getParent().getParent();
                     View scrollView = (View) lyricsContainer.getParent();
@@ -2302,10 +2673,32 @@ public class BeautifulLyricsHook extends SpotifyHook {
                         startTime = Math.min(startTime, backgroundVocal.startTime);
                         if (backgroundVocal.syllables.isEmpty()) continue;
                         SyllableVocals backing = new SyllableVocals(backgroundVocalGroupContainer, backgroundVocal.syllables, true,
-                                false, set.oppositeAligned, activity, fontSize);
+                                showRomanized && hasSyllableRomanization(backgroundVocal.syllables), set.oppositeAligned, activity, fontSize);
                         if (sv == null) backing.activityChanged.addListener(followVocal);
                         vocals.add(backing);
                     }
+                    if (backgroundVocalGroupContainer.getChildCount() > 0) {
+                        backingGroups++;
+                        noteRendered("Background", set.lead.startTime);
+                    }
+                }
+
+                TextView romanizedSubLine = null;
+                if (!groupRomanized.isBlank()) {
+                    romanizedSubLine = new TextView(activity);
+                    romanizedSubLine.setText(groupRomanized);
+                    romanizedSubLine.setTextColor(Color.argb(217, 255, 255, 255));
+                    romanizedSubLine.setTextSize(Math.max(16f, fontSize * 0.62f));
+                    romanizedSubLine.setTypeface(References.beautifulFont.get());
+                    romanizedSubLine.setPadding(dpToPx(6, activity), 0, dpToPx(6, activity), dpToPx(2, activity));
+                    if (set.oppositeAligned) {
+                        romanizedSubLine.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_END);
+                        romanizedSubLine.setGravity(Gravity.END);
+                    }
+                    topGroup.addView(romanizedSubLine, new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                    renderedRomanized++;
+                    noteRendered("RomanizedText", set.lead.startTime);
                 }
 
                 FlexboxLayout translationContainer = createTranslationContainer(activity, set.oppositeAligned);
@@ -2323,6 +2716,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 View.OnTouchListener seekTouchListener = createSeekAndLongPressTouchListener(activity, lyricsContainer, highlightBackground);
                 vocalGroupContainer.setOnTouchListener(seekTouchListener);
                 translationContainer.setOnTouchListener(seekTouchListener);
+                if (romanizedSubLine != null) romanizedSubLine.setOnTouchListener(seekTouchListener);
 
                 View.OnClickListener seekClickListener = (v) -> {
                     resumeAutoFollowAfterTap(lyricsContainer);
@@ -2330,17 +2724,33 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 };
                 vocalGroupContainer.setOnClickListener(seekClickListener);
                 translationContainer.setOnClickListener(seekClickListener);
+                if (romanizedSubLine != null) romanizedSubLine.setOnClickListener(seekClickListener);
                 String syllableLineText = LyricsTranslationMapper.reconstructLine(set.lead.syllables);
                 attachLongPressShare(topGroup, syllableLineText);
                 attachLongPressShare(vocalGroupContainer, syllableLineText);
                 attachLongPressShare(translationContainer, syllableLineText);
+                if (romanizedSubLine != null) attachLongPressShare(romanizedSubLine, syllableLineText);
 
                 CopyOnWriteArrayList<SyncableVocals> syncedVocals = new CopyOnWriteArrayList<>(vocals);
                 vocalGroups.put(vocalGroupContainer, syncedVocals);
-                if (sv != null) translationBindings.add(TranslationBinding.forSyllables(
+                if (sv != null) {
+                    TranslationBinding binding = TranslationBinding.forSyllables(
                         syllableLineText, topGroup,
                         vocalGroupContainer, translationContainer, syncedVocals, sv,
-                        set.lead.syllables, set.oppositeAligned, fontSize));
+                        set.lead.syllables, set.oppositeAligned, fontSize);
+                    String translatedText = set.lead.translatedText != null && !set.lead.translatedText.isBlank()
+                            ? set.lead.translatedText : set.translatedText;
+                    String translationLanguage = set.lead.translationLanguage != null && !set.lead.translationLanguage.isBlank()
+                            ? set.lead.translationLanguage : set.translationLanguage;
+                    if (translatedText != null && !translatedText.isBlank()
+                            && translationLanguage != null && !translationLanguage.isBlank()) {
+                        binding.providerTranslation = translatedText;
+                        binding.providerLanguage = translationLanguage;
+                        providerTranslations++;
+                        noteRendered("TranslatedText", set.lead.startTime);
+                    }
+                    translationBindings.add(binding);
+                }
             }
 
             i++;
@@ -2401,6 +2811,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
         currentLineSpacingMode = prefs.getString("line_spacing", "default");
 
         LineSyncedLyrics lyrics = transformedLyrics.lyrics.lineLyrics;
+        boolean showRomanized = LyricsPhase3Settings.isShowRomanized(prefs);
+        firstRendered.clear();
+        oppositeGroups = backingGroups = providerTranslations = renderedRomanized = 0;
         int lineSpacing = getConfiguredLineSpacingDp(currentLineSpacingMode);
         int fontSize = getConfiguredFontSizeSp(currentLineSpacingMode);
 
@@ -2460,6 +2873,8 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 params.setMargins(dpToPx(25, activity), dpToPx(lineSpacing, activity), dpToPx(35, activity), 0);
 
                 if (vocal.oppositeAligned) {
+                    oppositeGroups++;
+                    noteRendered("OppositeAligned", vocal.startTime);
                     params.addRule(RelativeLayout.ALIGN_PARENT_END);
                     params.setMargins(dpToPx(35, activity), dpToPx(lineSpacing, activity), dpToPx(25, activity), 0);
                     vocalGroupContainer.setJustifyContent(JustifyContent.FLEX_END);
@@ -2474,7 +2889,11 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 lineStack.addView(translationContainer);
                 topGroup.addView(lineStack);
 
-                LineVocals lv = new LineVocals(vocalGroupContainer, vocal, false, activity, fontSize, false);
+                LineVocals lv = new LineVocals(vocalGroupContainer, vocal, showRomanized, activity, fontSize, false);
+                if (showRomanized && vocal.romanizedText != null && !vocal.romanizedText.isBlank()) {
+                    renderedRomanized++;
+                    noteRendered("RomanizedText", vocal.startTime);
+                }
                 lv.activityChanged.addListener(info -> {
                     View lineView = topGroup;
                     View scrollView = (View) lyricsContainer.getParent();
@@ -2492,8 +2911,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 CopyOnWriteArrayList<SyncableVocals> syncedVocals = new CopyOnWriteArrayList<>();
                 syncedVocals.add(lv);
                 vocalGroups.put(vocalGroupContainer, syncedVocals);
-                translationBindings.add(TranslationBinding.forLine(vocal.text, lineStack,
-                        vocalGroupContainer, translationContainer, syncedVocals, vocal, lv, fontSize));
+                TranslationBinding binding = TranslationBinding.forLine(vocal.text, lineStack,
+                        vocalGroupContainer, translationContainer, syncedVocals, vocal, lv, fontSize);
+                if (vocal.translatedText != null && !vocal.translatedText.isBlank()
+                        && vocal.translationLanguage != null && !vocal.translationLanguage.isBlank()) {
+                    binding.providerTranslation = vocal.translatedText;
+                    binding.providerLanguage = vocal.translationLanguage;
+                    providerTranslations++;
+                    noteRendered("TranslatedText", vocal.startTime);
+                }
+                translationBindings.add(binding);
 
                 final double finalStartTime = lv.startTime;
                 int radius = dpToPx(8, activity);
@@ -3022,6 +3449,16 @@ public class BeautifulLyricsHook extends SpotifyHook {
         return lyric instanceof SyllableVocalSet ? ((SyllableVocalSet)lyric).oppositeAligned : lyric instanceof LineVocal && ((LineVocal)lyric).oppositeAligned;
     }
 
+    private static boolean hasSyllableRomanization(List<SyllableMetadata> syllables) {
+        if (syllables == null) return false;
+        for (SyllableMetadata syllable : syllables) {
+            if (syllable != null && syllable.romanizedText != null && !syllable.romanizedText.isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean isMaxPairSpacingEnabled() {
         return currentLineSpacingMode.equals("max");
     }
@@ -3303,6 +3740,13 @@ public class BeautifulLyricsHook extends SpotifyHook {
         SyllableVocals translatedSyllableVocals;
         LineVocals translatedLineVocals;
         boolean hasTranslation;
+        String providerTranslation;
+        String providerLanguage;
+
+        boolean hasProviderTranslation(String language) {
+            return providerTranslation != null && !providerTranslation.isBlank() && providerLanguage != null
+                    && language.equalsIgnoreCase(LyricsTranslationService.normalizeTargetLanguage(providerLanguage));
+        }
 
         private TranslationBinding(TranslationKind kind, String sourceText, ViewGroup lineStack,
                 View originalView, FlexboxLayout translationContainer,

@@ -84,7 +84,7 @@ public class SyllableVocals implements SyncableVocals {
         prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
         this.fontSize = fontSize;
         this.secondary = secondary;
-        this.calmerMotion = LyricsPhase3Settings.isCalmerMotion(prefs);
+        this.calmerMotion = LyricsPhase3Settings.isReducedMotion(activity, prefs);
 
         if(prefs.getString("lyric_animation_style", "Beautiful Lyrics").equals("Apple Music")) {
             yOffsetRange = List.of(
@@ -138,7 +138,9 @@ public class SyllableVocals implements SyncableVocals {
             boolean firstSyllable = true;
 
             for(var syllableMetadata : syllableGroup) {
-                boolean isEmphasized = syllableMetadata.endTime - syllableMetadata.startTime >= 1 && (isRomanized ? syllableMetadata.romanizedText.length() <= 12 : syllableMetadata.text.length() <= 12);
+                String syllableDisplayText = LyricsPhase3Settings.resolveDisplayText(
+                        syllableMetadata.text, syllableMetadata.romanizedText, isRomanized);
+                boolean isEmphasized = syllableMetadata.endTime - syllableMetadata.startTime >= 1 && syllableDisplayText.length() <= 12;
 
                 GradientTextView textView = new GradientTextView(activity);
 
@@ -152,7 +154,7 @@ public class SyllableVocals implements SyncableVocals {
                     if(!isEmphasized) {
                         if(wordGroup != null) {
                             if(isBackground || secondary) { backgroundLyricLabelStyle(textView); }  else { lyricLabelStyle(textView); }
-                            textView.setText(isRomanized ? syllableMetadata.romanizedText : syllableMetadata.text);
+                            textView.setText(syllableDisplayText);
 
                             wordGroup.addView(textView);
                             views.add(wordGroup);
@@ -160,12 +162,12 @@ public class SyllableVocals implements SyncableVocals {
                             wordGroup = null;
                         } else {
                             if(isBackground || secondary) { backgroundLyricLabelStyle(textView); }  else { lyricLabelStyle(textView); }
-                            textView.setText(isRomanized ? syllableMetadata.romanizedText : syllableMetadata.text);
+                            textView.setText(syllableDisplayText);
 
                             views.add(textView);
                         }
                     } else {
-                        List<String> letterTexts = (isRomanized ? syllableMetadata.romanizedText : syllableMetadata.text).chars().mapToObj(c -> String.valueOf((char) c)).collect(Collectors.toList());
+                        List<String> letterTexts = syllableDisplayText.chars().mapToObj(c -> String.valueOf((char) c)).collect(Collectors.toList());
 
                         double relativeTimestep = 1d / letterTexts.size();
 
@@ -205,11 +207,11 @@ public class SyllableVocals implements SyncableVocals {
                         }
 
                         if(isBackground || secondary) { backgroundEmphasizedLyricLabelStyle(textView); } else { emphasizedLyricLabelStyle(textView); }
-                        textView.setText(isRomanized ? syllableMetadata.romanizedText : syllableMetadata.text);
+                        textView.setText(syllableDisplayText);
 
                         wordGroup.addView(textView);
                     } else {
-                        List<String> letterTexts = (isRomanized ? syllableMetadata.romanizedText : syllableMetadata.text).chars().mapToObj(c -> String.valueOf((char) c)).collect(Collectors.toList());
+                        List<String> letterTexts = syllableDisplayText.chars().mapToObj(c -> String.valueOf((char) c)).collect(Collectors.toList());
                         double relativeTimestep = 1d / letterTexts.size();
 
                         letters.clear();

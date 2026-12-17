@@ -1,7 +1,11 @@
 package com.lenerd46.spotifyplus.beautifullyrics.entities;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.provider.Settings;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -18,6 +22,7 @@ public final class LyricsPhase3Settings {
     public static final String PREF_STATIC_PALETTE = "lyrics_static_palette";
     public static final String PREF_CALMER_MOTION = "lyrics_calmer_motion";
     public static final String PREF_KEEP_SCREEN_ON = "lyrics_keep_screen_on";
+    public static final String PREF_SHOW_ROMANIZED = "lyrics_show_romanized";
 
     public static final String PALETTE_ARTWORK = "artwork";
     public static final String PALETTE_MIDNIGHT_SLATE = "midnight_slate";
@@ -109,6 +114,49 @@ public final class LyricsPhase3Settings {
 
     public static boolean isCalmerMotion(SharedPreferences prefs) {
         return prefs != null && prefs.getBoolean(PREF_CALMER_MOTION, false);
+    }
+
+    public static boolean isReducedMotion(boolean calmerMotionPref, boolean systemAnimatorsEnabled) {
+        return calmerMotionPref || !systemAnimatorsEnabled;
+    }
+
+    public static boolean areSystemAnimatorsEnabled(Context context) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
+                return false;
+            }
+            if (context != null && context.getContentResolver() != null) {
+                float scale = Settings.Global.getFloat(
+                        context.getContentResolver(),
+                        Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f
+                );
+                return scale > 0f;
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    public static boolean isReducedMotion(Context context, SharedPreferences prefs) {
+        return isReducedMotion(isCalmerMotion(prefs), areSystemAnimatorsEnabled(context));
+    }
+
+    public static boolean isShowRomanized(SharedPreferences prefs) {
+        return prefs != null && prefs.getBoolean(PREF_SHOW_ROMANIZED, false);
+    }
+
+    public static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) return primary;
+        if (fallback != null && !fallback.isBlank()) return fallback;
+        return "";
+    }
+
+    public static String resolveDisplayText(String text, String romanizedText, boolean showRomanized) {
+        if (showRomanized && romanizedText != null && !romanizedText.isBlank()) {
+            return romanizedText;
+        }
+        return text != null ? text : "";
     }
 
     public static boolean isKeepScreenOn(SharedPreferences prefs) {

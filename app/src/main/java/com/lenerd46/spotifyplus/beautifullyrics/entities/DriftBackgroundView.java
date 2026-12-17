@@ -45,7 +45,7 @@ public final class DriftBackgroundView extends View {
         super(context);
         String quality = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE)
                 .getString("lyric_background_quality", "high");
-        calmerMotion = LyricsPhase3Settings.isCalmerMotion(context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE));
+        calmerMotion = LyricsPhase3Settings.isReducedMotion(context, context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE));
         frameDelay = "superLow".equalsIgnoreCase(quality) ? 66 : "low".equals(quality) ? 50 : 33;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         updateImage(artwork);

@@ -35,6 +35,14 @@ def replace(path, old, new):
 
 def run(command, directory): subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], cwd=directory, check=True)
 
+def remove_sdk_link(path):
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_junction():
+        path.rmdir()
+    elif path.exists():
+        shutil.rmtree(path)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=pathlib.Path)
@@ -212,7 +220,49 @@ def main():
     services=generated/'com/lenerd/spotifyplus/module/scripting/SpotifyServices.java'
     replace(services, '    public Object execute(String operation, JSONObject args) throws Exception {', '''    public Object execute(String operation, JSONObject args) throws Exception {
         if (operation.startsWith("shuffleplus.")) return com.lenerd46.spotifyplus.api2.ShufflePlusBridge.execute(loader, operation, args);
+        if (operation.equals("lyrics.setLiked")) {
+            String uri = args.getString("uri");
+            return com.lenerd46.spotifyplus.hooks.NowPlayingHeartHook.setLyricsLiked(
+                    context, args.getBoolean("liked"), () -> {
+                        try {
+                            return uri.equals(((JSONObject) execute("player.state", new JSONObject())).optString("trackUri"));
+                        } catch (Exception error) {
+                            return false;
+                        }
+                    });
+        }
+        if (operation.equals("lyrics.wordTiming")) return com.lenerd46.spotifyplus.hooks.WordTimedLyrics.extensionLookup(
+                context, com.google.gson.JsonParser.parseString(args.toString()).getAsJsonObject());
+        if (operation.equals("lyrics.chooseSource") || operation.equals("lyrics.genius") || operation.equals("lyrics.alignLocal")) {
+            String uri = args.getString("uri");
+            if (!uri.equals(((JSONObject) execute("player.state", new JSONObject())).optString("trackUri"))) return false;
+            return com.lenerd46.spotifyplus.hooks.WordTimedLyrics.extensionOptions(operation, args, () -> {
+                        try { return uri.equals(((JSONObject) executeSync("player.state", new JSONObject())).optString("trackUri")); }
+                        catch (Exception ignored) { return false; }
+                    });
+        }
         if (operation.startsWith("liked.")) return com.lenerd46.spotifyplus.api2.NativeLikedSongsBridge.execute(operation, args);''')
+    replace(services, '    private Object metadata(String uri) throws Exception {', '''    /** Resolve the same track metadata used by the API-2 player, never on the UI thread. */
+    public static long lookupCurrentTrackDuration(String uri) {
+        SpotifyServices services = active;
+        if (services == null || uri == null || !uri.matches("spotify:track:[A-Za-z0-9]{22}")
+                || Looper.myLooper() == Looper.getMainLooper()) return 0L;
+        try {
+            if (!services.matchesCurrentTrack(uri)) return 0L;
+            Object response = services.metadata(uri);
+            if (!(response instanceof JSONObject track) || !uri.equals(track.optString("uri"))
+                    || !services.matchesCurrentTrack(uri)) return 0L;
+            return Math.max(0L, track.optLong("durationMs"));
+        } catch (Exception unavailable) {
+            return 0L;
+        }
+    }
+
+    private synchronized boolean matchesCurrentTrack(String uri) {
+        return lastState != null && uri.equals(lastState.optString("trackUri"));
+    }
+
+    private Object metadata(String uri) throws Exception {''')
     replace(services, '    private Object modifyPlaylist(String operation, JSONObject args) throws Exception {', '''    private Object modifyPlaylist(String operation, JSONObject args) throws Exception {
         // 9.1.94 changed the generated builder aliases and creation-origin enum.
         if (operation.equals("playlists.create")) {
@@ -283,8 +333,7 @@ def main():
             project=source/'scripts'/name
             run(['npm','ci','--ignore-scripts'],project)
             sdk_link=project/'node_modules/spotifyplus'
-            if sdk_link.is_symlink():sdk_link.unlink()
-            elif sdk_link.exists():shutil.rmtree(sdk_link)
+            remove_sdk_link(sdk_link)
             try:
                 sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
             except OSError:
@@ -352,8 +401,7 @@ def main():
     suite_root=ROOT/'extensions/local-suite'
     suite_sdk_link=suite_root/'node_modules/spotifyplus'
     suite_sdk_link.parent.mkdir(parents=True,exist_ok=True)
-    if suite_sdk_link.is_symlink():suite_sdk_link.unlink()
-    elif suite_sdk_link.exists():shutil.rmtree(suite_sdk_link)
+    remove_sdk_link(suite_sdk_link)
     try:
         suite_sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
     except OSError:

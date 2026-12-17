@@ -442,4 +442,9 @@
     <string name="sponsorblock_privacy_disclosure">Opt-in only. Sends only a 4-character SHA-256 hash prefix of podcast episode IDs with service=Spotify to sponsor.ajay.app. Never sends Spotify tokens, account identifiers, or music track IDs.</string>
     <string name="sponsorblock_auto_skip_gated_notice">Automatic skip remains gated off pending Spotify 9.2.0.2053 live seek validation on device. Manual segment view, Skip, and Undo Skip are available.</string>
     <string name="module_description">Enhance Spotify with cool stuff</string>
+    <string name="ui_lyrics_connection_error">Lyrics could not load. Check your connection and try again.</string>
+    <string name="ui_lyrics_retry">Retry lyrics</string>
+    <string name="ui_lyrics_lrclib_enable">Use LRCLIB word timing (shares song title, artist, album, and duration with LRCLIB)</string>
+    <string name="ui_lyrics_lyricsplus_enable">Use LyricsPlus timing (shares song title, artist, album, and duration with LyricsPlus)</string>
+    <string name="ui_lyrics_genius_enable">Allow on-demand Genius lookups (shares song title and artist or a chosen Genius song ID)</string>
 </resources>

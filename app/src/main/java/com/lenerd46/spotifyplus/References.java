@@ -158,9 +158,18 @@ public class References {
                         saved = Boolean.parseBoolean(savedValue);
                     }
 
-//                    long duration = (Long) XposedHelpers.callMethod(state, "duration");
-
-                    return new SpotifyTrack(title, artist, album, uri, position, color, timestamp, imageId, 0, saved);
+                    // Duration and URI come from this same player-state snapshot.
+                    long duration = 0L;
+                    try {
+                        Object value = XposedHelpers.callMethod(state, "duration");
+                        if (!(value instanceof Number)) {
+                            value = com.lenerd.spotifyplus.module.symbols.Optionals.get(value);
+                        }
+                        if (value instanceof Number number) duration = Math.max(0L, number.longValue());
+                    } catch (Throwable ignored) {
+                        // Missing duration must not hide otherwise valid track metadata.
+                    }
+                    return new SpotifyTrack(title, artist, album, uri, position, color, timestamp, imageId, duration, saved);
                 } else {
                     XposedBridge.log("[SpotifyPlus] ContextTrack not found!");
                     return null;

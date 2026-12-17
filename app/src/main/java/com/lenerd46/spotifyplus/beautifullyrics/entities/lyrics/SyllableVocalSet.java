@@ -14,4 +14,10 @@ public class SyllableVocalSet {
     public SyllableVocal lead;
     @SerializedName("Background")
     public List<SyllableVocal> background;
+    @SerializedName(value = "RomanizedText", alternate = {"romanizedText"})
+    public String romanizedText;
+    @SerializedName("TranslatedText")
+    public String translatedText;
+    @SerializedName("TranslationLanguage")
+    public String translationLanguage;
 }

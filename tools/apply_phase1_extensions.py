@@ -294,10 +294,10 @@ def apply_patch(source: pathlib.Path, includes: tuple[str, ...]) -> None:
     try:
         source_from_root = source.relative_to(ROOT.resolve()).as_posix()
     except ValueError:
-        command = ['git', 'apply', '-p1']
+        command = ['git', 'apply', '--ignore-space-change', '-p1']
         cwd = source
     else:
-        command = ['git', 'apply', '-p1', f'--directory={source_from_root}']
+        command = ['git', 'apply', '--ignore-space-change', '-p1', f'--directory={source_from_root}']
         cwd = ROOT
         includes = tuple(f'{source_from_root}/{pattern}' for pattern in includes)
     command.extend(f'--include={pattern}' for pattern in includes)

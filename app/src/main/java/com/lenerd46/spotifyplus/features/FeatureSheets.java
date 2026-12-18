@@ -31,6 +31,9 @@ public final class FeatureSheets {
     public static LinearLayout column(Context c){LinearLayout v=new LinearLayout(c);v.setOrientation(LinearLayout.VERTICAL);return v;}
     public static void toast(String message){Activity a=References.currentActivity;if(a!=null)a.runOnUiThread(()->Toast.makeText(a,message,Toast.LENGTH_LONG).show());}
     public static Dialog show(String title, java.util.function.Consumer<LinearLayout> content) {
+        return show(title, content, null);
+    }
+    public static Dialog show(String title, java.util.function.Consumer<LinearLayout> content, Runnable onDismiss) {
         Activity a=References.currentActivity;
         if(a==null||a.isFinishing()||a.isDestroyed())return null;
         Dialog previous=current.get();if(previous!=null)previous.dismiss();
@@ -45,7 +48,12 @@ public final class FeatureSheets {
         ScrollView scroll=new ScrollView(a);scroll.setFillViewport(true);scroll.addView(root);scroll.setBackgroundColor(0xff171f24);
         scroll.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
         dialog.setContentView(scroll);dialog.show();current=new java.lang.ref.WeakReference<>(dialog);
-        dialog.setOnDismissListener(d->{if(current.get()==dialog)current.clear();});
+        dialog.setOnDismissListener(d->{
+            if(current.get()==dialog)current.clear();
+            if(onDismiss!=null){
+                try{onDismiss.run();}catch(Throwable ignored){}
+            }
+        });
         if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);
         return dialog;
     }

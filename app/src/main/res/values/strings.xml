@@ -447,4 +447,15 @@
     <string name="ui_lyrics_lrclib_enable">Use LRCLIB word timing (shares song title, artist, album, and duration with LRCLIB)</string>
     <string name="ui_lyrics_lyricsplus_enable">Use LyricsPlus timing (shares song title, artist, album, and duration with LyricsPlus)</string>
     <string name="ui_lyrics_genius_enable">Allow on-demand Genius lookups (shares song title and artist or a chosen Genius song ID)</string>
+    <string name="song_credits_button">Song Credits (Plus)</string>
+    <string name="song_credits_title">Song Credits</string>
+    <string name="song_credits_loading">Loading song credits…</string>
+    <string name="song_credits_empty">No credits are listed for this song.</string>
+    <string name="song_credits_unsupported">Song credits are not available in a supported format for this song.</string>
+    <string name="song_credits_transient_error">Could not load song credits right now. Check your connection and try again.</string>
+    <string name="song_credits_retry">Retry</string>
+    <string name="song_credits_refresh">Refresh</string>
+    <string name="song_credits_track_changed">Playback moved to another song.</string>
+    <string name="song_credits_load_current">Load current song</string>
+    <string name="song_credits_artist_unavailable">Could not open this artist page in Spotify.</string>
 </resources>

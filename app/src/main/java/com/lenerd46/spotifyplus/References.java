@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -272,15 +273,19 @@ public class References {
         return activity.getSharedPreferences(name, Context.MODE_PRIVATE);
     }
 
-    private static final List<PlayerStateUpdatedListener> listeners = new ArrayList<>();
-    private static final List<TrackStateChangedListener> trackListeners = new ArrayList<>();
+    private static final List<PlayerStateUpdatedListener> listeners = new CopyOnWriteArrayList<>();
+    private static final List<TrackStateChangedListener> trackListeners = new CopyOnWriteArrayList<>();
 
     public static void registerPlayerStateListener(PlayerStateUpdatedListener listener) {
-        listeners.add(listener);
+        if (listener != null) {
+            listeners.add(listener);
+        }
     }
 
     public static void unregisterPlayerStateListener(PlayerStateUpdatedListener listener) {
-        listeners.remove(listener);
+        if (listener != null) {
+            listeners.remove(listener);
+        }
     }
 
     public static void notifyPlayerStateChanged(Object playerState) {

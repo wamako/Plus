@@ -113,7 +113,19 @@ final class ModernContextMenuHook extends SpotifyHook {
         }
         if (uri != null) com.lenerd.spotifyplus.module.hooks.ContextMenuHook.recordHeaderUri(header, uri);
         if (uri != null && headerText.size() == 2) NewContextMenuHook.updateLastFmHeader(header, headerText.get(0), headerText.get(1), uri);
+        String creditsUri = com.lenerd46.spotifyplus.features.TrackCredits.isValidTrackUri(uri)
+                ? uri
+                : (com.lenerd46.spotifyplus.features.TrackCredits.isValidTrackUri(bookmarkUri) ? bookmarkUri : null);
         ArrayList<Object> result = new ArrayList<>(original);
+        if (com.lenerd46.spotifyplus.features.TrackCredits.shouldAddMenuAction(
+                creditsUri, ids, com.lenerd46.spotifyplus.features.TrackCredits.MENU_ITEM_ID)) {
+            final String savedCreditsUri = creditsUri;
+            String creditsLabel = References.getString(R.string.song_credits_button);
+            if (creditsLabel == null || creditsLabel.isBlank()) creditsLabel = "Song Credits (Plus)";
+            ids.add(com.lenerd46.spotifyplus.features.TrackCredits.MENU_ITEM_ID);
+            result.add(0, item(template, com.lenerd46.spotifyplus.features.TrackCredits.MENU_ITEM_ID, creditsLabel, R.drawable.info,
+                    () -> com.lenerd46.spotifyplus.features.TrackCreditsSheet.show(savedCreditsUri, title, artist)));
+        }
         if (bookmarkUri != null && !ids.contains(BOOKMARK)) {
             final String savedUri = bookmarkUri;
             String artwork = "";

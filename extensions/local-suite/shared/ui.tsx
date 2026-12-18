@@ -340,6 +340,7 @@ export function Results({
           ) : null}
           {t.discoveryWhy ? <Label muted>Why: {t.discoveryWhy}</Label> : null}
           {t.collectionDetail ? <Label muted>{t.collectionDetail}</Label> : null}
+          {t.creditsSummary ? <Label muted>{t.creditsSummary}</Label> : null}
           {t.genreStatus ? <Label muted>{t.genreStatus}</Label> : null}
           {t.genreSource ? (
             <Label muted>

@@ -21,6 +21,14 @@ import {
   subscribeDiscoveryPrefs,
 } from "../../shared/local-discovery.mjs";
 import {
+  CREDIT_ROLE_SCOPES,
+  buildContributorIndex,
+  filterTracksByCredits,
+  readCachedPlaylists,
+  scanPlaylistCredits,
+  summarizeCreditsCoverage,
+} from "../../shared/credits.mjs";
+import {
   Page,
   Label,
   Field,
@@ -70,8 +78,45 @@ function App() {
     [metadataProbe, setMetadataProbe] = useState<any>(null),
     [metadataBatchSize, setMetadataBatchSize] = useState("50"), batchRef = useRef("50"),
     [metadataRecovery, setMetadataRecovery] = useState<any>(null),
+    [creditsResultsByUri, setCreditsResultsByUri] = useState<Record<string, any>>({}),
+    [creditsMeta, setCreditsMeta] = useState<any>({}),
+    [creditsRoleScope, setCreditsRoleScope] = useState("producers_writers"),
+    [creditsQuery, setCreditsQuery] = useState(""),
+    [selectedContributors, setSelectedContributors] = useState<string[]>([]),
+    [contributorLimit, setContributorLimit] = useState(24),
     task = useTask(),
+    creditsTask = useTask(),
     settings = useGenreSettings();
+  const creditsScanIdRef = useRef("");
+  const creditsRevRef = useRef(0);
+  const activeDataUri = data?.uri || "";
+  const activeDataUriRef = useRef(activeDataUri);
+  activeDataUriRef.current = activeDataUri;
+
+  const stopCreditsScan = () => {
+    creditsTask.cancel();
+    if (creditsScanIdRef.current) {
+      try {
+        S.Credits?.cancel?.(creditsScanIdRef.current)?.catch?.(() => {});
+      } catch {
+        // Ignore host cancel unavailability in unsupported sandboxes.
+      }
+      creditsScanIdRef.current = "";
+    }
+  };
+
+  useEffect(() => {
+    creditsRevRef.current += 1;
+    stopCreditsScan();
+    setCreditsResultsByUri({});
+    setCreditsMeta({});
+    setSelectedContributors([]);
+    setCreditsQuery("");
+    setContributorLimit(24);
+    creditsTask.setStatus("");
+  }, [activeDataUri]);
+
+  useEffect(() => () => stopCreditsScan(), []);
   useEffect(
     () =>
       subscribeDiscoveryPrefs(S.Platform.Storage, (nextPrefs) => {
@@ -104,6 +149,7 @@ function App() {
   );
   const baseTracks = discoveryProjection ? discoveryProjection.tracks : hydratedTracks;
   const counts = useMemo(() => genreCounts(hydratedTracks), [hydratedTracks]);
+  const cachedPlaylists = useMemo(() => readCachedPlaylists(S.Platform.Storage), [data]);
   const preview = useMemo(() => {
     if (!data) return [];
     return filterTracks(baseTracks, {
@@ -113,7 +159,36 @@ function App() {
       forgottenDays: forgotten ? 30 : null,
     });
   }, [data, baseTracks, selected, match, minRating, forgotten]);
-  const tracks = shuffle || preview;
+  const creditsFiltered = useMemo(() => {
+    if (!data) return [];
+    return filterTracksByCredits(preview, creditsResultsByUri, {
+      roleScope: creditsRoleScope,
+      selectedContributorKeys: selectedContributors,
+      query: creditsQuery,
+    });
+  }, [data, preview, creditsResultsByUri, creditsRoleScope, selectedContributors, creditsQuery]);
+  const creditsCoverage = useMemo(
+    () => (data ? summarizeCreditsCoverage(data.tracks, creditsResultsByUri, creditsMeta) : null),
+    [data, creditsResultsByUri, creditsMeta],
+  );
+  const contributorIndex = useMemo(
+    () => (data ? buildContributorIndex(data.tracks, creditsResultsByUri, creditsRoleScope) : []),
+    [data, creditsResultsByUri, creditsRoleScope],
+  );
+  const matchingContributors = useMemo(() => {
+    const q = creditsQuery.trim().toLowerCase();
+    if (!q) return contributorIndex;
+    return contributorIndex.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.roles || []).some((r: string) => r.toLowerCase().includes(q)),
+    );
+  }, [contributorIndex, creditsQuery]);
+  const selectedContributorEntries = useMemo(
+    () => contributorIndex.filter((c) => selectedContributors.includes(c.key)),
+    [contributorIndex, selectedContributors],
+  );
+  const tracks = shuffle || creditsFiltered;
   const [page, setPage] = useState(0);
   const pageStart = Math.min(page, Math.max(0, Math.ceil(tracks.length / 40) - 1)) * 40;
   const missingCount = useMemo(() => data?.tracks?.filter((t: any) => t.metadataUnavailable || !(Number.isSafeInteger(t.durationMs) && t.durationMs > 0)).length || 0, [data]);
@@ -136,6 +211,50 @@ function App() {
       old.includes(name) ? old.filter((g) => g !== name) : [...old, name],
     );
     setShuffle(null);
+  }
+
+  function startCreditsScan(targetUris: string[] | null = null, forceRefresh = false) {
+    if (!data?.tracks?.length || creditsTask.busy) return;
+    const reqUri = data.uri;
+    const reqRev = ++creditsRevRef.current;
+    const previousResults = creditsResultsByUri;
+    creditsTask.run(
+      async (job, progress) =>
+        scanPlaylistCredits(S, data.tracks, {
+          job,
+          progress,
+          previousResultsByUri: previousResults,
+          previousMeta: creditsMeta,
+          targetUris,
+          maxTracks: 100,
+          batchSize: 10,
+          paceMs: 250,
+          forceRefresh,
+          onActiveScanId: (scanId: string) => {
+            if (creditsRevRef.current === reqRev && activeDataUriRef.current === reqUri) {
+              creditsScanIdRef.current = scanId;
+            } else if (scanId) {
+              try {
+                S.Credits?.cancel?.(scanId)?.catch?.(() => {});
+              } catch {
+                // Ignore cancel failure if host bridge is unavailable.
+              }
+            }
+          },
+          onPartial: (snap: any) => {
+            if (creditsRevRef.current !== reqRev || activeDataUriRef.current !== reqUri) return;
+            setCreditsResultsByUri(snap.resultsByUri);
+            setCreditsMeta(snap.coverage);
+          },
+        }),
+      (snap: any) => {
+        if (creditsRevRef.current !== reqRev || activeDataUriRef.current !== reqUri) return;
+        creditsScanIdRef.current = "";
+        setCreditsResultsByUri(snap.resultsByUri);
+        setCreditsMeta(snap.coverage);
+      },
+      { deliverCancelled: true },
+    );
   }
 
   function load(input = uri, classifyGenres = false) {
@@ -192,17 +311,74 @@ function App() {
         title="Use current playing context"
         onPress={() => setUri(currentContext())}
       />
+      {cachedPlaylists.length ? (
+        <View style={{ marginBottom: 6 }}>
+          <Label muted>
+            Cached playlist snapshots ({cachedPlaylists.length} · instant credits scan; load live playlist to verify membership before copy/queue):
+          </Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {cachedPlaylists.slice(0, 10).map((pl: any) => (
+              <Button
+                key={pl.uri}
+                title={`${pl.name} (${pl.count}${!pl.isComplete ? " · incomplete" : !pl.isFresh ? " · stale" : ""})`}
+                disabled={task.busy || creditsTask.busy}
+                active={data?.uri === pl.uri}
+                onPress={() => {
+                  stopCreditsScan();
+                  setUri(pl.uri);
+                  setPage(0);
+                  setSelected([]);
+                  setDiscoveryView("all");
+                  setShuffle(null);
+                  setData({
+                    uri: pl.uri,
+                    name: pl.name,
+                    tracks: pl.tracks,
+                    source: "Cached playlist snapshot",
+                    skipped: 0,
+                    cacheSnapshot: true,
+                    snapshotKind: "playlist-index",
+                    snapshotFresh: Boolean(pl.isFresh),
+                    snapshotComplete: Boolean(pl.isComplete),
+                    snapshotUpdatedAt: pl.updatedAt || 0,
+                  });
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      ) : null}
       <GenreSettings settings={settings} />
       <Button
+        title="Load live playlist"
+        disabled={task.busy || creditsTask.busy}
+        onPress={() => load(uri, false)}
+      />
+      <Button
         title="Load and classify genres"
-        disabled={task.busy}
+        disabled={task.busy || creditsTask.busy}
         onPress={() => load(uri, true)}
       />
       <Status task={task} />
       {data ? (
         <View>
           <Label large>{data.name}</Label>
-          {data.cacheSnapshot ? <Label muted>Showing a complete saved snapshot while Spotify refreshes Liked Songs. Copy and queue actions stay disabled until refresh succeeds.</Label> : null}
+          {data.cacheSnapshot ? (
+            <View style={{ marginBottom: 6 }}>
+              <Label muted>
+                {data.snapshotKind === "playlist-index"
+                  ? `Showing a cached playlist snapshot (${data.snapshotFresh ? "fresh" : "stale"}, ${data.snapshotComplete ? "complete" : "incomplete"}). You can scan credits immediately, but copy and queue actions stay disabled until live playlist membership is verified.`
+                  : "Showing a complete saved snapshot while Spotify refreshes Liked Songs. Copy and queue actions stay disabled until refresh succeeds."}
+              </Label>
+              {data.snapshotKind === "playlist-index" ? (
+                <Button
+                  title="Verify live playlist membership"
+                  disabled={task.busy || creditsTask.busy}
+                  onPress={() => load(data.uri, false)}
+                />
+              ) : null}
+            </View>
+          ) : null}
           {data.tracks.some((track: any) => track.metadataUnavailable) ? (
             <Label muted>
               {
@@ -262,6 +438,159 @@ function App() {
           {metadataRecovery ? <Label muted>
             Metadata recovery: {metadataRecovery.updated} updated, {metadataRecovery.checked} checked, {metadataRecovery.unavailable} unavailable, {metadataRecovery.remaining} remaining{metadataRecovery.cancelled ? "; stopped" : ""}{metadataRecovery.stopReason ? `; ${metadataRecovery.stopReason}` : ""}. Liked Songs snapshot: {metadataRecovery.snapshotStatus}.
           </Label> : null}
+          <Label large>Producer &amp; Writer Credits (Phase 4)</Label>
+          <Label muted>
+            Explicitly scans unique tracks in the selected playlist (up to 100 per pass, sharing the Song Credits cache).
+          </Label>
+          {creditsCoverage ? (
+            <View style={{ marginBottom: 8 }}>
+              <Label muted>
+                {creditsCoverage.scannedUnique === 0 && !creditsTask.busy
+                  ? `Ready to scan ${creditsCoverage.uniqueTracks} unique tracks (${creditsCoverage.totalOccurrences} total rows).`
+                  : `Coverage: ${creditsCoverage.resolvedWithRoles} with producer/writer · ${creditsCoverage.resolvedWithoutProducerWriter} loaded without producer/writer · ${creditsCoverage.confirmedEmpty} confirmed empty · ${creditsCoverage.failedOrUnsupported} failed/unsupported · ${creditsCoverage.unscanned} unscanned (${creditsCoverage.cacheHits} cached, ${creditsCoverage.networkFetched} fetched).`}
+              </Label>
+              {creditsCoverage.coverageNotice ? (
+                <Label muted>⚠ {creditsCoverage.coverageNotice}</Label>
+              ) : null}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {creditsCoverage.scannedUnique === 0 ? (
+                  <Button
+                    title={`Scan credits (${Math.min(100, creditsCoverage.uniqueTracks)} tracks)`}
+                    disabled={creditsTask.busy || task.busy || !creditsCoverage.uniqueTracks}
+                    onPress={() => startCreditsScan(null, false)}
+                  />
+                ) : null}
+                {creditsCoverage.scannedUnique > 0 && creditsCoverage.unscanned > 0 ? (
+                  <Button
+                    title={`Scan next ${Math.min(100, creditsCoverage.unscanned)} unscanned`}
+                    disabled={creditsTask.busy || task.busy}
+                    onPress={() => startCreditsScan(null, false)}
+                  />
+                ) : null}
+                {creditsCoverage.retryableUris.length > 0 ? (
+                  <Button
+                    title={
+                      creditsCoverage.retryableUris.length > 100
+                        ? `Retry failed (100 of ${creditsCoverage.retryableUris.length})`
+                        : `Retry failed (${creditsCoverage.retryableUris.length})`
+                    }
+                    disabled={creditsTask.busy || task.busy}
+                    onPress={() => startCreditsScan(creditsCoverage.retryableUris, false)}
+                  />
+                ) : null}
+                {creditsTask.busy ? (
+                  <Button title="Stop credits scan" onPress={stopCreditsScan} />
+                ) : null}
+              </View>
+              {creditsTask.status ? <Label muted>{creditsTask.status}</Label> : null}
+              {creditsCoverage.scannedUnique > 0 || contributorIndex.length > 0 ? (
+                <View style={{ marginTop: 6 }}>
+                  <Choices
+                    value={creditsRoleScope}
+                    onChange={(scope) => {
+                      setCreditsRoleScope(scope);
+                      setSelectedContributors([]);
+                      setContributorLimit(24);
+                      setShuffle(null);
+                    }}
+                    items={CREDIT_ROLE_SCOPES as Array<[string, string]>}
+                  />
+                  <Field
+                    label="Filter by producer, writer, or role"
+                    value={creditsQuery}
+                    onChange={(q) => {
+                      setCreditsQuery(q);
+                      setContributorLimit(24);
+                      setShuffle(null);
+                    }}
+                  />
+                  {matchingContributors.length ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+                      {matchingContributors
+                        .slice(0, contributorLimit)
+                        .map((c: any) => {
+                          const active = selectedContributors.includes(c.key);
+                          return (
+                            <Button
+                              key={c.key}
+                              title={`${active ? "✓ " : ""}${c.name} · ${c.tracksMatched}`}
+                              active={active}
+                              onPress={() => {
+                                setSelectedContributors((old) =>
+                                  old.includes(c.key)
+                                    ? old.filter((k) => k !== c.key)
+                                    : [...old, c.key],
+                                );
+                                setShuffle(null);
+                              }}
+                            />
+                          );
+                        })}
+                    </View>
+                  ) : (
+                    <Label muted>
+                      No matching producer or writer credits found in scanned tracks so far.
+                    </Label>
+                  )}
+                  {matchingContributors.length > 24 ? (
+                    <View style={{ marginBottom: 6 }}>
+                      <Label muted>
+                        Showing {Math.min(contributorLimit, matchingContributors.length)} of {matchingContributors.length} matching contributors.
+                      </Label>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        {contributorLimit < matchingContributors.length ? (
+                          <Button
+                            title={`Show ${Math.min(50, matchingContributors.length - contributorLimit)} more contributors`}
+                            onPress={() =>
+                              setContributorLimit((n) =>
+                                Math.min(matchingContributors.length, n + 50),
+                              )
+                            }
+                          />
+                        ) : null}
+                        {contributorLimit < matchingContributors.length ? (
+                          <Button
+                            title={`Show all ${matchingContributors.length} contributors`}
+                            onPress={() => setContributorLimit(matchingContributors.length)}
+                          />
+                        ) : null}
+                        {contributorLimit > 24 ? (
+                          <Button
+                            title="Show fewer contributors"
+                            onPress={() => setContributorLimit(24)}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
+                  {selectedContributorEntries.some((c: any) => c.linkable && c.artistUri) ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+                      {selectedContributorEntries
+                        .filter((c: any) => c.linkable && c.artistUri)
+                        .slice(0, 6)
+                        .map((c: any) => (
+                          <Button
+                            key={`open-${c.key}`}
+                            title={`Open artist: ${c.name}`}
+                            onPress={() => S.Navigation.openSpotify(c.artistUri)}
+                          />
+                        ))}
+                    </View>
+                  ) : null}
+                  {selectedContributors.length > 0 || creditsQuery.trim() ? (
+                    <Button
+                      title="Clear credits filter"
+                      onPress={() => {
+                        setSelectedContributors([]);
+                        setCreditsQuery("");
+                        setShuffle(null);
+                      }}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
           <Choices
             value={match}
             onChange={(v) => {
@@ -503,8 +832,8 @@ function App() {
           ))}
           <Button
             title="Shuffle matching preview"
-            disabled={!preview.length}
-            onPress={() => setShuffle(smartShuffle(preview))}
+            disabled={!creditsFiltered.length}
+            onPress={() => setShuffle(smartShuffle(creditsFiltered))}
           />
           <Button
             title="Restore playlist order"
@@ -514,10 +843,14 @@ function App() {
             key={data.uri}
             client={client}
             tracks={tracks}
-            name={`${data.name} · genres`}
-            blocked={task.busy || Boolean(data.cacheSnapshot)}
+            name={
+              selectedContributors.length || creditsQuery.trim()
+                ? `${data.name} · credits`
+                : `${data.name} · genres`
+            }
+            blocked={task.busy || creditsTask.busy || Boolean(data.cacheSnapshot)}
           />
-          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, discoveryView, radioSeed, radioArtistCap, discoveryTick, selected, match, minRating, forgotten, Boolean(shuffle)])} currentPage={page} onPageChange={setPage} onRate={() => setRatingTick((n) => n + 1)} />
+          <Results tracks={tracks} resetKey={JSON.stringify([data.uri, discoveryView, radioSeed, radioArtistCap, discoveryTick, selected, match, minRating, forgotten, creditsRoleScope, selectedContributors, creditsQuery, Boolean(shuffle)])} currentPage={page} onPageChange={setPage} onRate={() => setRatingTick((n) => n + 1)} />
         </View>
       ) : null}
     </Page>

@@ -1940,6 +1940,814 @@ public class TrackCreditsTest {
         }
     }
 
+    @Test
+    public void songDnaIsSongwriterFlagPersistsAndCreditsTraitExtraFieldsAreClean() {
+        // SongDNA contributor with roleGroupNames AND is_songwriter=true must retain songwriter=true
+        byte[] contributorWithGroupAndSongwriter = protoMessage(
+                protoString(1, ARTIST_2),
+                protoString(2, "Nile Rodgers"),
+                protoBytes(3, protoMessage(
+                        protoString(1, "Guitar"),
+                        protoBytes(2, protoString(1, "Performer"))
+                )),
+                protoVarint(5, 1)
+        );
+        byte[] songDna = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(200, TRACK_A,
+                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                protoBytes(1, contributorWithGroupAndSongwriter)))
+        );
+        TrackCredits.LookupResult res = TrackCredits.decodeExtendedMetadataResponse(songDna, TRACK_A);
+        assertEquals(TrackCredits.Status.LOADED, res.status);
+        assertTrue(res.data.roleGroups.get(0).contributors.get(0).songwriter);
+
+        // CreditsTrait Contributor with DEX fields 4 (reference), 5 (url), 7 (ai_attribution)
+        // must NOT flag incomplete=true in diagnostics.
+        byte[] traitContrib = protoMessage(
+                protoString(1, "Producer X"),
+                protoString(2, "Producer"),
+                protoString(3, ARTIST_1),
+                protoBytes(4, protoString(1, "ref")),
+                protoString(5, "https://example.invalid/ref"),
+                protoBytes(6, protoString(1, "Produced by")),
+                protoVarint(7, 1)
+        );
+        byte[] traitResponse = batchedResponse(
+                extensionArray(TrackCredits.EXT_CREDITS_V2_TRAIT,
+                        extensionData(200, TRACK_A,
+                                "type.googleapis.com/spotify.contentagnostic.v2.CreditsTrait",
+                                protoBytes(1, traitContrib)))
+        );
+        List<String> diag = new ArrayList<>();
+        TrackCredits.LookupResult traitRes = TrackCredits.decodeExtendedMetadataResponse(
+                traitResponse, TRACK_A, diag::add);
+        assertEquals(TrackCredits.Status.LOADED, traitRes.status);
+        assertTrue(diag.stream().anyMatch(d -> d.contains("parsed kind=186") && d.contains("incomplete=false")));
+    }
+
+    @Test
+    public void batchEncodeAndDecodeIsolateEntriesAndPropagateRateLimit() {
+        byte[] reqBytes = TrackCredits.encodeExtendedMetadataBatchRequest(
+                Arrays.asList(TRACK_A, TRACK_B, TRACK_A));
+        String reqAscii = new String(reqBytes, StandardCharsets.UTF_8);
+        assertTrue(reqAscii.contains(TRACK_A));
+        assertTrue(reqAscii.contains(TRACK_B));
+
+        byte[] loadedA = protoMessage(
+                protoString(1, ARTIST_1),
+                protoString(2, "Producer A"),
+                protoBytes(3, protoMessage(protoString(1, "Produced by")))
+        );
+        // TRACK_A loaded, TRACK_B malformed payload, TRACK_C omitted (entry_missing), unrequested ignored
+        byte[] batchResp = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(200, "spotify:track:9999999999999999999999",
+                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                protoBytes(1, loadedA)),
+                        extensionData(200, TRACK_B,
+                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                new byte[]{(byte) 0xFF, (byte) 0xFF}),
+                        extensionData(200, TRACK_A,
+                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                protoBytes(1, loadedA))),
+                extensionArray(TrackCredits.EXT_CREDITS_V2_TRAIT,
+                        extensionData(429, "spotify:track:8888888888888888888888", "", null))
+        );
+
+        TrackCredits.BatchDecodeResult decoded = TrackCredits.decodeExtendedMetadataBatchResponse(
+                batchResp, Arrays.asList(TRACK_A, TRACK_B, TRACK_C, "spotify:album:invalid"));
+        assertTrue(decoded.sawRateLimit);
+        assertFalse(decoded.batchRejected);
+        assertEquals(TrackCredits.Status.LOADED, decoded.resultsByUri.get(TRACK_A).status);
+        assertEquals("Producer A", decoded.resultsByUri.get(TRACK_A).data.roleGroups.get(0).contributors.get(0).name);
+        assertEquals(TrackCredits.Status.UNSUPPORTED, decoded.resultsByUri.get(TRACK_B).status);
+        assertEquals("malformed_payload", decoded.resultsByUri.get(TRACK_B).reasonCode);
+        assertFalse(decoded.resultsByUri.get(TRACK_B).isCacheable());
+        assertEquals(TrackCredits.Status.UNSUPPORTED, decoded.resultsByUri.get(TRACK_C).status);
+        assertEquals("entry_missing", decoded.resultsByUri.get(TRACK_C).reasonCode);
+        assertFalse(decoded.resultsByUri.get(TRACK_C).isCacheable());
+        assertEquals("invalid_uri", decoded.resultsByUri.get("spotify:album:invalid").reasonCode);
+    }
+
+    @Test
+    public void fetchBatchReusesCacheEnforcesCooldownSupportsActiveCancelAndSignalsRejection() throws Exception {
+        AtomicLong fakeNow = new AtomicLong(10_000L);
+        TrackCredits.CreditsCache cache = new TrackCredits.CreditsCache(32);
+        cache.put(TrackCredits.LookupResult.loaded(TRACK_A,
+                new TrackCredits.CreditsData(
+                        TRACK_A,
+                        Collections.singletonList(new TrackCredits.RoleGroup(
+                                "Producer",
+                                Collections.singletonList(new TrackCredits.Contributor("Cached Prod", ARTIST_1, true, Collections.emptyList(), false))
+                        )),
+                        Collections.emptyList(),
+                        TrackCredits.PROVIDER_SONGDNA_CREDITS
+                )), fakeNow.get());
+
+        AtomicInteger stage = new AtomicInteger(0);
+        CountDownLatch slowRequestArrived = new CountDownLatch(1);
+        CountDownLatch releaseSlowServer = new CountDownLatch(1);
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    int s = stage.getAndIncrement();
+                    if (s == 0) {
+                        // First HTTP request: B loaded + in-band 429 on peer extension
+                        byte[] body = batchedResponse(
+                                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                                        extensionData(200, TRACK_B,
+                                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                                protoBytes(1, protoMessage(
+                                                        protoString(1, ARTIST_2),
+                                                        protoString(2, "Producer B"),
+                                                        protoBytes(3, protoMessage(protoString(1, "Produced by")))
+                                                )))),
+                                extensionArrayWithHeader(429, TrackCredits.EXT_CREDITS_V2_TRAIT)
+                        );
+                        return new MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Retry-After", "15")
+                                .setBody(new Buffer().write(body));
+                    }
+                    if (s == 1) {
+                        // Multi-track batch HTTP 400 -> batchRejected=true
+                        return new MockResponse().setResponseCode(400);
+                    }
+                    if (s == 2) {
+                        slowRequestArrived.countDown();
+                        try {
+                            releaseSlowServer.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return new MockResponse()
+                                .setResponseCode(200)
+                                .setBody(new Buffer().write(sampleLoadedProto(TRACK_C, "Should Not Cache", ARTIST_3)));
+                    }
+                    return new MockResponse().setResponseCode(404);
+                }
+            });
+            server.start();
+
+            TrackCreditsClient client = new TrackCreditsClient(
+                    new OkHttpClient(),
+                    () -> new TrackCreditsClient.Credentials("valid-access-token", "valid-client-token"),
+                    cache,
+                    fakeNow::get,
+                    server.url("/").toString()
+            );
+
+            // Stage 0: TRACK_A served from cache, TRACK_B fetched over network + triggers 15s cooldown
+            TrackCreditsClient.BatchLookupResult first = client.fetchBatch(
+                    Arrays.asList(TRACK_A, TRACK_B), false, null);
+            assertEquals(1, first.cacheHits);
+            assertEquals(1, first.networkFetched);
+            assertTrue(first.rateLimited);
+            assertEquals(15_000L, first.retryAfterMs);
+            assertTrue(first.resultsByUri.get(TRACK_A).fromCache);
+            assertEquals(TrackCredits.Status.LOADED, first.resultsByUri.get(TRACK_B).status);
+            assertEquals(1, server.getRequestCount());
+
+            // During cooldown: uncached TRACK_C blocked with 0 HTTP calls, while cached TRACK_B still serves
+            fakeNow.addAndGet(5_000L);
+            TrackCreditsClient.BatchLookupResult duringCooldown = client.fetchBatch(
+                    Arrays.asList(TRACK_B, TRACK_C), false, null);
+            assertTrue(duringCooldown.rateLimited);
+            assertEquals(1, duringCooldown.cacheHits);
+            assertEquals(0, duringCooldown.networkFetched);
+            assertEquals(TrackCredits.Status.LOADED, duringCooldown.resultsByUri.get(TRACK_B).status);
+            assertEquals("rate_limited", duringCooldown.resultsByUri.get(TRACK_C).reasonCode);
+            assertEquals(1, server.getRequestCount());
+
+            // Stage 1: After cooldown expires, HTTP 400 on multi-track batch sets batchRejected=true
+            fakeNow.addAndGet(15_000L);
+            TrackCreditsClient.BatchLookupResult rejected = client.fetchBatch(
+                    Arrays.asList(TRACK_B, TRACK_C), true, null);
+            assertTrue(rejected.batchRejected);
+            assertEquals("batch_rejected", rejected.resultsByUri.get(TRACK_C).reasonCode);
+            assertEquals(2, server.getRequestCount());
+
+            // Stage 2: Active HTTP cancellation aborts OkHttp Call & prevents cache insertion of TRACK_C
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                AtomicReference<Runnable> cancelHandle = new AtomicReference<>();
+                CountDownLatch handleReady = new CountDownLatch(1);
+                Future<TrackCreditsClient.BatchLookupResult> fut = executor.submit(() ->
+                        client.fetchBatch(Collections.singletonList(TRACK_C), false, c -> {
+                            cancelHandle.set(c);
+                            handleReady.countDown();
+                        }));
+                assertTrue(handleReady.await(5, TimeUnit.SECONDS));
+                assertTrue(slowRequestArrived.await(5, TimeUnit.SECONDS));
+                cancelHandle.get().run();
+                TrackCreditsClient.BatchLookupResult cancelled = fut.get(5, TimeUnit.SECONDS);
+                assertTrue(cancelled.cancelled);
+                assertEquals("cancelled", cancelled.resultsByUri.get(TRACK_C).reasonCode);
+                assertNull(cache.get(TRACK_C, fakeNow.get()));
+            } finally {
+                releaseSlowServer.countDown();
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void batchDecodeIsolatesCorruptEntityExtensionDataSlice() {
+        byte[] loadedA = protoMessage(
+                protoString(1, ARTIST_1),
+                protoString(2, "Producer A"),
+                protoBytes(3, protoMessage(protoString(1, "Produced by")))
+        );
+        byte[] validEntryA = extensionData(200, TRACK_A,
+                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                protoBytes(1, loadedA));
+        // Corrupt EntityExtensionData slice directly (invalid wire tag/varint before entity_uri)
+        byte[] corruptEntry = new byte[]{(byte) 0xFF, (byte) 0xFF};
+
+        byte[] mixedBatch = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS, validEntryA, corruptEntry)
+        );
+        List<String> diag = new ArrayList<>();
+        TrackCredits.BatchDecodeResult decoded = TrackCredits.decodeExtendedMetadataBatchResponse(
+                mixedBatch, Arrays.asList(TRACK_A, TRACK_B), diag::add);
+        assertFalse(decoded.batchRejected);
+        assertEquals(TrackCredits.Status.LOADED, decoded.resultsByUri.get(TRACK_A).status);
+        assertEquals("Producer A", decoded.resultsByUri.get(TRACK_A).data.roleGroups.get(0).contributors.get(0).name);
+        assertEquals(TrackCredits.Status.UNSUPPORTED, decoded.resultsByUri.get(TRACK_B).status);
+        assertEquals("malformed_payload", decoded.resultsByUri.get(TRACK_B).reasonCode);
+        assertFalse(decoded.resultsByUri.get(TRACK_B).isCacheable());
+        assertTrue(diag.stream().anyMatch(d -> d.contains("error=malformed_entry")));
+
+        // When all entries in a multi-track batch are corrupt slices, classify as malformed_payload (not batch_rejected)
+        byte[] allCorruptBatch = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS, corruptEntry)
+        );
+        TrackCredits.BatchDecodeResult allCorrupt = TrackCredits.decodeExtendedMetadataBatchResponse(
+                allCorruptBatch, Arrays.asList(TRACK_A, TRACK_B));
+        assertFalse(allCorrupt.batchRejected);
+        assertEquals("malformed_payload", allCorrupt.resultsByUri.get(TRACK_A).reasonCode);
+        assertEquals("malformed_payload", allCorrupt.resultsByUri.get(TRACK_B).reasonCode);
+    }
+
+    @Test
+    public void fetchBatchCancelsDuringPostDecodeBeforeCacheInsertionAndAllowsFreshLookup() throws Exception {
+        AtomicLong fakeNow = new AtomicLong(20_000L);
+        TrackCredits.CreditsCache cache = new TrackCredits.CreditsCache(32);
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    return new MockResponse()
+                            .setResponseCode(200)
+                            .setBody(new Buffer().write(sampleLoadedProto(TRACK_C, "Post Decode Prod", ARTIST_3)));
+                }
+            });
+            server.start();
+
+            TrackCreditsClient client = new TrackCreditsClient(
+                    new OkHttpClient(),
+                    () -> new TrackCreditsClient.Credentials("valid-access-token", "valid-client-token"),
+                    cache,
+                    fakeNow::get,
+                    server.url("/").toString()
+            );
+
+            CountDownLatch decodeStarted = new CountDownLatch(1);
+            CountDownLatch allowDecodeFinish = new CountDownLatch(1);
+            AtomicInteger decodeCalls = new AtomicInteger(0);
+            client.setBatchProtobufDecoderForTest((bytes, uris) -> {
+                if (decodeCalls.getAndIncrement() == 0) {
+                    decodeStarted.countDown();
+                    try {
+                        allowDecodeFinish.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return TrackCredits.decodeExtendedMetadataBatchResponse(bytes, uris);
+            });
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                AtomicReference<Runnable> cancelHandle = new AtomicReference<>();
+                CountDownLatch handleReady = new CountDownLatch(1);
+                Future<TrackCreditsClient.BatchLookupResult> fut = executor.submit(() ->
+                        client.fetchBatch(Collections.singletonList(TRACK_C), false, c -> {
+                            cancelHandle.set(c);
+                            handleReady.countDown();
+                        }));
+
+                assertTrue(handleReady.await(5, TimeUnit.SECONDS));
+                assertTrue(decodeStarted.await(5, TimeUnit.SECONDS));
+                cancelHandle.get().run();
+                allowDecodeFinish.countDown();
+
+                TrackCreditsClient.BatchLookupResult cancelled = fut.get(5, TimeUnit.SECONDS);
+                assertTrue(cancelled.cancelled);
+                assertEquals(TrackCredits.Status.TRANSIENT_FAILURE, cancelled.resultsByUri.get(TRACK_C).status);
+                assertEquals("cancelled", cancelled.resultsByUri.get(TRACK_C).reasonCode);
+                assertNull(cache.get(TRACK_C, fakeNow.get()));
+
+                TrackCreditsClient.BatchLookupResult fresh = client.fetchBatch(
+                        Collections.singletonList(TRACK_C), false, null);
+                assertFalse(fresh.cancelled);
+                assertEquals(1, fresh.networkFetched);
+                assertEquals(TrackCredits.Status.LOADED, fresh.resultsByUri.get(TRACK_C).status);
+                assertEquals("Post Decode Prod",
+                        fresh.resultsByUri.get(TRACK_C).data.roleGroups.get(0).contributors.get(0).name);
+                assertNotNull(cache.get(TRACK_C, fakeNow.get()));
+            } finally {
+                allowDecodeFinish.countDown();
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void batchKindUnavailableDoesNotPoisonItem25JsonFallbackAndReverseOrderReusesCache() throws Exception {
+        String trackD = "spotify:track:7ouMYWpwJ422jRcDASZB7P";
+        String trackIdA = TrackCredits.extractTrackId(TRACK_A);
+        String trackIdC = TrackCredits.extractTrackId(TRACK_C);
+        String trackIdD = TrackCredits.extractTrackId(trackD);
+
+        AtomicLong fakeNow = new AtomicLong(50_000L);
+        TrackCredits.CreditsCache sharedCache = new TrackCredits.CreditsCache(512);
+        AtomicInteger jsonRequests = new AtomicInteger(0);
+        AtomicInteger protoRequests = new AtomicInteger(0);
+
+        byte[] kindUnavailableAAndLoadedB = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(404, TRACK_A, "", null),
+                        extensionData(200, TRACK_B,
+                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                protoBytes(1, protoMessage(
+                                        protoString(1, ARTIST_2),
+                                        protoString(2, "Batch Peer Prod"),
+                                        protoBytes(3, protoMessage(protoString(1, "Produced by")))
+                                ))))
+        );
+        byte[] kindUnavailableSingleA = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(404, TRACK_A, "", null))
+        );
+        byte[] kindUnavailableSingleC = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(404, TRACK_C, "", null))
+        );
+        byte[] kindUnavailableSingleD = batchedResponse(
+                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                        extensionData(404, trackD, "", null))
+        );
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    String path = request.getPath();
+                    if ("/extended-metadata/v0/extended-metadata".equals(path)) {
+                        protoRequests.incrementAndGet();
+                        String reqBody = request.getBody().readUtf8();
+                        if (reqBody.contains(TRACK_A) && reqBody.contains(TRACK_B)) {
+                            return new MockResponse().setResponseCode(200)
+                                    .setBody(new Buffer().write(kindUnavailableAAndLoadedB));
+                        }
+                        if (reqBody.contains(TRACK_A)) {
+                            return new MockResponse().setResponseCode(200)
+                                    .setBody(new Buffer().write(kindUnavailableSingleA));
+                        }
+                        if (reqBody.contains(TRACK_C)) {
+                            return new MockResponse().setResponseCode(200)
+                                    .setBody(new Buffer().write(kindUnavailableSingleC));
+                        }
+                        if (reqBody.contains(trackD)) {
+                            return new MockResponse().setResponseCode(200)
+                                    .setBody(new Buffer().write(kindUnavailableSingleD));
+                        }
+                    }
+                    if (path != null && path.contains("/track-credits-view/v0/experimental/")) {
+                        jsonRequests.incrementAndGet();
+                        String uri = path.contains(trackIdA) ? TRACK_A
+                                : (path.contains(trackIdC) ? TRACK_C : trackD);
+                        String producer = path.contains(trackIdA) ? "Fallback Prod A"
+                                : (path.contains(trackIdC) ? "Fallback Prod C" : "Fallback Prod D");
+                        String json = "{\"trackUri\":\"" + uri + "\",\"roleCredits\":["
+                                + "{\"roleTitle\":\"Produced by\",\"artists\":[{\"name\":\"" + producer + "\",\"uri\":\"" + ARTIST_1 + "\"}]}"
+                                + "],\"sourceNames\":[\"Label\"]}";
+                        return new MockResponse().setResponseCode(200).setBody(json);
+                    }
+                    return new MockResponse().setResponseCode(404);
+                }
+            });
+            server.start();
+
+            TrackCreditsClient sharedClient = new TrackCreditsClient(
+                    new OkHttpClient(),
+                    () -> new TrackCreditsClient.Credentials("valid-access", "valid-client"),
+                    sharedCache,
+                    fakeNow::get,
+                    server.url("/").toString()
+            );
+
+            // 1. Item 26 multi-track batch: TRACK_A gets kind_unavailable, TRACK_B gets LOADED.
+            //    TRACK_B enters shared cache; provisional TRACK_A kind_unavailable MUST NOT enter cache.
+            TrackCreditsClient.BatchLookupResult batch1 = sharedClient.fetchBatch(
+                    Arrays.asList(TRACK_A, TRACK_B), false, null);
+            assertEquals(TrackCredits.Status.UNSUPPORTED, batch1.resultsByUri.get(TRACK_A).status);
+            assertEquals("kind_unavailable", batch1.resultsByUri.get(TRACK_A).reasonCode);
+            assertEquals(TrackCredits.Status.LOADED, batch1.resultsByUri.get(TRACK_B).status);
+            assertNull("Provisional multi-track kind_unavailable must not poison shared cache",
+                    sharedCache.get(TRACK_A, fakeNow.get()));
+            assertNotNull(sharedCache.get(TRACK_B, fakeNow.get()));
+            assertEquals(0, jsonRequests.get());
+
+            // 2. Item 25 lookup on TRACK_A misses cache, falls back to legacy JSON, succeeds & caches.
+            TrackCredits.LookupResult item25A = sharedClient.fetch(TRACK_A, false, null);
+            assertEquals(TrackCredits.Status.LOADED, item25A.status);
+            assertEquals(TrackCredits.PROVIDER_TRACK_CREDITS_VIEW, item25A.data.providerKind);
+            assertEquals("Fallback Prod A", item25A.data.roleGroups.get(0).contributors.get(0).name);
+            assertEquals(1, jsonRequests.get());
+
+            // 3. Subsequent Item 26 batch on [TRACK_A, TRACK_B] reuses shared cache with 0 network calls.
+            int reqBefore = server.getRequestCount();
+            TrackCreditsClient.BatchLookupResult batchCached = sharedClient.fetchBatch(
+                    Arrays.asList(TRACK_A, TRACK_B), false, null);
+            assertEquals(2, batchCached.cacheHits);
+            assertEquals(0, batchCached.networkFetched);
+            assertEquals(reqBefore, server.getRequestCount());
+
+            // 4. Reverse order: Item 25 loads TRACK_C via JSON fallback -> Item 26 batch hits cache.
+            TrackCredits.LookupResult item25C = sharedClient.fetch(TRACK_C, false, null);
+            assertEquals(TrackCredits.Status.LOADED, item25C.status);
+            assertEquals("Fallback Prod C", item25C.data.roleGroups.get(0).contributors.get(0).name);
+            int reqAfterC = server.getRequestCount();
+            TrackCreditsClient.BatchLookupResult batchC = sharedClient.fetchBatch(
+                    Collections.singletonList(TRACK_C), false, null);
+            assertEquals(1, batchC.cacheHits);
+            assertEquals(0, batchC.networkFetched);
+            assertEquals(reqAfterC, server.getRequestCount());
+
+            // 5. Single-track batch downgrade (size == 1) retains JSON fallback & caches result.
+            TrackCreditsClient.BatchLookupResult singleFallback = sharedClient.fetchBatch(
+                    Collections.singletonList(trackD), false, null);
+            assertEquals(TrackCredits.Status.LOADED, singleFallback.resultsByUri.get(trackD).status);
+            assertEquals("Fallback Prod D",
+                    singleFallback.resultsByUri.get(trackD).data.roleGroups.get(0).contributors.get(0).name);
+            assertNotNull(sharedCache.get(trackD, fakeNow.get()));
+        }
+    }
+
+    @Test
+    public void httpAndInBand429BeforeCancellationStillEstablishSharedCooldownAcrossItem25AndItem26() throws Exception {
+        AtomicLong fakeNow = new AtomicLong(100_000L);
+        TrackCredits.CreditsCache sharedCache = new TrackCredits.CreditsCache(64);
+        AtomicInteger serverStage = new AtomicInteger(0);
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    int s = serverStage.getAndIncrement();
+                    if (s == 0) {
+                        // Stage 0: HTTP 429 with Retry-After: 45s
+                        return new MockResponse()
+                                .setResponseCode(429)
+                                .addHeader("Retry-After", "45");
+                    }
+                    if (s == 1) {
+                        // Stage 1: HTTP 200 with in-band 429 on peer extension + Retry-After: 20s
+                        byte[] body = batchedResponse(
+                                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                                        extensionData(200, TRACK_B,
+                                                "type.googleapis.com/spotify.songdna.credits.v1.Credits",
+                                                protoBytes(1, protoMessage(
+                                                        protoString(1, ARTIST_2),
+                                                        protoString(2, "Should Not Cache On Cancel"),
+                                                        protoBytes(3, protoMessage(protoString(1, "Produced by")))
+                                                )))),
+                                extensionArrayWithHeader(429, TrackCredits.EXT_CREDITS_V2_TRAIT)
+                        );
+                        return new MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Retry-After", "20")
+                                .setBody(new Buffer().write(body));
+                    }
+                    return new MockResponse()
+                            .setResponseCode(200)
+                            .setBody(new Buffer().write(sampleLoadedProto(TRACK_A, "Recovered Prod", ARTIST_1)));
+                }
+            });
+            server.start();
+
+            AtomicReference<Runnable> activeCancel = new AtomicReference<>();
+            OkHttpClient cancellingHttp = new OkHttpClient.Builder()
+                    .addInterceptor(chain -> {
+                        okhttp3.Response resp = chain.proceed(chain.request());
+                        if (resp.code() == 429) {
+                            Runnable c = activeCancel.get();
+                            if (c != null) {
+                                c.run();
+                            }
+                        }
+                        return resp;
+                    })
+                    .build();
+
+            TrackCreditsClient sharedClient = new TrackCreditsClient(
+                    cancellingHttp,
+                    () -> new TrackCreditsClient.Credentials("valid-access", "valid-client"),
+                    sharedCache,
+                    fakeNow::get,
+                    server.url("/").toString()
+            );
+
+            // Stage 0: HTTP 429 arrives and cancellation fires immediately before fetchBatch returns.
+            TrackCreditsClient.BatchLookupResult cancelledOn429 = sharedClient.fetchBatch(
+                    Collections.singletonList(TRACK_A), false, activeCancel::set);
+            assertTrue(cancelledOn429.cancelled);
+            assertTrue(cancelledOn429.rateLimited);
+            assertEquals(45_000L, cancelledOn429.retryAfterMs);
+            assertNull(sharedCache.get(TRACK_A, fakeNow.get()));
+            assertEquals(1, server.getRequestCount());
+
+            // Both Item 25 and Item 26 MUST honor the 45s shared cooldown with 0 network calls.
+            fakeNow.addAndGet(5_000L);
+            TrackCredits.LookupResult item25Blocked = sharedClient.fetch(TRACK_A, false, null);
+            assertEquals(TrackCredits.Status.TRANSIENT_FAILURE, item25Blocked.status);
+            assertEquals("rate_limited", item25Blocked.reasonCode);
+            assertEquals(40_000L, item25Blocked.retryAfterMs);
+
+            TrackCreditsClient.BatchLookupResult item26Blocked = sharedClient.fetchBatch(
+                    Collections.singletonList(TRACK_B), false, null);
+            assertTrue(item26Blocked.rateLimited);
+            assertEquals(40_000L, item26Blocked.retryAfterMs);
+            assertEquals(1, server.getRequestCount());
+
+            // Stage 1: After 45s cooldown expires, trigger in-band 429 cancelled during decode.
+            fakeNow.addAndGet(41_000L);
+            activeCancel.set(null);
+            CountDownLatch decodeReached = new CountDownLatch(1);
+            CountDownLatch releaseDecode = new CountDownLatch(1);
+            AtomicInteger decodeCount = new AtomicInteger(0);
+            sharedClient.setBatchProtobufDecoderForTest((bytes, uris) -> {
+                if (decodeCount.getAndIncrement() == 0) {
+                    decodeReached.countDown();
+                    try {
+                        releaseDecode.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return TrackCredits.decodeExtendedMetadataBatchResponse(bytes, uris);
+            });
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                AtomicReference<Runnable> decodeCancel = new AtomicReference<>();
+                CountDownLatch handleReady = new CountDownLatch(1);
+                Future<TrackCreditsClient.BatchLookupResult> fut = executor.submit(() ->
+                        sharedClient.fetchBatch(Collections.singletonList(TRACK_B), false, c -> {
+                            decodeCancel.set(c);
+                            handleReady.countDown();
+                        }));
+                assertTrue(handleReady.await(5, TimeUnit.SECONDS));
+                assertTrue(decodeReached.await(5, TimeUnit.SECONDS));
+                decodeCancel.get().run();
+                releaseDecode.countDown();
+
+                TrackCreditsClient.BatchLookupResult inBandCancelled = fut.get(5, TimeUnit.SECONDS);
+                assertTrue(inBandCancelled.cancelled);
+                assertTrue(inBandCancelled.rateLimited);
+                assertEquals(20_000L, inBandCancelled.retryAfterMs);
+                assertNull("Cancelled in-band 429 must not insert into cache",
+                        sharedCache.get(TRACK_B, fakeNow.get()));
+                assertEquals(2, server.getRequestCount());
+
+                // Cooldown from cancelled in-band 429 blocks Item 25 immediately.
+                TrackCredits.LookupResult blockedAgain = sharedClient.fetch(TRACK_A, false, null);
+                assertEquals("rate_limited", blockedAgain.reasonCode);
+                assertEquals(2, server.getRequestCount());
+
+                // Advance past 20s cooldown -> fresh lookup succeeds cleanly.
+                fakeNow.addAndGet(21_000L);
+                TrackCredits.LookupResult recovered = sharedClient.fetch(TRACK_A, false, null);
+                assertEquals(TrackCredits.Status.LOADED, recovered.status);
+                assertEquals("Recovered Prod", recovered.data.roleGroups.get(0).contributors.get(0).name);
+            } finally {
+                releaseDecode.countDown();
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    public void concurrentItem25AndItem26RecheckShared429CooldownBeforeJsonFallbackAndPreserveCancelledFallbackCooldown() throws Exception {
+        String trackE = "spotify:track:0000000000000000000005";
+        String trackF = "spotify:track:0000000000000000000006";
+        String trackG = "spotify:track:0000000000000000000007";
+        String idA = TrackCredits.extractTrackId(TRACK_A);
+        String idB = TrackCredits.extractTrackId(TRACK_B);
+        String idG = TrackCredits.extractTrackId(trackG);
+
+        AtomicLong fakeNow = new AtomicLong(300_000L);
+        TrackCredits.CreditsCache sharedCache = new TrackCredits.CreditsCache(512);
+        // Seed TRACK_C in shared cache to verify cached lookups still succeed during cooldown.
+        sharedCache.put(TrackCredits.LookupResult.loaded(TRACK_C,
+                new TrackCredits.CreditsData(
+                        TRACK_C,
+                        Collections.singletonList(new TrackCredits.RoleGroup(
+                                "Produced by",
+                                Collections.singletonList(new TrackCredits.Contributor(
+                                        "Cached Cooldown Prod", ARTIST_3, true, Collections.emptyList(), false))
+                        )),
+                        Collections.emptyList(),
+                        TrackCredits.PROVIDER_SONGDNA_CREDITS
+                )), fakeNow.get());
+
+        AtomicInteger jsonFallbackHits = new AtomicInteger(0);
+        AtomicReference<Runnable> fallback429Cancel = new AtomicReference<>();
+
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    String path = request.getPath();
+                    if ("/extended-metadata/v0/extended-metadata".equals(path)) {
+                        String body = request.getBody().readUtf8();
+                        if (body.contains(trackE)) {
+                            return new MockResponse().setResponseCode(429).addHeader("Retry-After", "30");
+                        }
+                        if (body.contains(trackF)) {
+                            return new MockResponse().setResponseCode(429).addHeader("Retry-After", "25");
+                        }
+                        String target = body.contains(TRACK_A) ? TRACK_A
+                                : (body.contains(TRACK_B) ? TRACK_B : trackG);
+                        byte[] unavail = batchedResponse(
+                                extensionArray(TrackCredits.EXT_SONGDNA_CREDITS,
+                                        extensionData(404, target, "", null))
+                        );
+                        return new MockResponse().setResponseCode(200).setBody(new Buffer().write(unavail));
+                    }
+                    if (path != null && path.contains("/track-credits-view/v0/experimental/")) {
+                        jsonFallbackHits.incrementAndGet();
+                        if (idG != null && path.contains(idG)) {
+                            return new MockResponse().setResponseCode(429).addHeader("Retry-After", "35");
+                        }
+                        String uri = (idA != null && path.contains(idA)) ? TRACK_A : TRACK_B;
+                        String prod = uri.equals(TRACK_A) ? "Fallback After Expiry A" : "Fallback After Expiry B";
+                        String json = "{\"trackUri\":\"" + uri + "\",\"roleCredits\":["
+                                + "{\"roleTitle\":\"Produced by\",\"artists\":[{\"name\":\"" + prod + "\",\"uri\":\"" + ARTIST_1 + "\"}]}"
+                                + "],\"sourceNames\":[\"Label\"]}";
+                        return new MockResponse().setResponseCode(200).setBody(json);
+                    }
+                    return new MockResponse().setResponseCode(404);
+                }
+            });
+            server.start();
+
+            OkHttpClient baseHttp = new OkHttpClient.Builder()
+                    .addInterceptor(chain -> {
+                        okhttp3.Response resp = chain.proceed(chain.request());
+                        if (resp.code() == 429 && chain.request().url().encodedPath().contains("/track-credits-view/")) {
+                            Runnable c = fallback429Cancel.get();
+                            if (c != null) {
+                                c.run();
+                            }
+                        }
+                        return resp;
+                    })
+                    .build();
+
+            TrackCreditsClient sharedClient = new TrackCreditsClient(
+                    baseHttp,
+                    () -> new TrackCreditsClient.Credentials("valid-access", "valid-client"),
+                    sharedCache,
+                    fakeNow::get,
+                    server.url("/").toString()
+            );
+
+            ExecutorService workers = Executors.newFixedThreadPool(2);
+            try {
+                // 1. Item 25 primary lookup gets kind_unavailable and pauses before JSON fallback
+                //    while Item 26 concurrently establishes a 30s 429 cooldown.
+                CountDownLatch item25PausedBeforeFallback = new CountDownLatch(1);
+                CountDownLatch releaseItem25Fallback = new CountDownLatch(1);
+                sharedClient.setBeforeFallbackHookForTest(uri -> {
+                    if (TRACK_A.equals(uri)) {
+                        item25PausedBeforeFallback.countDown();
+                        try {
+                            releaseItem25Fallback.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                });
+
+                Future<TrackCredits.LookupResult> item25Future = workers.submit(() ->
+                        sharedClient.fetch(TRACK_A, false, null));
+                assertTrue(item25PausedBeforeFallback.await(5, TimeUnit.SECONDS));
+
+                TrackCreditsClient.BatchLookupResult item26Triggered429 = sharedClient.fetchBatch(
+                        Collections.singletonList(trackE), false, null);
+                assertTrue(item26Triggered429.rateLimited);
+                assertEquals(30_000L, item26Triggered429.retryAfterMs);
+
+                releaseItem25Fallback.countDown();
+                TrackCredits.LookupResult item25Result = item25Future.get(5, TimeUnit.SECONDS);
+                assertEquals("Item 25 JSON fallback must not bypass Item 26's 429 cooldown",
+                        0, jsonFallbackHits.get());
+                assertEquals(TrackCredits.Status.TRANSIENT_FAILURE, item25Result.status);
+                assertEquals("rate_limited", item25Result.reasonCode);
+                assertTrue(item25Result.rateLimited);
+                assertEquals(30_000L, item25Result.retryAfterMs);
+                assertNull(sharedCache.get(TRACK_A, fakeNow.get()));
+
+                // Cached results STILL serve during active cooldown with 0 network calls.
+                int reqDuringCooldown = server.getRequestCount();
+                TrackCredits.LookupResult cached25 = sharedClient.fetch(TRACK_C, false, null);
+                assertTrue(cached25.fromCache);
+                assertEquals(TrackCredits.Status.LOADED, cached25.status);
+                TrackCreditsClient.BatchLookupResult cached26 = sharedClient.fetchBatch(
+                        Collections.singletonList(TRACK_C), false, null);
+                assertEquals(1, cached26.cacheHits);
+                assertEquals(0, cached26.networkFetched);
+                assertEquals(reqDuringCooldown, server.getRequestCount());
+
+                // 2. Expire first cooldown, then Item 26 single-track downgrade pauses before JSON
+                //    fallback while Item 25 concurrently establishes a 25s 429 cooldown.
+                fakeNow.addAndGet(31_000L);
+                CountDownLatch item26PausedBeforeFallback = new CountDownLatch(1);
+                CountDownLatch releaseItem26Fallback = new CountDownLatch(1);
+                sharedClient.setBeforeFallbackHookForTest(uri -> {
+                    if (TRACK_B.equals(uri)) {
+                        item26PausedBeforeFallback.countDown();
+                        try {
+                            releaseItem26Fallback.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                });
+
+                Future<TrackCreditsClient.BatchLookupResult> item26Future = workers.submit(() ->
+                        sharedClient.fetchBatch(Collections.singletonList(TRACK_B), false, null));
+                assertTrue(item26PausedBeforeFallback.await(5, TimeUnit.SECONDS));
+
+                TrackCredits.LookupResult item25Triggered429 = sharedClient.fetch(trackF, false, null);
+                assertEquals("rate_limited", item25Triggered429.reasonCode);
+                assertEquals(25_000L, item25Triggered429.retryAfterMs);
+
+                releaseItem26Fallback.countDown();
+                TrackCreditsClient.BatchLookupResult item26Result = item26Future.get(5, TimeUnit.SECONDS);
+                assertEquals("Item 26 single-track JSON fallback must not bypass Item 25's 429 cooldown",
+                        0, jsonFallbackHits.get());
+                assertTrue(item26Result.rateLimited);
+                assertEquals(25_000L, item26Result.retryAfterMs);
+                assertEquals("rate_limited", item26Result.resultsByUri.get(TRACK_B).reasonCode);
+                assertNull(sharedCache.get(TRACK_B, fakeNow.get()));
+
+                // 3. After cooldown expiry, fresh Item 25 and Item 26 requests both succeed via JSON fallback.
+                fakeNow.addAndGet(26_000L);
+                sharedClient.setBeforeFallbackHookForTest(null);
+
+                TrackCredits.LookupResult fresh25 = sharedClient.fetch(TRACK_A, false, null);
+                assertEquals(TrackCredits.Status.LOADED, fresh25.status);
+                assertEquals("Fallback After Expiry A", fresh25.data.roleGroups.get(0).contributors.get(0).name);
+                assertEquals(1, jsonFallbackHits.get());
+
+                TrackCreditsClient.BatchLookupResult fresh26 = sharedClient.fetchBatch(
+                        Collections.singletonList(TRACK_B), false, null);
+                assertEquals(TrackCredits.Status.LOADED, fresh26.resultsByUri.get(TRACK_B).status);
+                assertEquals("Fallback After Expiry B",
+                        fresh26.resultsByUri.get(TRACK_B).data.roleGroups.get(0).contributors.get(0).name);
+                assertEquals(2, jsonFallbackHits.get());
+
+                // 4. Cancelled single-track batch fallback hitting HTTP 429 retains rateLimited + retryAfterMs
+                //    and enforces the shared cooldown across subsequent requests.
+                TrackCreditsClient.BatchLookupResult cancelledFallback = sharedClient.fetchBatch(
+                        Collections.singletonList(trackG), false, fallback429Cancel::set);
+                assertTrue(cancelledFallback.cancelled);
+                assertTrue("Rate-limit metadata must survive cancelled batch fallback",
+                        cancelledFallback.rateLimited);
+                assertEquals(35_000L, cancelledFallback.retryAfterMs);
+                assertTrue(cancelledFallback.resultsByUri.get(trackG).rateLimited);
+                assertEquals(35_000L, cancelledFallback.resultsByUri.get(trackG).retryAfterMs);
+                assertNull(sharedCache.get(trackG, fakeNow.get()));
+
+                int reqBeforeCheck = server.getRequestCount();
+                TrackCredits.LookupResult postFallbackBlocked = sharedClient.fetch(trackG, false, null);
+                assertEquals("rate_limited", postFallbackBlocked.reasonCode);
+                assertEquals(35_000L, postFallbackBlocked.retryAfterMs);
+                assertEquals(reqBeforeCheck, server.getRequestCount());
+            } finally {
+                workers.shutdownNow();
+            }
+        }
+    }
+
     // ---- Protobuf test builders ----
 
     private static byte[] sampleLoadedProto(String trackUri, String contributorName, String artistUri) {

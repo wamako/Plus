@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase4-item27-variants-links-0.5.2";
+    private static final String SUITE_SEED_REV = "phase4-item26-credits-scan-0.6.0";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();

@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -47,6 +48,8 @@ public final class TrackCredits {
     public static final int MAX_PROTOBUF_BYTES = 4 * 1024 * 1024;
     public static final int MAX_JSON_BYTES = 1 * 1024 * 1024;
     public static final int MAX_PROTOBUF_DEPTH = 32;
+    public static final int MAX_BATCH_TRACKS = 20;
+    public static final int DEFAULT_BATCH_TRACKS = 10;
 
     public static final long TTL_LOADED_MS = 30L * 60_000L;
     public static final long TTL_CONFIRMED_EMPTY_MS = 10L * 60_000L;
@@ -188,8 +191,19 @@ public final class TrackCredits {
         public final String artistUri;
         public final boolean linkable;
         public final List<String> subroles;
+        public final boolean songwriter;
 
         public Contributor(String name, String rawArtistUri, boolean linkable, List<String> subroles) {
+            this(name, rawArtistUri, linkable, subroles, false);
+        }
+
+        public Contributor(
+                String name,
+                String rawArtistUri,
+                boolean linkable,
+                List<String> subroles,
+                boolean songwriter
+        ) {
             if (name == null || name.trim().isEmpty()) {
                 throw new IllegalArgumentException("Contributor name must be non-empty");
             }
@@ -197,6 +211,7 @@ public final class TrackCredits {
             this.artistUri = normalizeArtistUri(rawArtistUri);
             this.linkable = this.artistUri != null && linkable;
             this.subroles = sanitizeDistinctList(subroles);
+            this.songwriter = songwriter;
         }
 
         @Override
@@ -204,6 +219,7 @@ public final class TrackCredits {
             if (this == o) return true;
             if (!(o instanceof Contributor that)) return false;
             return linkable == that.linkable
+                    && songwriter == that.songwriter
                     && name.equals(that.name)
                     && Objects.equals(artistUri, that.artistUri)
                     && subroles.equals(that.subroles);
@@ -211,13 +227,13 @@ public final class TrackCredits {
 
         @Override
         public int hashCode() {
-            return Objects.hash(name, artistUri, linkable, subroles);
+            return Objects.hash(name, artistUri, linkable, subroles, songwriter);
         }
 
         @Override
         public String toString() {
             return "Contributor{name='" + name + "', artistUri='" + artistUri + "', linkable=" + linkable
-                    + ", subroles=" + subroles + '}';
+                    + ", songwriter=" + songwriter + ", subroles=" + subroles + '}';
         }
     }
 
@@ -296,7 +312,10 @@ public final class TrackCredits {
                     }
                     List<String> mergedSubroles = new ArrayList<>(existing.subroles);
                     mergedSubroles.addAll(candidate.subroles);
-                    merged.set(targetIndex, new Contributor(existing.name, mergedUri, mergedLinkable, mergedSubroles));
+                    boolean mergedSongwriter = existing.songwriter || candidate.songwriter;
+                    merged.set(targetIndex, new Contributor(
+                            existing.name, mergedUri, mergedLinkable, mergedSubroles, mergedSongwriter
+                    ));
                 }
             }
             return Collections.unmodifiableList(merged);
@@ -510,35 +529,237 @@ public final class TrackCredits {
         }
     }
 
+    public static final class BatchDecodeResult {
+        public final Map<String, LookupResult> resultsByUri;
+        public final boolean sawRateLimit;
+        public final int matchedEntities;
+        public final int totalEntries;
+        public final boolean batchRejected;
+
+        public BatchDecodeResult(
+                Map<String, LookupResult> resultsByUri,
+                boolean sawRateLimit,
+                int matchedEntities,
+                int totalEntries,
+                boolean batchRejected
+        ) {
+            this.resultsByUri = Collections.unmodifiableMap(new LinkedHashMap<>(resultsByUri));
+            this.sawRateLimit = sawRateLimit;
+            this.matchedEntities = Math.max(0, matchedEntities);
+            this.totalEntries = Math.max(0, totalEntries);
+            this.batchRejected = batchRejected;
+        }
+    }
+
     /**
      * Encodes Spotify's {@code BatchedEntityRequest} protobuf wire payload for a single track URI
      * and the requested extension kind numbers.
      */
     public static byte[] encodeExtendedMetadataRequest(String trackUri, int... extensionKinds) {
-        if (!isValidTrackUri(trackUri)) {
-            throw new IllegalArgumentException("Expected valid spotify:track:<22> URI");
+        return encodeExtendedMetadataBatchRequest(Collections.singletonList(trackUri), extensionKinds);
+    }
+
+    /**
+     * Encodes Spotify's {@code BatchedEntityRequest} protobuf wire payload for a bounded batch of
+     * unique {@code spotify:track:<22>} URIs and the requested extension kind numbers.
+     */
+    public static byte[] encodeExtendedMetadataBatchRequest(List<String> trackUris, int... extensionKinds) {
+        if (trackUris == null || trackUris.isEmpty()) {
+            throw new IllegalArgumentException("Expected at least 1 track URI");
+        }
+        Set<String> unique = new LinkedHashSet<>();
+        for (String uri : trackUris) {
+            if (!isValidTrackUri(uri)) {
+                throw new IllegalArgumentException("Expected valid spotify:track:<22> URI");
+            }
+            unique.add(uri);
+        }
+        if (unique.size() > MAX_BATCH_TRACKS) {
+            throw new IllegalArgumentException("Batch accepts at most " + MAX_BATCH_TRACKS + " unique tracks");
         }
         int[] kinds = (extensionKinds == null || extensionKinds.length == 0)
                 ? DEFAULT_EXTENSION_KINDS
                 : extensionKinds;
 
-        ByteArrayOutputStream entityRequest = new ByteArrayOutputStream();
-        writeStringField(entityRequest, 1, trackUri);
-        for (int kind : kinds) {
-            ByteArrayOutputStream query = new ByteArrayOutputStream();
-            writeVarintField(query, 1, kind);
-            writeBytesField(entityRequest, 2, query.toByteArray());
-        }
-
         ByteArrayOutputStream batched = new ByteArrayOutputStream();
-        writeBytesField(batched, 2, entityRequest.toByteArray());
+        for (String trackUri : unique) {
+            ByteArrayOutputStream entityRequest = new ByteArrayOutputStream();
+            writeStringField(entityRequest, 1, trackUri);
+            for (int kind : kinds) {
+                ByteArrayOutputStream query = new ByteArrayOutputStream();
+                writeVarintField(query, 1, kind);
+                writeBytesField(entityRequest, 2, query.toByteArray());
+            }
+            writeBytesField(batched, 2, entityRequest.toByteArray());
+        }
         return batched.toByteArray();
     }
 
+    private static final class EntityDecodeState {
+        int matchedEntries;
+        int bestLoadedPriority = -1;
+        CreditsData bestLoadedData;
+        boolean sawExplicitZeroLengthValue;
+        boolean sawKindUnavailable;
+        boolean sawUnrecognizedSchema;
+        boolean sawIncompletePayload;
+        boolean sawMalformedInner;
+        int transientSeverity = -1;
+        String transientReason;
+        String transientMessage;
+
+        void recordTransient(int severity, String reason, String message) {
+            if (severity > transientSeverity) {
+                transientSeverity = severity;
+                transientReason = reason;
+                transientMessage = message;
+            }
+        }
+    }
+
+    private static int transientSeverityForStatus(int code) {
+        if (code == 429) return 4;
+        if (code == 401) return 3;
+        if (code == 403) return 2;
+        if (code == 408 || (code >= 500 && code <= 599)) return 1;
+        return -1;
+    }
+
+    private static String transientReasonForStatus(int code) {
+        if (code == 429) return "rate_limited";
+        if (code == 401) return "http_401";
+        if (code == 403) return "http_403";
+        if (code == 408 || (code >= 500 && code <= 599)) return "http_5xx";
+        return null;
+    }
+
+    private static String transientMessageForStatus(int code) {
+        if (code == 429) return "Spotify rate-limited credits requests. Try again shortly.";
+        if (code == 401) return "Spotify session expired. Play a song or reopen Spotify and retry.";
+        if (code == 403) return "Spotify denied access to credits right now. Retry shortly.";
+        if (code == 408 || (code >= 500 && code <= 599)) {
+            return "Spotify credits service is temporarily unavailable. Retry shortly.";
+        }
+        return null;
+    }
+
+    private static void decodeExtensionEntryIntoState(
+            int extensionKind,
+            ParsedExtensionEntry entry,
+            String targetUri,
+            EntityDecodeState state,
+            Consumer<String> diag
+    ) {
+        int statusCode = entry.statusCode;
+        int sev = transientSeverityForStatus(statusCode);
+        if (sev >= 0) {
+            state.recordTransient(sev, transientReasonForStatus(statusCode), transientMessageForStatus(statusCode));
+            return;
+        }
+        if (statusCode != 200) {
+            state.sawKindUnavailable = true;
+            return;
+        }
+
+        int priority = priorityForKind(extensionKind);
+        if (priority < 0) {
+            state.sawUnrecognizedSchema = true;
+            return;
+        }
+        if (!entry.hasAny) {
+            state.sawIncompletePayload = true;
+            return;
+        }
+        if (!isTypeUrlCompatible(extensionKind, entry.typeUrl)) {
+            state.sawUnrecognizedSchema = true;
+            return;
+        }
+        if (!entry.hasValue || entry.valueSlice == null) {
+            state.sawIncompletePayload = true;
+            return;
+        }
+
+        try {
+            ParsedExtensionPayload parsed = parseRecognizedExtension(extensionKind, entry.valueSlice, targetUri);
+            diag.accept("parsed kind=" + extensionKind
+                    + " roleGroups=" + parsed.data.roleGroups.size()
+                    + " sources=" + parsed.data.sources.size()
+                    + " incomplete=" + parsed.hadIncompleteOrUnknownContent);
+            if (!parsed.data.isEmpty()) {
+                if (priority > state.bestLoadedPriority) {
+                    state.bestLoadedPriority = priority;
+                    state.bestLoadedData = parsed.data;
+                }
+            } else if (entry.valueSlice.length() == 0 && !parsed.hadIncompleteOrUnknownContent) {
+                state.sawExplicitZeroLengthValue = true;
+            } else {
+                state.sawIncompletePayload = true;
+            }
+        } catch (ProtoFormatException malformed) {
+            diag.accept("parsed kind=" + extensionKind + " error=malformed");
+            state.sawMalformedInner = true;
+        }
+    }
+
+    private static LookupResult resolveEntityState(
+            String uri,
+            EntityDecodeState state,
+            boolean sawKnownTopField,
+            boolean sawRateLimit,
+            int totalEntries,
+            int missingUriEntries,
+            int wrongUriEntries
+    ) {
+        if (state.bestLoadedData != null) {
+            return LookupResult.loaded(uri, state.bestLoadedData, sawRateLimit, 0L);
+        }
+        if (state.transientReason != null) {
+            return LookupResult.transientFailure(uri, state.transientReason, state.transientMessage, 0L, sawRateLimit);
+        }
+        if (state.sawMalformedInner) {
+            return LookupResult.unsupported(uri, "malformed_payload",
+                    "Spotify returned malformed song credits data.", sawRateLimit);
+        }
+        if (state.sawIncompletePayload) {
+            return LookupResult.unsupported(uri, "incomplete_payload",
+                    "Spotify returned incomplete song credits data without a confirmed empty payload.", sawRateLimit);
+        }
+        if (state.sawUnrecognizedSchema) {
+            return LookupResult.unsupported(uri, "unrecognized_schema",
+                    "Spotify returned an unrecognized song credits schema.", sawRateLimit);
+        }
+        if (wrongUriEntries > 0) {
+            return LookupResult.unsupported(uri, "uri_mismatch",
+                    "Credits response did not match the requested song.", sawRateLimit);
+        }
+        if (missingUriEntries > 0) {
+            return LookupResult.unsupported(uri, "missing_attribution",
+                    "Credits response was missing track attribution.", sawRateLimit);
+        }
+        if (state.sawExplicitZeroLengthValue && state.matchedEntries > 0) {
+            return LookupResult.unsupported(uri, "unverified_empty_payload",
+                    "Song credits availability could not be verified from an empty metadata extension.",
+                    sawRateLimit);
+        }
+        if (state.sawKindUnavailable) {
+            return LookupResult.unsupported(uri, "kind_unavailable",
+                    "Song credits metadata extension is unavailable for this track.", sawRateLimit);
+        }
+        if (!sawKnownTopField) {
+            return LookupResult.unsupported(uri, "unrecognized_schema",
+                    "Spotify returned an unrecognized metadata payload.", sawRateLimit);
+        }
+        if (state.matchedEntries == 0 && totalEntries == 0) {
+            return LookupResult.unsupported(uri, "kind_unavailable",
+                    "Song credits metadata extension was not returned for this track.", sawRateLimit);
+        }
+        return LookupResult.unsupported(uri, "kind_unavailable",
+                "Song credits are unavailable for this track.", sawRateLimit);
+    }
+
     /**
-     * Decodes Spotify's {@code BatchedExtensionResponse} protobuf wire payload with strict bounds,
-     * strict recording attribution ({@code entity_uri.equals(requestedUri)}), priority selection
-     * across recognized extension kinds (232 -> 186 -> 131 -> 96), and fail-closed 4-state
+     * Decodes Spotify's {@code BatchedExtensionResponse} protobuf wire payload for a single track
+     * with strict recording attribution, extension priority (232 -> 186 -> 131 -> 96), and fail-closed
      * classification.
      */
     public static LookupResult decodeExtendedMetadataResponse(byte[] bytes, String requestedUri) {
@@ -563,21 +784,9 @@ public final class TrackCredits {
             ProtoReader outer = new ProtoReader(bytes, 0, bytes.length, 0);
             boolean sawKnownTopField = false;
             int totalEntries = 0;
-            int matchedEntries = 0;
             int missingUriEntries = 0;
             int wrongUriEntries = 0;
-
-            int bestLoadedPriority = -1;
-            CreditsData bestLoadedData = null;
-            boolean sawExplicitZeroLengthValue = false;
-            boolean sawKindUnavailable = false;
-            boolean sawUnrecognizedSchema = false;
-            boolean sawIncompletePayload = false;
-            boolean sawMalformedInner = false;
-
-            int transientSeverity = -1;
-            String transientReason = null;
-            String transientMessage = null;
+            EntityDecodeState state = new EntityDecodeState();
 
             while (outer.hasRemaining()) {
                 int tag = outer.readTag();
@@ -630,32 +839,12 @@ public final class TrackCredits {
                         sawRateLimit = true;
                     }
                     if (providerErrorStatus != 0 && (recognizedKind || extensionKind == 0)) {
-                        if (providerErrorStatus == 429) {
-                            if (4 > transientSeverity) {
-                                transientSeverity = 4;
-                                transientReason = "rate_limited";
-                                transientMessage = "Spotify rate-limited credits requests. Try again shortly.";
-                            }
-                        } else if (providerErrorStatus == 401) {
-                            if (3 > transientSeverity) {
-                                transientSeverity = 3;
-                                transientReason = "http_401";
-                                transientMessage = "Spotify session expired. Play a song or reopen Spotify and retry.";
-                            }
-                        } else if (providerErrorStatus == 403) {
-                            if (2 > transientSeverity) {
-                                transientSeverity = 2;
-                                transientReason = "http_403";
-                                transientMessage = "Spotify denied access to credits right now. Retry shortly.";
-                            }
-                        } else if (providerErrorStatus == 408 || (providerErrorStatus >= 500 && providerErrorStatus <= 599)) {
-                            if (1 > transientSeverity) {
-                                transientSeverity = 1;
-                                transientReason = "http_5xx";
-                                transientMessage = "Spotify credits service is temporarily unavailable. Retry shortly.";
-                            }
+                        int sev = transientSeverityForStatus(providerErrorStatus);
+                        if (sev >= 0) {
+                            state.recordTransient(sev, transientReasonForStatus(providerErrorStatus),
+                                    transientMessageForStatus(providerErrorStatus));
                         } else if (recognizedKind && providerErrorStatus != 200) {
-                            sawKindUnavailable = true;
+                            state.sawKindUnavailable = true;
                         }
                     }
 
@@ -682,81 +871,171 @@ public final class TrackCredits {
                             wrongUriEntries++;
                             continue;
                         }
-                        matchedEntries++;
+                        state.matchedEntries++;
+                        decodeExtensionEntryIntoState(extensionKind, entry, requestedUri, state, diag);
+                    }
+                } else {
+                    outer.skipField(wireType);
+                }
+            }
 
-                        int statusCode = entry.statusCode;
-                        if (statusCode == 429) {
-                            if (4 > transientSeverity) {
-                                transientSeverity = 4;
-                                transientReason = "rate_limited";
-                                transientMessage = "Spotify rate-limited credits requests. Try again shortly.";
-                            }
-                            continue;
-                        } else if (statusCode == 401) {
-                            if (3 > transientSeverity) {
-                                transientSeverity = 3;
-                                transientReason = "http_401";
-                                transientMessage = "Spotify session expired. Play a song or reopen Spotify and retry.";
-                            }
-                            continue;
-                        } else if (statusCode == 403) {
-                            if (2 > transientSeverity) {
-                                transientSeverity = 2;
-                                transientReason = "http_403";
-                                transientMessage = "Spotify denied access to credits right now. Retry shortly.";
-                            }
-                            continue;
-                        } else if (statusCode == 408 || (statusCode >= 500 && statusCode <= 599)) {
-                            if (1 > transientSeverity) {
-                                transientSeverity = 1;
-                                transientReason = "http_5xx";
-                                transientMessage = "Spotify credits service is temporarily unavailable. Retry shortly.";
-                            }
-                            continue;
-                        } else if (statusCode != 200) {
-                            sawKindUnavailable = true;
-                            continue;
-                        }
+            return resolveEntityState(requestedUri, state, sawKnownTopField, sawRateLimit,
+                    totalEntries, missingUriEntries, wrongUriEntries);
+        } catch (ProtoFormatException e) {
+            return LookupResult.unsupported(requestedUri, "malformed_payload",
+                    "Could not decode Spotify song credits payload.", sawRateLimit);
+        }
+    }
 
-                        int priority = priorityForKind(extensionKind);
-                        if (priority < 0) {
-                            sawUnrecognizedSchema = true;
-                            continue;
-                        }
-                        if (!entry.hasAny) {
-                            sawIncompletePayload = true;
-                            continue;
-                        }
-                        if (!isTypeUrlCompatible(extensionKind, entry.typeUrl)) {
-                            sawUnrecognizedSchema = true;
-                            continue;
-                        }
-                        if (!entry.hasValue || entry.valueSlice == null) {
-                            sawIncompletePayload = true;
-                            continue;
-                        }
+    /**
+     * Decodes a multi-track {@code BatchedExtensionResponse} payload into per-recording results
+     * attributed strictly by {@code entity_uri}. Unrequested or malformed entries never cross-contaminate
+     * valid peers, and missing entries remain non-cacheable {@code entry_missing}.
+     */
+    public static BatchDecodeResult decodeExtendedMetadataBatchResponse(byte[] bytes, List<String> requestedUris) {
+        return decodeExtendedMetadataBatchResponse(bytes, requestedUris, ignored -> {});
+    }
 
-                        try {
-                            ParsedExtensionPayload parsed = parseRecognizedExtension(extensionKind, entry.valueSlice, requestedUri);
-                            diag.accept("parsed kind=" + extensionKind
-                                    + " roleGroups=" + parsed.data.roleGroups.size()
-                                    + " sources=" + parsed.data.sources.size()
-                                    + " incomplete=" + parsed.hadIncompleteOrUnknownContent);
-                            if (!parsed.data.isEmpty()) {
-                                if (priority > bestLoadedPriority) {
-                                    bestLoadedPriority = priority;
-                                    bestLoadedData = parsed.data;
+    static BatchDecodeResult decodeExtendedMetadataBatchResponse(
+            byte[] bytes,
+            List<String> requestedUris,
+            Consumer<String> diagnostic
+    ) {
+        Consumer<String> diag = diagnostic == null ? ignored -> {} : diagnostic;
+        if (requestedUris == null || requestedUris.isEmpty()) {
+            throw new IllegalArgumentException("Expected at least 1 requested track URI");
+        }
+        Set<String> uniqueRequested = new LinkedHashSet<>();
+        for (String uri : requestedUris) {
+            uniqueRequested.add(uri == null ? "" : uri);
+        }
+        if (uniqueRequested.size() > MAX_BATCH_TRACKS) {
+            throw new IllegalArgumentException("Batch accepts at most " + MAX_BATCH_TRACKS + " unique tracks");
+        }
+
+        Map<String, LookupResult> orderedResults = new LinkedHashMap<>();
+        Map<String, EntityDecodeState> statesByUri = new LinkedHashMap<>();
+        for (String uri : uniqueRequested) {
+            if (!isValidTrackUri(uri)) {
+                orderedResults.put(uri, LookupResult.unsupported(uri, "invalid_uri",
+                        "Credits are only available for Spotify tracks."));
+            } else {
+                statesByUri.put(uri, new EntityDecodeState());
+                orderedResults.put(uri, null);
+            }
+        }
+        if (statesByUri.isEmpty()) {
+            return new BatchDecodeResult(orderedResults, false, 0, 0, false);
+        }
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_PROTOBUF_BYTES) {
+            for (String uri : statesByUri.keySet()) {
+                orderedResults.put(uri, LookupResult.unsupported(uri, "malformed_payload",
+                        bytes == null || bytes.length == 0 ? "Empty credits response." : "Credits response exceeded size limit."));
+            }
+            return new BatchDecodeResult(orderedResults, false, 0, 0, false);
+        }
+
+        boolean sawRateLimit = false;
+        boolean sawKnownTopField = false;
+        int totalEntries = 0;
+        int matchedEntities = 0;
+        int arrayTransientSeverity = -1;
+        String arrayTransientReason = null;
+        String arrayTransientMessage = null;
+        boolean arraySawKindUnavailable = false;
+        boolean sawCorruptEntrySlice = false;
+
+        try {
+            ProtoReader outer = new ProtoReader(bytes, 0, bytes.length, 0);
+            while (outer.hasRemaining()) {
+                int tag = outer.readTag();
+                int fieldNumber = tag >>> 3;
+                int wireType = tag & 7;
+                if (fieldNumber == 1) {
+                    if (wireType != 2) throw new ProtoFormatException("Invalid header wire type");
+                    sawKnownTopField = true;
+                    outer.skipField(wireType);
+                } else if (fieldNumber == 2) {
+                    if (wireType != 2) throw new ProtoFormatException("Invalid array wire type");
+                    sawKnownTopField = true;
+                    ProtoReader arrayReader = outer.readSubMessage();
+                    int extensionKind = 0;
+                    int providerErrorStatus = 0;
+                    List<ProtoReader.Slice> entrySlices = new ArrayList<>();
+                    while (arrayReader.hasRemaining()) {
+                        int aTag = arrayReader.readTag();
+                        int aField = aTag >>> 3;
+                        int aWire = aTag & 7;
+                        if (aField == 1) {
+                            if (aWire != 2) throw new ProtoFormatException("Invalid extension_array header wire type");
+                            ProtoReader arrayHeader = arrayReader.readSubMessage();
+                            while (arrayHeader.hasRemaining()) {
+                                int hTag = arrayHeader.readTag();
+                                int hField = hTag >>> 3;
+                                int hWire = hTag & 7;
+                                if (hField == 1) {
+                                    if (hWire != 0) throw new ProtoFormatException("Invalid provider_error_status wire type");
+                                    providerErrorStatus = arrayHeader.readVarint32();
+                                } else {
+                                    arrayHeader.skipField(hWire);
                                 }
-                            } else if (entry.valueSlice.length() == 0 && !parsed.hadIncompleteOrUnknownContent) {
-                                // Keep explicit zero-length Any.value distinct from omitted Any.value, but do not
-                                // claim CONFIRMED_EMPTY without an established live Spotify 9.2.0.2053 contract.
-                                sawExplicitZeroLengthValue = true;
-                            } else {
-                                sawIncompletePayload = true;
                             }
-                        } catch (ProtoFormatException malformed) {
-                            diag.accept("parsed kind=" + extensionKind + " error=malformed");
-                            sawMalformedInner = true;
+                        } else if (aField == 2) {
+                            if (aWire != 0) throw new ProtoFormatException("Invalid extension_kind wire type");
+                            extensionKind = arrayReader.readVarint32();
+                        } else if (aField == 3) {
+                            if (aWire != 2) throw new ProtoFormatException("Invalid extension_data wire type");
+                            entrySlices.add(arrayReader.readLengthDelimitedSlice());
+                        } else {
+                            arrayReader.skipField(aWire);
+                        }
+                    }
+
+                    boolean recognizedKind = priorityForKind(extensionKind) >= 0;
+                    diag.accept("batch array kind=" + extensionKind + " providerStatus=" + providerErrorStatus
+                            + " entries=" + entrySlices.size());
+                    if (providerErrorStatus == 429) {
+                        sawRateLimit = true;
+                    }
+                    if (providerErrorStatus != 0 && (recognizedKind || extensionKind == 0)) {
+                        int sev = transientSeverityForStatus(providerErrorStatus);
+                        if (sev >= 0 && sev > arrayTransientSeverity) {
+                            arrayTransientSeverity = sev;
+                            arrayTransientReason = transientReasonForStatus(providerErrorStatus);
+                            arrayTransientMessage = transientMessageForStatus(providerErrorStatus);
+                        } else if (recognizedKind && providerErrorStatus != 200) {
+                            arraySawKindUnavailable = true;
+                        }
+                    }
+
+                    for (ProtoReader.Slice entrySlice : entrySlices) {
+                        totalEntries++;
+                        try {
+                            ParsedExtensionEntry entry = parseExtensionEntry(entrySlice);
+                            boolean matched = entry.entityUri != null && !entry.entityUri.isEmpty()
+                                    && statesByUri.containsKey(entry.entityUri);
+                            diag.accept("batch entry kind=" + extensionKind + " status=" + entry.statusCode
+                                    + " attribution=" + (matched ? "match"
+                                    : (entry.entityUri == null || entry.entityUri.isEmpty() ? "missing" : "unrequested"))
+                                    + " any=" + entry.hasAny
+                                    + " type=" + sanitizeTypeUrlForDiagnostic(entry.typeUrl)
+                                    + " valueBytes=" + (entry.hasValue && entry.valueSlice != null
+                                    ? entry.valueSlice.length() : -1));
+                            if (entry.statusCode == 429) {
+                                sawRateLimit = true;
+                            }
+                            if (!matched) {
+                                continue;
+                            }
+                            EntityDecodeState state = statesByUri.get(entry.entityUri);
+                            if (state.matchedEntries == 0) {
+                                matchedEntities++;
+                            }
+                            state.matchedEntries++;
+                            decodeExtensionEntryIntoState(extensionKind, entry, entry.entityUri, state, diag);
+                        } catch (ProtoFormatException corruptEntry) {
+                            sawCorruptEntrySlice = true;
+                            diag.accept("batch entry kind=" + extensionKind + " error=malformed_entry");
                         }
                     }
                 } else {
@@ -764,54 +1043,47 @@ public final class TrackCredits {
                 }
             }
 
-            if (bestLoadedData != null) {
-                return LookupResult.loaded(requestedUri, bestLoadedData, sawRateLimit, 0L);
+            boolean batchRejected = statesByUri.size() > 1
+                    && matchedEntities == 0
+                    && sawKnownTopField
+                    && arrayTransientReason == null
+                    && !sawCorruptEntrySlice;
+
+            for (Map.Entry<String, EntityDecodeState> entry : statesByUri.entrySet()) {
+                String uri = entry.getKey();
+                EntityDecodeState state = entry.getValue();
+                if (arrayTransientSeverity > state.transientSeverity && state.bestLoadedData == null) {
+                    state.recordTransient(arrayTransientSeverity, arrayTransientReason, arrayTransientMessage);
+                }
+                if (state.matchedEntries == 0 && state.transientReason == null) {
+                    if (!sawKnownTopField) {
+                        orderedResults.put(uri, LookupResult.unsupported(uri, "unrecognized_schema",
+                                "Spotify returned an unrecognized metadata payload.", sawRateLimit));
+                    } else if (sawCorruptEntrySlice) {
+                        orderedResults.put(uri, LookupResult.unsupported(uri, "malformed_payload",
+                                "Batch credits response contained a malformed entry.", sawRateLimit));
+                    } else if (batchRejected) {
+                        orderedResults.put(uri, LookupResult.unsupported(uri, "batch_rejected",
+                                "Spotify did not accept multi-track batch credits.", sawRateLimit));
+                    } else if (arraySawKindUnavailable) {
+                        orderedResults.put(uri, LookupResult.unsupported(uri, "kind_unavailable",
+                                "Song credits metadata extension is unavailable for this track.", sawRateLimit));
+                    } else {
+                        orderedResults.put(uri, LookupResult.unsupported(uri, "entry_missing",
+                                "Batch credits response omitted this track.", sawRateLimit));
+                    }
+                } else {
+                    orderedResults.put(uri, resolveEntityState(
+                            uri, state, sawKnownTopField, sawRateLimit, totalEntries, 0, 0));
+                }
             }
-            if (transientReason != null) {
-                return LookupResult.transientFailure(requestedUri, transientReason, transientMessage, 0L, sawRateLimit);
-            }
-            if (sawMalformedInner) {
-                return LookupResult.unsupported(requestedUri, "malformed_payload",
-                        "Spotify returned malformed song credits data.", sawRateLimit);
-            }
-            if (sawIncompletePayload) {
-                return LookupResult.unsupported(requestedUri, "incomplete_payload",
-                        "Spotify returned incomplete song credits data without a confirmed empty payload.", sawRateLimit);
-            }
-            if (sawUnrecognizedSchema) {
-                return LookupResult.unsupported(requestedUri, "unrecognized_schema",
-                        "Spotify returned an unrecognized song credits schema.", sawRateLimit);
-            }
-            if (wrongUriEntries > 0) {
-                return LookupResult.unsupported(requestedUri, "uri_mismatch",
-                        "Credits response did not match the requested song.", sawRateLimit);
-            }
-            if (missingUriEntries > 0) {
-                return LookupResult.unsupported(requestedUri, "missing_attribution",
-                        "Credits response was missing track attribution.", sawRateLimit);
-            }
-            if (sawExplicitZeroLengthValue && matchedEntries > 0) {
-                return LookupResult.unsupported(requestedUri, "unverified_empty_payload",
-                        "Song credits availability could not be verified from an empty metadata extension.",
-                        sawRateLimit);
-            }
-            if (sawKindUnavailable) {
-                return LookupResult.unsupported(requestedUri, "kind_unavailable",
-                        "Song credits metadata extension is unavailable for this track.", sawRateLimit);
-            }
-            if (!sawKnownTopField) {
-                return LookupResult.unsupported(requestedUri, "unrecognized_schema",
-                        "Spotify returned an unrecognized metadata payload.", sawRateLimit);
-            }
-            if (matchedEntries == 0 && totalEntries == 0) {
-                return LookupResult.unsupported(requestedUri, "kind_unavailable",
-                        "Song credits metadata extension was not returned for this track.", sawRateLimit);
-            }
-            return LookupResult.unsupported(requestedUri, "kind_unavailable",
-                    "Song credits are unavailable for this track.", sawRateLimit);
+            return new BatchDecodeResult(orderedResults, sawRateLimit, matchedEntities, totalEntries, batchRejected);
         } catch (ProtoFormatException e) {
-            return LookupResult.unsupported(requestedUri, "malformed_payload",
-                    "Could not decode Spotify song credits payload.", sawRateLimit);
+            for (String uri : statesByUri.keySet()) {
+                orderedResults.put(uri, LookupResult.unsupported(uri, "malformed_payload",
+                        "Could not decode Spotify song credits payload.", sawRateLimit));
+            }
+            return new BatchDecodeResult(orderedResults, sawRateLimit, matchedEntities, totalEntries, false);
         }
     }
 
@@ -1490,7 +1762,8 @@ public final class TrackCredits {
                                 trimmedName,
                                 normalizedArtistUri,
                                 normalizedArtistUri != null,
-                                subroles
+                                subroles,
+                                isSongwriter
                         );
                         addGroupedContributor(groupsByKey, groupTitlesByKey, groupName, contributor);
                     }
@@ -1502,7 +1775,8 @@ public final class TrackCredits {
                             trimmedName,
                             normalizedArtistUri,
                             normalizedArtistUri != null,
-                            Collections.emptyList()
+                            Collections.emptyList(),
+                            isSongwriter
                     );
                     addGroupedContributor(groupsByKey, groupTitlesByKey, groupName, contributor);
                 }
@@ -1570,6 +1844,9 @@ public final class TrackCredits {
                                 gReader.skipField(gWire);
                             }
                         }
+                    } else if (cField == 4 || cField == 5 || cField == 7) {
+                        // DEX-verified CreditsTrait.Contributor fields: reference (4), url (5), ai_attribution (7).
+                        cReader.skipField(cWire);
                     } else {
                         hadIncompleteOrUnknown = true;
                         cReader.skipField(cWire);

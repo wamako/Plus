@@ -18,7 +18,6 @@ import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.api2.NavigationIntents;
 import com.lenerd46.spotifyplus.beautifullyrics.entities.PlayerStateUpdatedListener;
 import de.robv.android.xposed.XposedHelpers;
-import okhttp3.OkHttpClient;
 
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -28,12 +27,6 @@ import java.util.concurrent.Executors;
  * Android sheet UI for on-demand song credits and safe artist profile navigation.
  */
 public final class TrackCreditsSheet {
-    private static final TrackCredits.CreditsCache CACHE = new TrackCredits.CreditsCache(128);
-    private static final TrackCreditsClient CLIENT = new TrackCreditsClient(
-            new OkHttpClient(),
-            () -> new TrackCreditsClient.Credentials(References.accessToken, References.clientToken),
-            CACHE
-    );
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "spotifyplus-credits");
@@ -262,7 +255,7 @@ public final class TrackCreditsSheet {
             if (!session.isCurrent(token)) {
                 return;
             }
-            TrackCredits.LookupResult result = CLIENT.fetch(
+            TrackCredits.LookupResult result = TrackCreditsRepository.client().fetch(
                     recordingUri,
                     forceRefresh,
                     cancel -> session.attachCancellation(token, cancel)

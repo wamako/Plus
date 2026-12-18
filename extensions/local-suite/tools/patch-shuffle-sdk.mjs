@@ -97,3 +97,27 @@ if (!source.includes("getAccount(): Promise<{ username: string }>")) {
   source = source.replace(factory, `${factory}\n                getAccount: () => runtime.requestApi('liked.account'),`);
   fs.writeFileSync(file, source);
 }
+
+// Keep Spotify credits client tokens in Java; extensions receive attributed role metadata only.
+source = fs.readFileSync(file, "utf8");
+if (!source.includes("    Credits: {")) {
+  const declaration = "    Queue: QueueApi;", factory = "            Queue: {";
+  if (!source.includes(declaration) || !source.includes(factory)) throw new Error("Pinned SDK Credits API shape changed");
+  source = source.replace(declaration, `${declaration}
+    /** Native song credits batch reader backed by Spotify's internal client session. */
+    Credits: {
+        /** Returns native song credits batch capability flags for this Spotify build. */
+        capabilities(): Promise<unknown>;
+        /** Fetches attributed song credits for a bounded batch of Spotify track URIs. */
+        fetchBatch(args: { /** Unique scan handle identifier for cancellation. */ scanId: string; /** Spotify track URIs to inspect. */ uris: string[]; /** Bypass cached credits when true. */ forceRefresh?: boolean }): Promise<unknown>;
+        /** Cancels an active native song credits batch scan by handle identifier. */
+        cancel(scanId: string): Promise<{ /** Whether an active scan handle was cancelled. */ cancelled: boolean }>;
+    };`);
+  source = source.replace(factory, `            Credits: {
+                capabilities: () => runtime.requestApi('credits.capabilities'),
+                fetchBatch: args => runtime.requestApi('credits.batch', args),
+                cancel: scanId => runtime.requestApi('credits.cancel', { scanId }),
+            },
+${factory}`);
+  fs.writeFileSync(file, source);
+}

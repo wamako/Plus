@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 import apply_wave2_updates
+import prepare_api2
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,3 +81,42 @@ class Wave2AssetTests(unittest.TestCase):
             self.assertEqual(m["id"], ext_id)
             self.assertEqual(m["api"], 2)
             self.assertTrue((suite_dir / ext_id / m["main"]).is_file())
+
+    def test_prepare_api2_patches_spotify_native_bridge_dispatch_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = Path(tmp) / "SpotifyNativeBridge.java"
+            source_bridge = ROOT / "app/api2-source/app/src/main/java/com/lenerd/spotifyplus/module/scripting/SpotifyNativeBridge.java"
+            if source_bridge.is_file():
+                shutil.copy2(source_bridge, bridge)
+            else:
+                bridge.write_text(
+                    'public class SpotifyNativeBridge {\n'
+                    '    public void requestNativeApi(String operation) {\n'
+                    '            apiExecutor.execute(() -> {\n'
+                    '                if (future.isDone()) return;\n'
+                    '            });\n'
+                    '    }\n'
+                    '    private final java.util.concurrent.ExecutorService apiExecutor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(64), runnable -> new Thread(runnable, "SpotifyPlus-API"));\n'
+                    '    public void handleIpc(String operation) {\n'
+                    '            apiExecutor.execute(() -> {\n'
+                    '                try {\n'
+                    '                    if (android.os.SystemClock.elapsedRealtime() - queuedAt > 25000) throw new IllegalStateException("Spotify API request expired before execution");\n'
+                    '                } catch (Throwable t) {}\n'
+                    '            });\n'
+                    '    }\n'
+                    '}\n',
+                    encoding="utf-8",
+                )
+            prepare_api2.patch_native_api_dispatch(bridge)
+            first = bridge.read_text(encoding="utf-8")
+            self.assertIn("NativeApiDispatch apiDispatch = new com.lenerd46.spotifyplus.api2.NativeApiDispatch(apiExecutor);", first)
+            self.assertEqual(first.count("apiDispatch.execute(operation, snapshot, () -> {"), 1)
+            self.assertEqual(first.count("apiDispatch.execute(operation, arguments, () -> {"), 1)
+            self.assertNotIn("apiExecutor.execute(", first)
+            prepare_api2.patch_native_api_dispatch(bridge)
+            self.assertEqual(bridge.read_text(encoding="utf-8"), first)
+
+            bad = Path(tmp) / "BadBridge.java"
+            bad.write_text("public class SpotifyNativeBridge {}\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                prepare_api2.patch_native_api_dispatch(bad)

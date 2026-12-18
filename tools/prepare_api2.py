@@ -33,6 +33,41 @@ def replace(path, old, new):
     if old not in text: raise RuntimeError(f'Pinned source shape changed: {path.name}: {old[:70]}')
     path.write_text(text.replace(old, new), encoding='utf-8')
 
+def patch_native_api_dispatch(bridge_path):
+    """Route credits.cancel and credits.* onto dedicated bounded executors with pre-queue scan registration."""
+    text = bridge_path.read_text(encoding='utf-8')
+    dispatch_field = '    private final com.lenerd46.spotifyplus.api2.NativeApiDispatch apiDispatch = new com.lenerd46.spotifyplus.api2.NativeApiDispatch(apiExecutor);'
+    api_field = '    private final java.util.concurrent.ExecutorService apiExecutor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(64), runnable -> new Thread(runnable, "SpotifyPlus-API"));'
+    if dispatch_field not in text:
+        if api_field not in text:
+            raise RuntimeError(f'Pinned source shape changed: {bridge_path.name}: apiExecutor field')
+        text = text.replace(api_field, api_field + '\n' + dispatch_field, 1)
+
+    req_old = '            apiExecutor.execute(() -> {\n                if (future.isDone()) return;'
+    req_mid = '            apiDispatch.execute(operation, () -> {\n                if (future.isDone()) return;'
+    req_new = '            apiDispatch.execute(operation, snapshot, () -> {\n                if (future.isDone()) return;'
+    if req_new not in text:
+        if req_mid in text:
+            text = text.replace(req_mid, req_new, 1)
+        elif req_old in text:
+            text = text.replace(req_old, req_new, 1)
+        else:
+            raise RuntimeError(f'Pinned source shape changed: {bridge_path.name}: requestNativeApi execute')
+
+    ipc_old = '            apiExecutor.execute(() -> {\n                try {\n                    if (android.os.SystemClock.elapsedRealtime() - queuedAt > 25000) throw new IllegalStateException("Spotify API request expired before execution");'
+    ipc_mid = '            apiDispatch.execute(operation, () -> {\n                try {\n                    if (android.os.SystemClock.elapsedRealtime() - queuedAt > 25000) throw new IllegalStateException("Spotify API request expired before execution");'
+    ipc_new = '            apiDispatch.execute(operation, arguments, () -> {\n                try {\n                    if (android.os.SystemClock.elapsedRealtime() - queuedAt > 25000) throw new IllegalStateException("Spotify API request expired before execution");'
+    if ipc_new not in text:
+        if ipc_mid in text:
+            text = text.replace(ipc_mid, ipc_new, 1)
+        elif ipc_old in text:
+            text = text.replace(ipc_old, ipc_new, 1)
+        else:
+            raise RuntimeError(f'Pinned source shape changed: {bridge_path.name}: IPC apiExecutor execute')
+
+    bridge_path.write_text(text, encoding='utf-8')
+
+
 def run(command, directory): subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], cwd=directory, check=True)
 
 def remove_sdk_link(path):
@@ -181,6 +216,7 @@ def main():
     replace(generated/'com/lenerd/spotifyplus/module/scripting/SpotifyNativeBridge.java',
         '    private static final NativeEventDispatcher eventDispatcher = new NativeEventDispatcher(mainHandler::post, SpotifyNativeBridge::sendEvent);',
         '    private static final NativeEventDispatcher eventDispatcher = new NativeEventDispatcher(mainHandler::post, SpotifyNativeBridge::sendEvent);\n    public static void markNativeEventsReady() { eventDispatcher.markNativeReady(); }')
+    patch_native_api_dispatch(generated/'com/lenerd/spotifyplus/module/scripting/SpotifyNativeBridge.java')
     replace(manager, '                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");',
         '                extractAndLoad(Utils.MODULE_APK_PATH, outDir, "libnative-lib.so");\n                SpotifyNativeBridge.markNativeEventsReady();')
     replace(manager,'        Log.i("SpotifyPlus", "Message from node: " + json);','        // Bridge messages can contain session data; do not log their payloads.')
@@ -241,7 +277,8 @@ def main():
                         catch (Exception ignored) { return false; }
                     });
         }
-        if (operation.startsWith("liked.")) return com.lenerd46.spotifyplus.api2.NativeLikedSongsBridge.execute(operation, args);''')
+        if (operation.startsWith("liked.")) return com.lenerd46.spotifyplus.api2.NativeLikedSongsBridge.execute(operation, args);
+        if (operation.startsWith("credits.")) return com.lenerd46.spotifyplus.api2.NativeCreditsBridge.execute(operation, args);''')
     replace(services, '    private Object metadata(String uri) throws Exception {', '''    /** Resolve the same track metadata used by the API-2 player, never on the UI thread. */
     public static long lookupCurrentTrackDuration(String uri) {
         SpotifyServices services = active;

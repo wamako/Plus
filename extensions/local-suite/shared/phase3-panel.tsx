@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Image, View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { clean } from "./model.mjs";
 import {
   Button,
+  Choices,
   Field,
   Label,
   Status,
@@ -17,16 +18,25 @@ import {
 import {
   KEYWORD_PRESETS,
   SmartSkipStore,
-  buildStudioSearchQuery,
   clampAutoTrashThreshold,
   extractTrackArtists,
-  rankStudioCandidates,
 } from "./smart-skip.mjs";
 import {
   fetchUniversalLinks,
+  sanitizeExternalUrl,
   spotifyTrackUrl,
   youtubeVideoSearchUrl,
 } from "./links-media.mjs";
+import {
+  OVERRIDE_PLATFORMS,
+  RecordingOverrideStore,
+  buildIsrcReferenceLinks,
+  classifyRecordingVariant,
+  discoverRecordingVariants,
+  isValidTrackUri,
+  lookupMusicBrainzByIsrc,
+  resolveEffectiveExternalLinks,
+} from "./recording-variants.mjs";
 import { NowPlayingBadgeStore } from "./nowplaying-badges.mjs";
 import { DiscoveryPrefsStore, subscribeDiscoveryPrefs } from "./local-discovery.mjs";
 import { spotifyCodePreviewBars, spotifyCodeUrl } from "./spotify-code.mjs";
@@ -40,6 +50,7 @@ const peekStore = new UpNextPeekStore(S.Platform.Storage);
 const smartSkipStore = new SmartSkipStore(S.Platform.Storage);
 const npBadgeStore = new NowPlayingBadgeStore(S.Platform.Storage);
 const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
+const overrideStore = new RecordingOverrideStore(S.Platform.Storage);
 
 function copyText(text: string, label: string) {
   if (!text) return;
@@ -52,9 +63,10 @@ function copyText(text: string, label: string) {
 }
 
 function openExternalSafe(url: string) {
-  if (!url) return;
+  const safeUrl = sanitizeExternalUrl(url);
+  if (!safeUrl) return;
   try {
-    S.Navigation.openExternal(url);
+    S.Navigation.openExternal(safeUrl);
   } catch {
     S.toast("Could not open external link");
   }
@@ -66,23 +78,53 @@ export function Phase3Panel({
   onExternalStateChange,
 }: {
   client: any;
-  targetTrack: { uri: string; title?: string; artist?: string; artists?: any[] } | null;
+  targetTrack: {
+    uri: string;
+    title?: string;
+    artist?: string;
+    artists?: any[];
+    album?: string;
+    durationMs?: number;
+    isrc?: string;
+    canonicalUri?: string;
+    alternatives?: string[];
+    explicit?: boolean | null;
+    originalTitle?: string;
+    versionTitle?: string;
+    releaseDate?: string;
+    releaseType?: string;
+    identitySource?: string;
+  } | null;
   onExternalStateChange?: () => void;
 }) {
   const [tick, setTick] = useState(0);
   const [kwInput, setKwInput] = useState(() =>
     (smartSkipStore.readState().customKeywords || []).join(", "),
   );
-  const [studioMatches, setStudioMatches] = useState<any[] | null>(null);
+  const [variantResult, setVariantResult] = useState<any>(null);
+  const [fullIdentity, setFullIdentity] = useState<any>(null);
   const [universalLinks, setUniversalLinks] = useState<{
     trackUri: string;
     pageUrl: string;
-    platforms: Array<{ id: string; label: string; url: string }>;
+    platforms: Array<{
+      id: string;
+      label: string;
+      url: string;
+      matchStatus?: string;
+      warnings?: string[];
+    }>;
     fromCache?: boolean;
   } | null>(null);
+  const [mbIsrcResult, setMbIsrcResult] = useState<any>(null);
+  const [showOverrides, setShowOverrides] = useState(false);
+  const [overridePlatform, setOverridePlatform] = useState("appleMusic");
+  const [overrideUrlInput, setOverrideUrlInput] = useState("");
+  const [overrideNoteInput, setOverrideNoteInput] = useState("");
+  const [overrideMessage, setOverrideMessage] = useState("");
 
-  const studioTask = useTask();
+  const variantTask = useTask();
   const linksTask = useTask();
+  const mbTask = useTask();
 
   useEffect(
     () =>
@@ -106,12 +148,22 @@ export function Phase3Panel({
 
   const targetUri = targetTrack?.uri || "";
   const isTrackTarget = /^spotify:track:[A-Za-z0-9]+$/.test(targetUri);
+  const targetUriRef = useRef(targetUri);
+  targetUriRef.current = targetUri;
+  const targetRevRef = useRef(0);
 
   useEffect(() => {
-    setStudioMatches(null);
-    if (universalLinks && universalLinks.trackUri !== targetUri) {
-      setUniversalLinks(null);
-    }
+    targetRevRef.current += 1;
+    variantTask.cancel();
+    linksTask.cancel();
+    mbTask.cancel();
+    setVariantResult(null);
+    setFullIdentity(null);
+    setMbIsrcResult(null);
+    setOverrideMessage("");
+    setOverrideUrlInput("");
+    setOverrideNoteInput("");
+    setUniversalLinks((prev) => (prev && prev.trackUri === targetUri ? prev : null));
   }, [targetUri]);
 
   const peekSettings = peekStore.getSettings();
@@ -140,11 +192,16 @@ export function Phase3Panel({
     setTick((n) => n + 1);
   };
 
+  const effectiveTrack =
+    fullIdentity?.uri === targetUri ? fullIdentity : targetTrack;
+  const sourceVariant = effectiveTrack ? classifyRecordingVariant(effectiveTrack) : null;
+  const isrcRefLinks = effectiveTrack ? buildIsrcReferenceLinks(effectiveTrack) : [];
+  const effectiveLinks = resolveEffectiveExternalLinks(targetUri, universalLinks, overrideStore);
   const trashedList = Object.values(skipState.trashedTracks || {}).sort(
     (a: any, b: any) => (b?.trashedAt || 0) - (a?.trashedAt || 0),
   );
   const bannedList = Object.entries(skipState.bannedArtists || {});
-  const targetArtists = targetTrack ? extractTrackArtists(targetTrack) : [];
+  const targetArtists = effectiveTrack ? extractTrackArtists(effectiveTrack) : [];
   const cleanTrackUrl = isTrackTarget ? spotifyTrackUrl(targetUri) : "";
   const codeUrl = isTrackTarget
     ? spotifyCodeUrl(targetUri, { bgHex: "181818", barColor: "white", size: 640 })
@@ -292,7 +349,32 @@ export function Phase3Panel({
             marginBottom: 8,
           }}
         >
-          <Label muted>Track Actions: {targetTrack.title || targetUri}</Label>
+          <Label muted>Track Actions: {effectiveTrack?.title || targetUri}</Label>
+          {sourceVariant ? (
+            <View style={{ marginBottom: 6 }}>
+              <Label muted>
+                Variant: {sourceVariant.badges.join(" · ")}
+                {sourceVariant.releaseYear ? ` · ${sourceVariant.releaseYear}` : ""}
+              </Label>
+              <Label muted>
+                ISRC:{" "}
+                {sourceVariant.formattedIsrc
+                  ? `${sourceVariant.formattedIsrc} (${sourceVariant.isrc})`
+                  : "Unavailable from current metadata"}
+              </Label>
+              {sourceVariant.relinked ? (
+                <Label muted>
+                  Relinked by Spotify → {sourceVariant.canonicalUri} (selected URI preserved)
+                </Label>
+              ) : null}
+              {effectiveLinks.preferredVariant ? (
+                <Label muted>
+                  Saved preferred variant note: {effectiveLinks.preferredVariant.label} (
+                  {effectiveLinks.preferredVariant.uri})
+                </Label>
+              ) : null}
+            </View>
+          ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
             <Button
               title={
@@ -307,8 +389,8 @@ export function Phase3Panel({
                   S.toast("Restored from Trashbin");
                   return;
                 }
-                applySkipMutation(() => smartSkipStore.trashTrack(targetTrack, "manual"));
-                S.toast(`Trashed "${targetTrack.title || targetUri}"`);
+                applySkipMutation(() => smartSkipStore.trashTrack(effectiveTrack || targetTrack, "manual"));
+                S.toast(`Trashed "${effectiveTrack?.title || targetUri}"`);
                 try {
                   if (S.Player.getState()?.trackUri === targetUri) {
                     S.Player.skipNext();
@@ -318,6 +400,18 @@ export function Phase3Panel({
                 }
               }}
             />
+            {sourceVariant?.isrc ? (
+              <Button
+                title="Copy ISRC"
+                onPress={() => copyText(sourceVariant.isrc, "ISRC")}
+              />
+            ) : null}
+            {sourceVariant?.relinked ? (
+              <Button
+                title="Copy Relinked Track URL"
+                onPress={() => copyText(spotifyTrackUrl(sourceVariant.canonicalUri), "Relinked track URL")}
+              />
+            ) : null}
             {targetArtists.slice(0, 2).map((artistName) => {
               const key = clean(artistName);
               const banned = Boolean(key && skipState.bannedArtists?.[key]);
@@ -353,84 +447,110 @@ export function Phase3Panel({
               );
             })}
             <Button
-              title="Find Original Studio Version"
-              disabled={studioTask.busy}
-              onPress={() =>
-                studioTask.run(
+              title="Discover Recording Variants"
+              disabled={variantTask.busy || !isValidTrackUri(targetUri)}
+              onPress={() => {
+                const reqUri = targetUri;
+                const reqRev = targetRevRef.current;
+                variantTask.run(
                   async (job, progress) => {
-                    const query = buildStudioSearchQuery(targetTrack);
-                    if (!query) throw new Error("Track title missing for studio lookup.");
-                    progress(`Searching studio candidates for "${query}"…`);
-                    const res = await S.Search.search(query, { limit: 10 });
-                    const rawItems = (res?.items || []).filter(
-                      (item: any) =>
-                        typeof item?.uri === "string" &&
-                        item.uri.startsWith("spotify:track:") &&
-                        item.uri !== targetUri,
-                    );
-                    const hydrated: any[] = [];
-                    for (const item of rawItems.slice(0, 8)) {
-                      if (job.cancelled) break;
-                      try {
-                        const meta = await client.track(item.uri);
-                        if (meta) hydrated.push(meta);
-                      } catch {
-                        // Skip individual hydration error.
-                      }
-                    }
-                    return rankStudioCandidates(hydrated, targetTrack);
+                    const res = await discoverRecordingVariants(client, effectiveTrack || targetTrack, {
+                      job,
+                      progress,
+                    });
+                    return res;
                   },
-                  (matches) => setStudioMatches(matches || []),
-                )
-              }
+                  (res) => {
+                    if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                    if (res?.source?.uri === reqUri) {
+                      setFullIdentity(res.source);
+                    }
+                    setVariantResult(res);
+                  },
+                  { deliverCancelled: true },
+                );
+              }}
             />
           </View>
-          <Status task={studioTask} />
+          <Status task={variantTask} />
 
-          {studioMatches ? (
-            studioMatches.length ? (
-              <View style={{ marginTop: 6 }}>
-                <Label muted>Best Original / Studio Matches:</Label>
-                {studioMatches.slice(0, 4).map((cand: any) => (
-                  <View
-                    key={cand.uri}
-                    style={{
-                      padding: 8,
-                      backgroundColor: "#242834",
-                      borderRadius: 8,
-                      marginBottom: 4,
-                    }}
-                  >
-                    <Label>{cand.title || cand.name}</Label>
-                    <Label muted>
-                      {cand.artist ||
-                        (Array.isArray(cand.artists)
-                          ? cand.artists.map((a: any) => a?.name || a).join(", ")
-                          : "")}
-                    </Label>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <Button
-                        title="Queue Studio"
-                        onPress={() => {
-                          try {
-                            S.Queue.add(cand.uri);
-                            S.toast("Added studio version to queue");
-                          } catch {
-                            S.toast("Could not add to queue");
-                          }
+          {variantResult && variantResult.source?.uri === targetUri ? (
+            <View style={{ marginTop: 6 }}>
+              {variantResult.partialFailures?.length ? (
+                <Label muted>{variantResult.partialFailures.join(" · ")}</Label>
+              ) : null}
+              {variantResult.variants?.length ? (
+                <View>
+                  <Label muted>
+                    Recording Variants ({variantResult.variants.length}
+                    {variantResult.filteredUnrelatedCount
+                      ? `; ${variantResult.filteredUnrelatedCount} unrelated skipped`
+                      : ""}
+                    ):
+                  </Label>
+                  {variantResult.variants.slice(0, 6).map((item: any) => {
+                    const isPinned = effectiveLinks.preferredVariant?.uri === item.uri;
+                    return (
+                      <View
+                        key={item.uri}
+                        style={{
+                          padding: 8,
+                          backgroundColor: "#242834",
+                          borderRadius: 8,
+                          marginBottom: 4,
                         }}
-                      />
-                      <Button
-                        title="Open Track"
-                        onPress={() => S.Navigation.openSpotify(cand.uri)}
-                      />
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <Label muted>No cleaner studio match found.</Label>
-            )
+                      >
+                        <Label>{item.track.title || item.uri}</Label>
+                        <Label muted>
+                          {item.variant.badges.join(" · ")}
+                          {item.track.album ? ` · ${item.track.album}` : ""}
+                          {item.variant.releaseYear ? ` (${item.variant.releaseYear})` : ""}
+                        </Label>
+                        <Label muted>
+                          ISRC: {item.variant.formattedIsrc || "Unavailable"} · Match:{" "}
+                          {item.outcome === "safe_match" ? "Verified" : "Choose manually"}
+                          {item.warnings?.length ? ` · ${item.warnings.join("; ")}` : ""}
+                        </Label>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                          <Button
+                            title="Queue Variant"
+                            onPress={() => {
+                              try {
+                                S.Queue.add(item.uri);
+                                S.toast("Added recording variant to queue");
+                              } catch {
+                                S.toast("Could not add to queue");
+                              }
+                            }}
+                          />
+                          <Button
+                            title="Copy Variant URL"
+                            onPress={() => copyText(spotifyTrackUrl(item.uri), "Recording variant URL")}
+                          />
+                          <Button
+                            title={isPinned ? "Clear Pinned Note" : "Pin Variant Note"}
+                            active={isPinned}
+                            onPress={() => {
+                              if (isPinned) overrideStore.clearPreferredVariant(targetUri);
+                              else overrideStore.setPreferredVariant(targetUri, item.uri, item.track.title || item.uri);
+                              setTick((n) => n + 1);
+                            }}
+                          />
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : (
+                <Label muted>
+                  No compatible variants or alternate releases found
+                  {variantResult.filteredUnrelatedCount
+                    ? ` (${variantResult.filteredUnrelatedCount} unrelated collisions excluded)`
+                    : ""}
+                  .
+                </Label>
+              )}
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -504,7 +624,7 @@ export function Phase3Panel({
         </View>
       ) : null}
 
-      <Label large>Universal Track Links &amp; Music Video (Phase 3.7b)</Label>
+      <Label large>ISRC, External Services &amp; Overrides (Phase 3.7b / Item 27)</Label>
       {isTrackTarget && targetTrack ? (
         <View
           style={{
@@ -522,61 +642,275 @@ export function Phase3Panel({
             />
             <Button
               title="Watch Music Video (YouTube)"
-              onPress={() => openExternalSafe(youtubeVideoSearchUrl(targetTrack))}
+              onPress={() => openExternalSafe(youtubeVideoSearchUrl(effectiveTrack || targetTrack))}
             />
             <Button
               title="Find on Other Services (Song.link)"
               disabled={linksTask.busy}
-              onPress={() =>
+              onPress={() => {
+                const reqUri = targetUri;
+                const reqRev = targetRevRef.current;
                 linksTask.run(
-                  async (_job, progress) => {
+                  async (job, progress) => {
                     progress("Querying Song.link cross-platform matches…");
-                    const res = await fetchUniversalLinks(targetUri, S.Platform.Storage);
+                    const res = await fetchUniversalLinks(reqUri, S.Platform.Storage, globalThis.fetch, {
+                      sourceTrack: effectiveTrack || targetTrack,
+                      job,
+                    });
                     return {
-                      trackUri: targetUri,
+                      trackUri: reqUri,
                       pageUrl: res.pageUrl || "",
                       platforms: res.platforms || [],
                       fromCache: Boolean(res.fromCache),
                     };
                   },
-                  (res) => setUniversalLinks(res),
-                )
-              }
+                  (res) => {
+                    if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                    setUniversalLinks(res);
+                  },
+                );
+              }}
             />
+            <Button
+              title="Lookup ISRC on MusicBrainz"
+              disabled={mbTask.busy || !isValidTrackUri(targetUri)}
+              onPress={() => {
+                const reqUri = targetUri;
+                const reqRev = targetRevRef.current;
+                mbTask.run(
+                  async (job, progress) => {
+                    progress("Reading verified ISRC & querying MusicBrainz…");
+                    const resolved =
+                      !sourceVariant?.isrc && typeof client?.recordingIdentity === "function"
+                        ? await client.recordingIdentity(reqUri, job, { remoteFallback: true })
+                        : effectiveTrack || targetTrack;
+                    if (
+                      !job.cancelled &&
+                      targetRevRef.current === reqRev &&
+                      targetUriRef.current === reqUri &&
+                      resolved?.uri === reqUri &&
+                      resolved !== effectiveTrack
+                    ) {
+                      setFullIdentity(resolved);
+                    }
+                    const mbRes = await lookupMusicBrainzByIsrc(resolved, client.musicbrainz, job);
+                    return { trackUri: reqUri, ...mbRes };
+                  },
+                  (res) => {
+                    if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                    setMbIsrcResult(res);
+                  },
+                );
+              }}
+            />
+            {isrcRefLinks.map((refLink) => (
+              <Button
+                key={refLink.id}
+                title={refLink.label}
+                onPress={() => openExternalSafe(refLink.url)}
+              />
+            ))}
           </View>
           <Status task={linksTask} />
+          <Status task={mbTask} />
 
-          {universalLinks && universalLinks.trackUri === targetUri ? (
+          {effectiveLinks.musicbrainzOverride ? (
             <View style={{ marginTop: 6 }}>
               <Label muted>
-                {universalLinks.fromCache ? "Cached 7d" : "Live"} Song.link matches:
+                Pinned MusicBrainz override: {effectiveLinks.musicbrainzOverride.title || effectiveLinks.musicbrainzOverride.mbid}
+              </Label>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Button
+                  title="Open Pinned MusicBrainz"
+                  onPress={() => openExternalSafe(effectiveLinks.musicbrainzOverride!.url)}
+                />
+                <Button
+                  title="Clear MusicBrainz Override"
+                  onPress={() => {
+                    overrideStore.clearMusicBrainzOverride(targetUri);
+                    setTick((n) => n + 1);
+                  }}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {mbIsrcResult && mbIsrcResult.trackUri === targetUri ? (
+            <View style={{ marginTop: 6 }}>
+              <Label muted>
+                MusicBrainz ISRC ({mbIsrcResult.formattedIsrc || "Missing ISRC"}):{" "}
+                {mbIsrcResult.outcome === "safe_match"
+                  ? "Safe single recording match"
+                  : mbIsrcResult.outcome === "choices_shown"
+                    ? "Multiple choices — confirm manually"
+                    : `No match (${mbIsrcResult.reason})`}
+              </Label>
+              {mbIsrcResult.choices?.map((choice: any) => (
+                <View
+                  key={choice.mbid}
+                  style={{
+                    padding: 8,
+                    backgroundColor: "#242834",
+                    borderRadius: 8,
+                    marginBottom: 4,
+                  }}
+                >
+                  <Label>
+                    {choice.title}
+                    {choice.disambiguation ? ` (${choice.disambiguation})` : ""}
+                  </Label>
+                  <Label muted>
+                    {choice.artist || "Unknown artist"}
+                    {choice.firstReleaseDate ? ` · ${choice.firstReleaseDate}` : ""}
+                    {choice.warnings?.length ? ` · ${choice.warnings.join("; ")}` : ""}
+                  </Label>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Button
+                      title="Open in MusicBrainz"
+                      onPress={() => openExternalSafe(choice.url)}
+                    />
+                    <Button
+                      title="Pin Match"
+                      onPress={() => {
+                        overrideStore.setMusicBrainzOverride(targetUri, choice.mbid, choice.title);
+                        setTick((n) => n + 1);
+                        S.toast("Saved MusicBrainz match override");
+                      }}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {(universalLinks && universalLinks.trackUri === targetUri) || effectiveLinks.platforms.length || effectiveLinks.pageUrl ? (
+            <View style={{ marginTop: 6 }}>
+              <Label muted>
+                {universalLinks?.trackUri === targetUri
+                  ? `${universalLinks.fromCache ? "Cached 7d" : "Live"} Song.link & manual links:`
+                  : "Saved external link overrides:"}
               </Label>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
-                {universalLinks.pageUrl ? (
+                {effectiveLinks.pageUrl ? (
                   <Button
-                    title="Open Song.link Page"
-                    onPress={() => openExternalSafe(universalLinks.pageUrl)}
+                    title={
+                      effectiveLinks.pageSource === "manual_override"
+                        ? "Open Song.link Page (Override)"
+                        : "Open Song.link Page"
+                    }
+                    active={effectiveLinks.pageSource === "manual_override"}
+                    onPress={() => openExternalSafe(effectiveLinks.pageUrl)}
                   />
                 ) : null}
-                {universalLinks.pageUrl ? (
+                {effectiveLinks.pageUrl ? (
                   <Button
                     title="Copy Song.link URL"
-                    onPress={() => copyText(universalLinks.pageUrl, "Song.link URL")}
+                    onPress={() => copyText(effectiveLinks.pageUrl, "Song.link URL")}
                   />
                 ) : null}
-                {universalLinks.platforms.map((plat) => (
+                {effectiveLinks.platforms.map((plat: any) => (
                   <Button
                     key={plat.id}
-                    title={plat.label}
+                    title={
+                      plat.source === "manual_override"
+                        ? `${plat.label} (Override)`
+                        : plat.matchStatus === "ambiguous"
+                          ? `${plat.label} ⚠`
+                          : plat.matchStatus === "metadata_match"
+                            ? `${plat.label} (metadata match)`
+                            : `${plat.label} (unverified)`
+                    }
+                    active={plat.source === "manual_override"}
                     onPress={() => openExternalSafe(plat.url)}
                   />
                 ))}
               </View>
+              {effectiveLinks.platforms
+                .filter((p: any) => p.source !== "manual_override" && p.matchStatus === "ambiguous" && p.warnings?.length)
+                .map((p: any) => (
+                  <Label key={`warn-${p.id}`} muted>
+                    ⚠ {p.label}: {p.warnings.join("; ")}
+                  </Label>
+                ))}
+            </View>
+          ) : null}
+
+          {isValidTrackUri(targetUri) ? (
+            <View style={{ marginTop: 8 }}>
+              <Button
+                title={
+                  showOverrides
+                    ? "Hide manual per-track link overrides"
+                    : "Manual link overrides for this recording"
+                }
+                active={showOverrides || effectiveLinks.hasOverrides}
+                onPress={() => setShowOverrides((v) => !v)}
+              />
+              {showOverrides ? (
+                <View style={{ padding: 8, backgroundColor: "#242834", borderRadius: 8 }}>
+                  <Label muted>
+                    Overrides apply strictly to this exact Spotify recording URI ({targetUri}) and never modify Spotify playback.
+                  </Label>
+                  <Choices
+                    value={overridePlatform}
+                    onChange={setOverridePlatform}
+                    items={OVERRIDE_PLATFORMS.map(([pid, label]): [string, string] => [pid, label])}
+                  />
+                  <Field
+                    label="HTTPS external link URL"
+                    value={overrideUrlInput}
+                    onChange={setOverrideUrlInput}
+                  />
+                  <Field
+                    label="Note (optional, e.g. 2011 Remaster)"
+                    value={overrideNoteInput}
+                    onChange={setOverrideNoteInput}
+                  />
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Button
+                      title="Save Override"
+                      onPress={() => {
+                        try {
+                          overrideStore.setPlatformOverride(
+                            targetUri,
+                            overridePlatform,
+                            overrideUrlInput,
+                            overrideNoteInput,
+                          );
+                          setOverrideUrlInput("");
+                          setOverrideNoteInput("");
+                          setOverrideMessage(`Saved ${overridePlatform} override.`);
+                          setTick((n) => n + 1);
+                        } catch (error: any) {
+                          setOverrideMessage(error?.message || "Invalid override URL.");
+                        }
+                      }}
+                    />
+                    <Button
+                      title="Clear Selected Platform"
+                      onPress={() => {
+                        overrideStore.clearPlatformOverride(targetUri, overridePlatform);
+                        setOverrideMessage(`Cleared ${overridePlatform} override.`);
+                        setTick((n) => n + 1);
+                      }}
+                    />
+                    <Button
+                      title="Reset Track Overrides"
+                      onPress={() => {
+                        overrideStore.clearTrack(targetUri);
+                        setOverrideMessage("Cleared all overrides for this recording.");
+                        setTick((n) => n + 1);
+                      }}
+                    />
+                  </View>
+                  {overrideMessage ? <Label muted>{overrideMessage}</Label> : null}
+                </View>
+              ) : null}
             </View>
           ) : null}
         </View>
       ) : (
-        <Label muted>Select or play a track to copy clean links or open Song.link.</Label>
+        <Label muted>Select or play a track to copy clean links, inspect ISRC variants, or manage overrides.</Label>
       )}
 
       <Label large>NowPlaying Badges &amp; Spotify Code (Phase 3.8)</Label>

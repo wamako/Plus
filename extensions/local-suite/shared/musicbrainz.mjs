@@ -12,6 +12,7 @@ export class MusicBrainz {
     this.tail = Promise.resolve();
     this.next = 0;
     this.pending = new Map();
+    this.pendingIsrcWaiters = new Map();
   }
   get(path, job) {
     const read = this.tail.then(async () => {
@@ -67,5 +68,92 @@ export class MusicBrainz {
     const value = await pending;
     check(job);
     return value;
+  }
+  async recordingByIsrc(rawIsrc, job = {}) {
+    check(job);
+    const isrc = String(rawIsrc || "").replace(/[-\s]/g, "").toUpperCase();
+    if (!/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc)) {
+      return { isrc: "", found: false, recordings: [], reason: "invalid_isrc", fromCache: false };
+    }
+    const key = `musicbrainz-isrc:${isrc}`;
+    const cached = this.cache?.get?.(key);
+    if (cached) return { ...cached, fromCache: true };
+
+    let waiters = this.pendingIsrcWaiters.get(key);
+    let pending = this.pending.get(key);
+    if (!pending) {
+      waiters = new Set([job]);
+      this.pendingIsrcWaiters.set(key, waiters);
+      const sharedJob = {
+        get cancelled() {
+          for (const waiter of waiters) {
+            if (!waiter?.cancelled) return false;
+          }
+          return true;
+        },
+      };
+      pending = (async () => {
+        let data;
+        try {
+          data = await this.get(`isrc/${encodeURIComponent(isrc)}?inc=artist-credits%2Breleases&fmt=json`, sharedJob);
+        } catch (error) {
+          if (Number(error?.status) === 404) {
+            const miss = { isrc, found: false, recordings: [], reason: "not_found" };
+            try { this.cache?.set?.(key, miss, 86400000); } catch {}
+            return miss;
+          }
+          throw error;
+        }
+        if (!data || !Array.isArray(data.recordings)) {
+          throw new RequestError("MusicBrainz returned an invalid ISRC response.");
+        }
+        const rawList = data.recordings;
+        const recordings = [];
+        for (const rec of rawList) {
+          const id = typeof rec?.id === "string" ? rec.id.trim() : "";
+          if (!mbid.test(id)) throw new RequestError("MusicBrainz returned an invalid recording identifier.");
+          const title = typeof rec.title === "string" ? rec.title.trim() : "";
+          if (!title) throw new RequestError("MusicBrainz returned an incomplete recording.");
+          const artists = Array.isArray(rec["artist-credit"])
+            ? rec["artist-credit"]
+                .map((ac) => String(ac?.artist?.name || ac?.name || "").trim())
+                .filter(Boolean)
+            : [];
+          const releases = Array.isArray(rec.releases) ? rec.releases : [];
+          recordings.push({
+            id,
+            title,
+            disambiguation: typeof rec.disambiguation === "string" ? rec.disambiguation.trim() : "",
+            artist: artists.join(", "),
+            artists: artists.map((name) => ({ name, uri: "" })),
+            durationMs: Number.isFinite(Number(rec.length)) && Number(rec.length) > 0 ? Number(rec.length) : null,
+            releaseCount: releases.length,
+            firstReleaseDate: typeof rec["first-release-date"] === "string" ? rec["first-release-date"].trim() : "",
+            url: `https://musicbrainz.org/recording/${id}`,
+          });
+        }
+        const value = { isrc, found: recordings.length > 0, recordings, reason: recordings.length ? "ok" : "not_found" };
+        if (recordings.length) {
+          try { this.cache?.set?.(key, value, 7 * 86400000); } catch {}
+        }
+        return value;
+      })();
+      this.pending.set(key, pending);
+      pending.finally(() => {
+        this.pending.delete(key);
+        this.pendingIsrcWaiters.delete(key);
+      }).catch(() => {});
+    } else if (waiters) {
+      waiters.add(job);
+    }
+    let value;
+    try {
+      value = await pending;
+    } catch (error) {
+      check(job);
+      throw error;
+    }
+    check(job);
+    return { ...value, fromCache: false };
   }
 }

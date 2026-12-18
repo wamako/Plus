@@ -2,10 +2,47 @@ const TRACK_V4 = 10;
 export const MAX_TRACK_METADATA_BATCH = 50;
 export const FATAL_METADATA_STATUSES = new Set([401, 403, 429]);
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const BASE62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const TRACK_URI_RE = /^spotify:track:[A-Za-z0-9]{22}$/;
+const ISRC_RE = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/;
+const ALBUM_TYPE_ENUM = { 1: "album", 2: "single", 3: "compilation", 4: "ep" };
 const TRACK_TYPE_URLS = new Set([
   "type.googleapis.com/spotify.metadata.Track",
   "type.googleapis.com/spotify.metadata.TrackV4",
 ]);
+
+function normalizeIsrcValue(raw) {
+  const clean = String(raw || "").replace(/[-\s]/g, "").toUpperCase();
+  return ISRC_RE.test(clean) ? clean : "";
+}
+
+function bytesGidToUri(kind, bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 16) return "";
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  let id = "";
+  do {
+    id = BASE62_ALPHABET[Number(value % 62n)] + id;
+    value /= 62n;
+  } while (value > 0n);
+  return `spotify:${kind}:${id.padStart(22, "0")}`;
+}
+
+function formatDateFields(fields) {
+  const yearField = fields.find(v => v.n === 1 && v.w === 0);
+  const year = yearField && yearField.v >= 1000n && yearField.v <= 9999n ? Number(yearField.v) : 0;
+  if (!year) return "";
+  let out = String(year);
+  const monthField = fields.find(v => v.n === 2 && v.w === 0);
+  const month = monthField && monthField.v >= 1n && monthField.v <= 12n ? Number(monthField.v) : 0;
+  if (month) {
+    out += `-${String(month).padStart(2, "0")}`;
+    const dayField = fields.find(v => v.n === 3 && v.w === 0);
+    const day = dayField && dayField.v >= 1n && dayField.v <= 31n ? Number(dayField.v) : 0;
+    if (day) out += `-${String(day).padStart(2, "0")}`;
+  }
+  return out;
+}
 
 export function fatalMetadataStatus(value) {
   return Number.isSafeInteger(value) && FATAL_METADATA_STATUSES.has(value) ? value : 0;
@@ -234,9 +271,10 @@ function sint32(value) {
 }
 
 /**
- * Decodes the stable metadata.proto Track subset used by the observed Any
- * response. Field numbers follow spotify.metadata.Track (name=2, album=3,
- * artist=4, duration_ms=7); unknown fields are intentionally ignored.
+ * Decodes verified fields from {@code com.spotify.metadata.proto.Metadata$Track}
+ * (DEX-verified in Spotify 9.2.0.2053 classes9.dex: gid=1, name=2, album=3,
+ * artist=4, duration=7, explicit=9, external_id=10, alternative=13,
+ * original_title=27, version_title=28, canonical_uri=36).
  */
 export function decodeTrackMetadata(entry) {
   if (!entry || !TRACK_TYPE_URLS.has(entry.typeUrl) || !(entry.payload instanceof Uint8Array))
@@ -244,20 +282,86 @@ export function decodeTrackMetadata(entry) {
   const fields = parseFields(entry.payload);
   const albumField = fields.find(value => value.n === 3 && value.w === 2);
   const albumFields = albumField ? parseFields(albumField.v) : [];
+  const albumGidField = albumFields.find(value => value.n === 1 && value.w === 2);
+  const albumUri = albumGidField ? bytesGidToUri("album", albumGidField.v) : "";
+  const albumDateField = albumFields.find(value => value.n === 6 && value.w === 2);
+  const releaseDate = albumDateField ? formatDateFields(parseFields(albumDateField.v)) : "";
+  const albumTypeStr = fieldString(albumFields, 20).trim().toLowerCase();
+  const albumTypeEnumField = albumFields.find(value => value.n === 4 && value.w === 0);
+  const releaseType = albumTypeStr || (albumTypeEnumField ? ALBUM_TYPE_ENUM[Number(albumTypeEnumField.v)] || "" : "");
+
   const artists = fields
     .filter(value => value.n === 4 && value.w === 2)
-    .map(value => fieldString(parseFields(value.v), 2))
+    .map(value => {
+      const aFields = parseFields(value.v);
+      const name = fieldString(aFields, 2);
+      if (!name) return null;
+      const aGidField = aFields.find(item => item.n === 1 && item.w === 2);
+      const aUri = aGidField ? bytesGidToUri("artist", aGidField.v) : "";
+      return aUri ? { name, uri: aUri } : { name };
+    })
     .filter(Boolean)
     .slice(0, 16);
+
   const durationField = fields.find(value => value.n === 7 && value.w === 0);
   const duration = durationField ? sint32(durationField.v) : null;
+  const explicitField = fields.find(value => value.n === 9 && value.w === 0);
+  const hasExplicit = Boolean(explicitField);
+  const explicit = hasExplicit ? explicitField.v !== 0n : null;
+
+  let isrc = "";
+  for (const extField of fields.filter(value => value.n === 10 && value.w === 2)) {
+    const extSub = parseFields(extField.v);
+    if (fieldString(extSub, 1).trim().toLowerCase() === "isrc") {
+      const parsedIsrc = normalizeIsrcValue(fieldString(extSub, 2));
+      if (parsedIsrc) {
+        isrc = parsedIsrc;
+        break;
+      }
+    }
+  }
+
+  const canonicalRaw = fieldString(fields, 36).trim();
+  const gidField = fields.find(value => value.n === 1 && value.w === 2);
+  const gidUri = gidField ? bytesGidToUri("track", gidField.v) : "";
+  const canonicalUri = TRACK_URI_RE.test(canonicalRaw) && canonicalRaw !== entry.uri
+    ? canonicalRaw
+    : gidUri || (TRACK_URI_RE.test(canonicalRaw) ? canonicalRaw : "");
+
+  const altSeen = new Set();
+  const alternatives = [];
+  for (const altField of fields.filter(value => value.n === 13 && value.w === 2)) {
+    const altSub = parseFields(altField.v);
+    const altCanon = fieldString(altSub, 36).trim();
+    const altGid = altSub.find(value => value.n === 1 && value.w === 2);
+    const altUri = TRACK_URI_RE.test(altCanon)
+      ? altCanon
+      : (altGid ? bytesGidToUri("track", altGid.v) : "");
+    if (altUri && !altSeen.has(altUri)) {
+      altSeen.add(altUri);
+      alternatives.push(altUri);
+      if (alternatives.length >= 16) break;
+    }
+  }
+
   const title = fieldString(fields, 2).slice(0, 256);
   const album = fieldString(albumFields, 2).slice(0, 256);
-  if (!title && duration == null && !artists.length && !album) return null;
+  const originalTitle = fieldString(fields, 27).trim().slice(0, 256);
+  const versionTitle = fieldString(fields, 28).trim().slice(0, 256);
+  if (!title && duration == null && !artists.length && !album && !isrc && !hasExplicit && !canonicalUri && !alternatives.length) return null;
   return {
     ...(title ? { title } : {}),
-    ...(artists.length ? { artist: artists.join(", "), artists: artists.map(name => ({ name })) } : {}),
+    ...(artists.length ? { artist: artists.map(a => a.name).join(", "), artists } : {}),
     ...(album ? { album } : {}),
+    ...(albumUri ? { albumUri } : {}),
+    ...(releaseDate ? { releaseDate } : {}),
+    ...(releaseType ? { releaseType } : {}),
     ...(Number.isSafeInteger(duration) && duration > 0 ? { durationMs: duration } : {}),
+    ...(hasExplicit ? { explicit } : {}),
+    ...(isrc ? { isrc } : {}),
+    ...(canonicalUri ? { canonicalUri } : {}),
+    ...(alternatives.length ? { alternatives } : {}),
+    ...(originalTitle ? { originalTitle } : {}),
+    ...(versionTitle ? { versionTitle } : {}),
   };
 }

@@ -204,41 +204,52 @@ function App() {
   const activeUri = selectedUri || currentUri;
 
   useEffect(() => {
-    let cancelled = false;
-    if (!activeUri || (activeUri === currentUri && currentTrack?.title)) {
+    const job = { cancelled: false };
+    if (!activeUri || !/^spotify:track:[A-Za-z0-9]{22}$/.test(activeUri)) {
       setResolvedTrack(null);
       return;
     }
+    const isPlayingActive = activeUri === currentUri && Boolean(currentTrack?.title);
     client
-      .track(activeUri)
+      .recordingIdentity(activeUri, job, { remoteFallback: !isPlayingActive })
       .then((item) => {
-        if (!cancelled) setResolvedTrack(item);
+        if (!job.cancelled) setResolvedTrack(item);
       })
       .catch(() => {
-        if (!cancelled) setResolvedTrack(null);
+        if (!job.cancelled) setResolvedTrack(null);
       });
     return () => {
-      cancelled = true;
+      job.cancelled = true;
     };
   }, [activeUri, currentUri, currentTrack?.title]);
 
   const targetTrack = useMemo(() => {
-    if (
-      activeUri &&
-      resolvedTrack?.uri === activeUri &&
-      (activeUri !== currentUri || !currentTrack?.title)
-    ) {
-      return resolvedTrack;
-    }
+    const resolved = resolvedTrack?.uri === activeUri ? resolvedTrack : null;
     if (currentTrack?.uri && (!activeUri || currentTrack.uri === activeUri)) {
+      const currentArtist =
+        currentTrack.artist ||
+        (Array.isArray(currentTrack.artists)
+          ? currentTrack.artists.map((a: any) => a?.name || a).filter(Boolean).join(", ")
+          : "");
       return {
+        ...(resolved || {}),
         uri: currentTrack.uri,
-        title: currentTrack.title || currentTrack.uri,
-        artist: currentTrack.artist || (currentTrack.artists || []).join(", "),
-        durationMs: currentTrack.durationMs || 0,
-        isrc: "",
+        title: currentTrack.title || resolved?.title || currentTrack.uri,
+        artist: currentArtist || resolved?.artist || "",
+        artists: resolved?.artists?.length ? resolved.artists : currentTrack.artists,
+        durationMs: currentTrack.durationMs || resolved?.durationMs || 0,
+        isrc: resolved?.isrc || "",
+        canonicalUri: resolved?.canonicalUri || "",
+        alternatives: resolved?.alternatives || [],
+        explicit: typeof resolved?.explicit === "boolean" ? resolved.explicit : null,
+        originalTitle: resolved?.originalTitle || "",
+        versionTitle: resolved?.versionTitle || "",
+        releaseDate: resolved?.releaseDate || "",
+        releaseType: resolved?.releaseType || "",
+        identitySource: resolved?.identitySource || "",
       };
     }
+    if (resolved) return resolved;
     return activeUri
       ? { uri: activeUri, title: activeUri, artist: "", durationMs: 0, isrc: "" }
       : null;

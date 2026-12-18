@@ -206,17 +206,23 @@ export class DataClient {
   async nativeTrack(uri, job) {
     const key = `track-native:${uri}`,
       cached = this.cache.get(key);
-    if (cached) return cached;
+    if (cached) {
+      const canonicalUri = isTrack(cached.uri) && cached.uri !== uri
+        ? cached.uri : isTrack(cached.canonicalUri) ? cached.canonicalUri : "";
+      return { ...cached, uri, ...(canonicalUri ? { canonicalUri } : {}) };
+    }
     const value = await this.native("getTrack", uri, job);
     if (!value?.title && !value?.name)
       throw new ReadError("track metadata unavailable");
+    const canonicalUri = isTrack(value.uri) ? value.uri : "";
     const track = normalizeTrack({
       ...value,
-      uri: value.uri || uri,
+      uri,
       explicit: undefined,
     });
-    this.cache.set(key, track);
-    return track;
+    const out = canonicalUri ? { ...track, canonicalUri } : track;
+    this.cache.set(key, out);
+    return out;
   }
   async rawMetadata(kind, uri, job) {
     check(job);
@@ -475,6 +481,130 @@ export class DataClient {
     );
     this.cache.save();
     return value;
+  }
+  async recordingIdentity(uri, job = {}, options = {}) {
+    idFromUri(uri, "track");
+    check(job);
+    const { remoteFallback = true } = options || {};
+    const cacheKey = remoteFallback ? `recording-identity-v2-full:${uri}` : `recording-identity-v2-native:${uri}`;
+    const cached = this.cache.get(`recording-identity-v2-full:${uri}`) || (!remoteFallback ? this.cache.get(cacheKey) : null);
+    if (cached) return { ...cached, uri };
+
+    let merged = null;
+    const sources = [];
+    const mergeRich = (candidate, sourceLabel) => {
+      if (!candidate || typeof candidate !== "object") return;
+      const returnedUri = isTrack(candidate.uri) ? candidate.uri : "";
+      const canonicalUri = isTrack(candidate.canonicalUri) ? candidate.canonicalUri : "";
+      const relinkedUri = returnedUri && returnedUri !== uri
+        ? returnedUri : canonicalUri && canonicalUri !== uri ? canonicalUri : "";
+      const base = merged || normalizeTrack({ uri, title: uri, artists: [] });
+      if (relinkedUri) {
+        // The returned recording is a useful candidate, but its descriptive
+        // fields and ISRC cannot establish the identity of the selected URI.
+        const alternatives = new Set([...(base.alternatives || []), relinkedUri,
+          ...(Array.isArray(candidate.alternatives) ? candidate.alternatives.filter(isTrack) : [])]);
+        alternatives.delete(uri);
+        merged = {
+          ...base,
+          canonicalUri: base.canonicalUri && base.canonicalUri !== uri ? base.canonicalUri : relinkedUri,
+          alternatives: [...alternatives].slice(0, 16),
+        };
+        if (sourceLabel && !sources.includes(sourceLabel + " (relinked)")) sources.push(sourceLabel + " (relinked)");
+        return;
+      }
+      const artists = (Array.isArray(candidate.artists) && candidate.artists.some((a) => a?.uri || a?.name))
+        ? candidate.artists.map((a, idx) => ({
+            name: a?.name || base.artists?.[idx]?.name || "",
+            uri: a?.uri || base.artists?.[idx]?.uri || "",
+          }))
+        : base.artists;
+      const alts = new Set([...(base.alternatives || []), ...(candidate.alternatives || [])]);
+      alts.delete(uri);
+      merged = {
+        ...base,
+        uri,
+        title: (base.title && base.title !== uri && base.title !== "Unknown track") ? base.title : (candidate.title || base.title),
+        artist: base.artist || candidate.artist || artists.map((a) => a.name).filter(Boolean).join(", "),
+        artists,
+        album: base.album || candidate.album || "",
+        albumUri: base.albumUri || candidate.albumUri || "",
+        image: base.image || candidate.image || "",
+        durationMs: base.durationMs ?? candidate.durationMs ?? null,
+        explicit: typeof base.explicit === "boolean" ? base.explicit : (typeof candidate.explicit === "boolean" ? candidate.explicit : null),
+        releaseDate: base.releaseDate || candidate.releaseDate || "",
+        releaseType: base.releaseType || candidate.releaseType || "",
+        isrc: base.isrc || candidate.isrc || "",
+        canonicalUri: base.canonicalUri || (isTrack(candidate.canonicalUri) ? candidate.canonicalUri : ""),
+        alternatives: [...alts].slice(0, 16),
+        originalTitle: base.originalTitle || candidate.originalTitle || "",
+        versionTitle: base.versionTitle || candidate.versionTitle || "",
+      };
+      if (sourceLabel && !sources.includes(sourceLabel)) sources.push(sourceLabel);
+    };
+
+    const runStep = async (fn) => {
+      check(job);
+      try {
+        return await fn();
+      } catch (error) {
+        check(job);
+        if (status(error) === 429) throw error;
+        return null;
+      }
+    };
+
+    const nat = await runStep(() => this.nativeTrack(uri, job));
+    if (nat) mergeRich(nat, "Native metadata");
+
+    if (remoteFallback) {
+      if (!merged || !merged.isrc || typeof merged.explicit !== "boolean" || (!merged.alternatives?.length && !merged.versionTitle)) {
+        const raw = await runStep(() => this.rawMetadataTrack(uri, job));
+        if (raw) mergeRich(raw, "Spotify raw metadata");
+      }
+
+      if (!merged || !merged.isrc || typeof merged.explicit !== "boolean") {
+        const probe = await runStep(() => this.probeExtendedMetadata([uri], job));
+        if (Number(probe?.fatalStatus) === 429) {
+          throw new RequestError("HTTP 429", 429);
+        }
+        const entry = probe?.entries?.find((e) => e.uri === uri && !e.malformed && e.statusCode === 200);
+        if (entry?.metadata) mergeRich(entry.metadata, "Spotify batch metadata");
+      }
+
+      if (!merged || !merged.isrc) {
+        const web = await runStep(() => this.webTrack(uri, job));
+        if (web) mergeRich(web, "Spotify Web API");
+      }
+    }
+
+    check(job);
+    if (!merged) {
+      const current = this.currentTrack(uri);
+      return {
+        ...current,
+        uri,
+        canonicalUri: "",
+        alternatives: [],
+        originalTitle: "",
+        versionTitle: "",
+        identitySource: "Current player (ISRC unavailable)",
+      };
+    }
+    if (merged.title === uri || merged.title === "Unknown track") {
+      try {
+        const current = this.currentTrack(uri);
+        mergeRich(current, "Current player");
+      } catch {}
+    }
+    const result = {
+      ...merged,
+      uri,
+      identitySource: sources.join(" + ") || "Spotify metadata",
+    };
+    this.cache.set(cacheKey, result, 15 * 60 * 1000);
+    try { this.cache.save(); } catch {}
+    return result;
   }
   async hydrate(rows, job, progress = (_message) => {}, album) {
     let count = 0;

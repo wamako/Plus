@@ -41,12 +41,40 @@ function artwork(raw) {
     ? `https://i.scdn.co/image/${image.file_id}`
     : "";
 }
+const TRACK_URI_RE = /^spotify:track:[A-Za-z0-9]{22}$/;
+const ISRC_RE = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/;
+
+function normalizeIsrc(raw) {
+  const value = String(raw || "").replace(/[-\s]/g, "").toUpperCase();
+  return ISRC_RE.test(value) ? value : "";
+}
+
 export function rawTrack(raw, uri) {
   if (!raw || typeof raw.name !== "string")
     throw new Error("Track metadata is unavailable.");
   const album = raw.album || {};
-  return normalizeTrack({
-    uri: raw.canonical_uri || uri,
+  const canonicalRaw = typeof raw.canonical_uri === "string" ? raw.canonical_uri.trim() : "";
+  const gidUri = gidToUri("track", raw.gid);
+  const canonicalUri = TRACK_URI_RE.test(canonicalRaw) && canonicalRaw !== uri
+    ? canonicalRaw : gidUri || (TRACK_URI_RE.test(canonicalRaw) ? canonicalRaw : "");
+  const requestedUri = TRACK_URI_RE.test(String(uri || "")) ? uri : (canonicalUri || uri);
+  const rawIsrc = (raw.external_id || []).find(
+    (i) => String(i.type).toLowerCase() === "isrc",
+  )?.id || "";
+  const altSet = new Set();
+  const alternatives = [];
+  for (const alt of Array.isArray(raw.alternative) ? raw.alternative : []) {
+    const candidate = TRACK_URI_RE.test(String(alt?.canonical_uri || "").trim())
+      ? String(alt.canonical_uri).trim()
+      : gidToUri("track", alt?.gid);
+    if (candidate && candidate !== requestedUri && !altSet.has(candidate)) {
+      altSet.add(candidate);
+      alternatives.push(candidate);
+      if (alternatives.length >= 16) break;
+    }
+  }
+  const normalized = normalizeTrack({
+    uri: requestedUri,
     name: raw.name,
     artists: (raw.artist || []).map((a) => ({
       name: a.name || "",
@@ -63,12 +91,16 @@ export function rawTrack(raw, uri) {
       album_type: album.type?.toLowerCase(),
     },
     external_ids: {
-      isrc:
-        (raw.external_id || []).find(
-          (i) => String(i.type).toLowerCase() === "isrc",
-        )?.id || "",
+      isrc: normalizeIsrc(rawIsrc),
     },
   });
+  return {
+    ...normalized,
+    canonicalUri,
+    alternatives,
+    originalTitle: typeof raw.original_title === "string" ? raw.original_title.trim().slice(0, 256) : "",
+    versionTitle: typeof raw.version_title === "string" ? raw.version_title.trim().slice(0, 256) : "",
+  };
 }
 export function withAlbum(track, album) {
   const refs = Array.isArray(album?.artists) ? album.artists : [];

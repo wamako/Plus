@@ -12,6 +12,7 @@ import {
   fetchUniversalLinks,
   resetUniversalLinksCooldownForTest,
   sanitizeExternalUrl,
+  songlinkPageUrl,
 } from "../shared/links-media.mjs";
 import {
   RecordingOverrideStore,
@@ -1001,6 +1002,37 @@ test("Review: stale automatic links never cross recordings and cached credential
   assert.equal(result.platforms[0].matchStatus, "unverified");
   assert.equal(storage.get("@suite/songlink-lru-v1").entries[a].data.pageUrl, "");
   assert.equal(storage.get(legacyKey), null);
+});
+
+test("Retired Song.link API defaults to the public Odesli page without fetching or caching fabricated matches", async () => {
+  const a = trackUri(141), b = trackUri(142);
+  const storage = memStorage();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => assert.fail("The public page route must never call the retired API");
+  try {
+    const first = await fetchUniversalLinks(a, storage);
+    assert.deepEqual(first, { pageUrl: `https://odesli.co/embed?url=${encodeURIComponent(a)}`, platforms: [], fromCache: false, publicPageOnly: true });
+    assert.equal(storage.get("@suite/songlink-lru-v1"), null);
+    assert.equal(songlinkPageUrl("https://open.spotify.com/track/" + id(141) + "?si=private"), first.pageUrl);
+    assert.equal(songlinkPageUrl("https://example.org/track/" + id(141)), "");
+    const legacyKey = `@suite/songlink-cache-v1:https://open.spotify.com/track/${id(141)}`;
+    storage.set(legacyKey, { savedAt: 1000, data: { pageUrl: "https://song.link/old", platforms: [
+      { id: "tidal", url: "https://tidal.com/browse/track/123", matchedTitle: "Song", matchedArtist: "Artist" },
+      { id: "youtube", url: "https://user:password@youtube.com/track" },
+    ] } });
+    const cached = await fetchUniversalLinks(a, storage, null, { nowMs: 1500, sourceTrack: { title: "Song", artist: "Artist" } });
+    assert.equal(cached.pageUrl, first.pageUrl);
+    assert.equal(cached.fromCache, true);
+    assert.equal(cached.platforms.length, 1);
+    assert.equal(cached.platforms[0].matchStatus, "metadata_match");
+    const other = await fetchUniversalLinks(b, storage, null, { nowMs: 1500 });
+    assert.equal(other.pageUrl, `https://odesli.co/embed?url=${encodeURIComponent(b)}`);
+    assert.deepEqual(other.platforms, []);
+    assert.equal((await fetchUniversalLinks(a, storage, null, { nowMs: 8 * 86400000 })).fromCache, false);
+    await assert.rejects(fetchUniversalLinks(a, storage, null, { job: { cancelled: true } }), /cancelled/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("Review: Song.link title-only, artist-only and no source attribution remain unverified", () => {

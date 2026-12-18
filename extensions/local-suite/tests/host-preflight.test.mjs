@@ -8,6 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Module from "node:module";
+import os from "node:os";
 import { uriToHex } from "../shared/native-metadata.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sdk = await fs.realpath(
@@ -23,6 +24,48 @@ const { ScriptLoader } = await import(
 const { ScriptRegistry } = await import(
   pathToFileURL(path.join(runtimeRoot, "loader/script-registry.js"))
 );
+
+test("duplicate installs prefer canonical directory at equal version and preserve newer versions", async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "plus-duplicate-"));
+  const id = "com.wamako.bookmarksplus";
+  const logger = { child() { return this; }, info() {}, warn() {}, error() {} };
+  try {
+    for (const [legacyVersion, expectedDirectory, expectedLoads] of [
+      ["0.2.0", id, [id]],
+      ["0.3.0", id, [id]],
+      ["0.4.0", "bookmarks-plus", [id, "bookmarks-plus"]],
+    ]) {
+      const registry = new ScriptRegistry(logger);
+      const loaded = [];
+      const runtime = {
+        registry,
+        shouldLoadExtension: () => true,
+        verifyInstalledExtensionIntegrity: () => "unverified",
+        unregisterScript: (scriptId) => registry.unregisterScript(scriptId),
+        handleInstalledExtensionLoadFailure: (_directory, _name, error) => assert.fail(error),
+        ui: { forExtension: () => ({}) },
+        platformData: {},
+        session: {},
+        getHostVersion: () => "25",
+        logScript: (_id, _level, args) => loaded.push(...args),
+      };
+      for (const [name, version] of [["bookmarks-plus", legacyVersion], [id, "0.3.0"]]) {
+        const directory = path.join(temp, name);
+        await fs.mkdir(directory, { recursive: true });
+        await fs.writeFile(path.join(directory, "manifest.json"), JSON.stringify({ id, name, version, api: 1, main: "index.js" }));
+        await fs.writeFile(path.join(directory, "index.js"), `console.log(${JSON.stringify(name)});`);
+      }
+      const loader = new ScriptLoader(runtime, logger);
+      loader.loadFromRoot(temp);
+      assert.equal(registry.getScripts().length, 1);
+      assert.equal(path.basename(registry.getScript(id).directoryPath), expectedDirectory);
+      assert.deepEqual(loaded, expectedLoads);
+      loader.unloadFromRoot(temp);
+    }
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
 const { setCommitListener, clearCommitListener, dispatchReactEvent } =
   await import(pathToFileURL(path.join(runtimeRoot, "ui/renderer.js")));
 const id = (n) => String(n).padStart(22, "0"),

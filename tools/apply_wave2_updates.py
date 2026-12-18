@@ -133,6 +133,23 @@ def apply(source: Path) -> None:
         '    unloadFromRoot(root: string): void {',
     )
 
+    # A prior installer used friendly directory names, while current installs
+    # use the manifest ID. Prefer the canonical directory within the same root
+    # at equal versions, even when the filesystem lists a legacy copy first.
+    change(
+        loader_ts,
+        '        const entries = fs.readdirSync(root, { withFileTypes: true });',
+        '        const entries = fs.readdirSync(root, { withFileTypes: true });\n'
+        '        const canonicalNames = new Set<string>();\n'
+        '        for (const entry of entries) {\n'
+        '            if (!entry.isDirectory()) continue;\n'
+        '            try {\n'
+        '                if (this.readManifest(path.join(root, entry.name)).id === entry.name) canonicalNames.add(entry.name);\n'
+        '            } catch { /* The normal load path reports invalid manifests. */ }\n'
+        '        }\n'
+        '        entries.sort((a, b) => Number(canonicalNames.has(b.name)) - Number(canonicalNames.has(a.name)));',
+    )
+
     settings_src = source / 'scripts/settings/src'
     shutil.copy2(HERE / 'backports/wave2/backup-page.tsx', settings_src / 'backup-page.tsx')
     app_tsx = settings_src / 'app.tsx'

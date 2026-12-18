@@ -52,6 +52,15 @@ export function songlinkApiUrl(spotifyUrl) {
   return `https://api.song.link/v1-alpha.1/links?url=${encodeURIComponent(cleanUrl)}&userCountry=US`;
 }
 
+// Use the documented public embed, which accepts a canonical Spotify URI.
+// On the odesli.co host, /s/<id> can resolve to an unrelated custom page.
+export function songlinkPageUrl(trackUriOrUrl) {
+  const cleanUrl = spotifyTrackUrl(trackUriOrUrl);
+  if (!cleanUrl) return "";
+  const uri = `spotify:track:${cleanUrl.split("/").at(-1)}`;
+  return `https://odesli.co/embed?url=${encodeURIComponent(uri)}`;
+}
+
 export function sanitizeExternalUrl(raw) {
   const trimmed = String(raw || "").trim();
   if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -231,7 +240,7 @@ function reevaluateCachedPlatforms(platforms, sourceTrack) {
 export async function fetchUniversalLinks(
   trackUriOrUrl,
   storage = null,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = null,
   options = {},
 ) {
   const {
@@ -276,11 +285,18 @@ export async function fetchUniversalLinks(
         try { storage?.remove?.(legacyKey); } catch {}
         return {
           ...safeData,
+          ...(fetchImpl === null ? { pageUrl: songlinkPageUrl(trackUri), publicPageOnly: true } : {}),
           platforms: reevaluateCachedPlatforms(safeData.platforms, sourceTrack),
           fromCache: true,
         };
       }
     }
+  }
+
+  // The public API was retired in 2026. A caller selecting the public page
+  // route must never contact that endpoint or cache an unverified match.
+  if (fetchImpl === null) {
+    return { pageUrl: songlinkPageUrl(trackUri), platforms: [], fromCache: false, publicPageOnly: true };
   }
 
   if (songlinkCooldownUntilMs > nowMs) {

@@ -1,6 +1,7 @@
 package com.lenerd46.spotifyplus.api2;
 
 import android.content.*;
+import android.content.pm.PackageManager;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -21,5 +22,23 @@ public class NavigationIntentsTest {
         assertNull(NavigationIntents.create(context,"https://example.com","spotify"));
         assertNull(NavigationIntents.create(context,"spotify:track:0000000000000000000001","external"));
         assertNull(NavigationIntents.create(context,"https://example.com","unknown"));
+    }
+
+    @Test public void externalWebLinkDelegatesToAndroidWithoutPackageVisibilityLookup() {
+        Context restrictedContext=new ContextWrapper(context) {
+            @Override public PackageManager getPackageManager() {
+                throw new AssertionError("External web navigation must not query installed packages");
+            }
+        };
+        String url="https://odesli.co/embed?url=spotify%3Atrack%3A0V3wPSX9ygBnCm8psDIegu";
+        for(String target:new String[]{"external","auto"}) {
+            Intent intent=NavigationIntents.create(restrictedContext,url,target);
+            assertNotNull(intent);
+            assertEquals(Intent.ACTION_VIEW,intent.getAction());
+            assertEquals(url,intent.getDataString());
+            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE));
+            assertNull(intent.getPackage());
+            assertNull(intent.getComponent());
+        }
     }
 }

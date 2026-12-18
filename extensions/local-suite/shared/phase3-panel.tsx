@@ -114,6 +114,7 @@ export function Phase3Panel({
       warnings?: string[];
     }>;
     fromCache?: boolean;
+    publicPageOnly?: boolean;
   } | null>(null);
   const [mbIsrcResult, setMbIsrcResult] = useState<any>(null);
   const [showOverrides, setShowOverrides] = useState(false);
@@ -645,15 +646,15 @@ export function Phase3Panel({
               onPress={() => openExternalSafe(youtubeVideoSearchUrl(effectiveTrack || targetTrack))}
             />
             <Button
-              title="Find on Other Services (Song.link)"
+              title="Find on Other Services (Odesli)"
               disabled={linksTask.busy}
               onPress={() => {
                 const reqUri = targetUri;
                 const reqRev = targetRevRef.current;
                 linksTask.run(
                   async (job, progress) => {
-                    progress("Querying Song.link cross-platform matches…");
-                    const res = await fetchUniversalLinks(reqUri, S.Platform.Storage, globalThis.fetch, {
+                    progress("Preparing Odesli's public track page…");
+                    const res = await fetchUniversalLinks(reqUri, S.Platform.Storage, null, {
                       sourceTrack: effectiveTrack || targetTrack,
                       job,
                     });
@@ -662,6 +663,7 @@ export function Phase3Panel({
                       pageUrl: res.pageUrl || "",
                       platforms: res.platforms || [],
                       fromCache: Boolean(res.fromCache),
+                      publicPageOnly: Boolean(res.publicPageOnly),
                     };
                   },
                   (res) => {
@@ -787,7 +789,11 @@ export function Phase3Panel({
             <View style={{ marginTop: 6 }}>
               <Label muted>
                 {universalLinks?.trackUri === targetUri
-                  ? `${universalLinks.fromCache ? "Cached 7d" : "Live"} Song.link & manual links:`
+                  ? universalLinks.publicPageOnly
+                    ? universalLinks.fromCache
+                      ? "Odesli public page, cached platform links (up to 7 days) & manual links:"
+                      : "Odesli public page & manual links. Select a service on the public page."
+                    : `${universalLinks.fromCache ? "Cached 7d" : "Live"} Song.link & manual links:`
                   : "Saved external link overrides:"}
               </Label>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>

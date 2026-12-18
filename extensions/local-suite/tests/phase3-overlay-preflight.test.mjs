@@ -255,6 +255,19 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
     assert.ok(text(drawerTree).includes("Smart Auto-Skip & Trashbin (Phase 3.6)"));
     assert.ok(text(drawerTree).includes("NowPlaying Badges & Spotify Code (Phase 3.8)"));
 
+    const playbackBeforeLinks = skipCount;
+    press("Find on Other Services (Odesli)");
+    await until(() => Boolean(findBtn("Open Song.link Page")));
+    assert.ok(text(drawerTree).includes("Select a service on the public page"));
+    press("Open Song.link Page");
+    assert.deepEqual(navigations.at(-1), {
+      uri: `https://odesli.co/embed?url=${encodeURIComponent(TRACK_A)}`,
+      target: "external",
+    });
+    assert.equal(skipCount, playbackBeforeLinks);
+    press("Copy Song.link URL");
+    assert.equal(clipboard.at(-1), `https://odesli.co/embed?url=${encodeURIComponent(TRACK_A)}`);
+
     press("Auto-Trash Skipped: OFF");
     await until(() => Boolean(findBtn("-1")));
     press("-1"); // Threshold 3 -> 2

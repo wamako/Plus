@@ -64,6 +64,20 @@ class ExtensionPackageTests(unittest.TestCase):
         self.assertNotEqual(self.run_packager().returncode, 0)
         self.assertFalse(list((self.root / "artifacts").glob("*.zip")))
 
+    def test_current_bookmarks_bundle_size_is_supported_and_bound_is_enforced(self):
+        bundle = self.suite / "bookmarks-plus" / "index.js"
+        accepted = b"//" + b"x" * 316_320
+        bundle.write_bytes(accepted)
+        result = self.run_packager()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive_path = self.root / "artifacts/SpotifyPlus-Local-Extensions-0.1.8.zip"
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(archive.read("SpotifyPlus-Local-Extensions/bookmarks-plus/index.js"), accepted)
+        bundle.write_bytes(b"x" * (512 * 1024 + 1))
+        result = self.run_packager()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bookmarks-plus bundle", result.stderr)
+
     def test_stale_shuffle_version_fails_before_any_phone_zip_is_written(self):
         path = self.shuffle / "manifest.json"
         manifest = json.loads(path.read_text())

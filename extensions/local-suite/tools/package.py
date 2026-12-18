@@ -9,6 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = json.loads((ROOT.parents[1] / "build-versions.json").read_text())
 FOLDERS = ("listening-stats", "sort-play", "genres", "playlist-plus", "bookmarks-plus")
+MAX_BUNDLE_BYTES = 512 * 1024
 
 
 def payloads(parent, folders, expected=None, documents=()):
@@ -20,9 +21,11 @@ def payloads(parent, folders, expected=None, documents=()):
         if not re.fullmatch(r"\d+\.\d+\.\d+", version):
             raise ValueError("Invalid extension version")
         if (manifest["api"] != 2 or manifest["main"] != "index.js" or
-                manifest.get("native") or manifest["id"] in identities or
-                (directory / "index.js").stat().st_size >= 300_000):
+                manifest.get("native") or manifest["id"] in identities):
             raise ValueError("Invalid local extension payload")
+        bundle_size = (directory / "index.js").stat().st_size
+        if bundle_size > MAX_BUNDLE_BYTES:
+            raise ValueError(f"{folder} bundle is {bundle_size} bytes; limit is {MAX_BUNDLE_BYTES}")
         identities.add(manifest["id"])
         versions.add(version)
     if len(versions) != 1 or (expected is not None and versions != {expected}):

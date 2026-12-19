@@ -61,22 +61,31 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
         int saved = canvas.save();
         canvas.clipPath(clip);
+        var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
         paint.setAlpha(opacity);
         source.drawFrostedBackdrop(canvas, owner, rect, paint, isControl());
         paint.setColor(surface == Surface.LIST ? AnimatedThemePalette.LIST_GLASS
                 : surface == Surface.TRACK ? AnimatedThemePalette.TRACK_GLASS : AnimatedThemePalette.CONTROL_GLASS);
-        paint.setAlpha(Math.round((paint.getColor() >>> 24) * opacity / 255f));
+        paint.setColor(config.surface(paint.getColor()));
+        paint.setAlpha(config.reducedTransparency()?255:Math.round((paint.getColor() >>> 24) * opacity / 255f));
         canvas.drawRoundRect(rect, radius, radius, paint);
-        if (original != null) {
+        if (original != null && !config.reducedTransparency() && !config.highContrast() && config.preset()!=com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
 
             int layer = canvas.saveLayerAlpha(rect, Math.round(opacity *
                     (isControl() ? 0.86f : 0.35f)));
             original.draw(canvas);
             canvas.restoreToCount(layer);
         }
+        if ((config.reducedTransparency() || config.highContrast() ||
+                config.preset()==com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE)
+                && (android.util.StateSet.stateSetMatches(new int[]{android.R.attr.state_pressed},getState())
+                || android.util.StateSet.stateSetMatches(new int[]{android.R.attr.state_focused},getState()))) {
+            paint.setColor(0x22ffffff);
+            canvas.drawRoundRect(rect,radius,radius,paint);
+        }
         if (surface == Surface.CONTROL) {
-            paint.setColor(0x28FFFFFF);
-            paint.setAlpha(Math.round(0x28 * opacity / 255f));
+            paint.setColor(config.highContrast()?0xccffffff:0x28ffffff);
+            paint.setAlpha(Math.round((config.highContrast()?0xcc:0x28) * opacity / 255f));
             paint.setStyle(Paint.Style.STROKE);
             float stroke = owner.getResources().getDisplayMetrics().density;
             paint.setStrokeWidth(stroke);
@@ -91,11 +100,11 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
         super.onBoundsChange(bounds);
         if (original != null) original.setBounds(bounds);
     }
-    @Override public boolean isStateful() { return original != null && original.isStateful(); }
+    @Override public boolean isStateful() { return true; }
     @Override protected boolean onStateChange(int[] state) {
         boolean changed = original != null && original.setState(state);
-        if (changed) invalidateSelf();
-        return changed;
+        invalidateSelf();
+        return changed || super.onStateChange(state);
     }
     @Override protected boolean onLevelChange(int level) { return original != null && original.setLevel(level); }
     @Override public void setHotspot(float x, float y) { if (original != null) original.setHotspot(x, y); }

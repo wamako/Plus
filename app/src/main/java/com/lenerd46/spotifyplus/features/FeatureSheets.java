@@ -34,6 +34,13 @@ public final class FeatureSheets {
         return show(title, content, null);
     }
     public static Dialog show(String title, java.util.function.Consumer<LinearLayout> content, Runnable onDismiss) {
+        return showInternal(title, content, onDismiss, null);
+    }
+    public static Dialog showWithFooter(String title, java.util.function.BiConsumer<LinearLayout,LinearLayout> content) {
+        return showInternal(title, null, null, content);
+    }
+    private static Dialog showInternal(String title, java.util.function.Consumer<LinearLayout> content, Runnable onDismiss,
+                                       java.util.function.BiConsumer<LinearLayout,LinearLayout> withFooter) {
         Activity a=References.currentActivity;
         if(a==null||a.isFinishing()||a.isDestroyed())return null;
         Dialog previous=current.get();if(previous!=null)previous.dismiss();
@@ -42,12 +49,22 @@ public final class FeatureSheets {
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff292c43,0xff141923,0xff171f24}));
         LinearLayout header=new LinearLayout(a);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading=text(a,title,26);heading.setTypeface(null,1);
-        header.addView(heading,new LinearLayout.LayoutParams(0,dp(a,64),1));
+        heading.setMinHeight(dp(a,64));
+        header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         header.addView(button(a,"Close",dialog::dismiss));root.addView(header);
-        content.accept(root);
+        LinearLayout footer=column(a);
+        if(withFooter!=null) { LinearLayout body=column(a); root.addView(body); withFooter.accept(body,footer); } else content.accept(root);
         ScrollView scroll=new ScrollView(a);scroll.setFillViewport(true);scroll.addView(root);scroll.setBackgroundColor(0xff171f24);
-        scroll.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
-        dialog.setContentView(scroll);dialog.show();current=new java.lang.ref.WeakReference<>(dialog);
+        scroll.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
+        if(withFooter!=null){
+            LinearLayout frame=column(a);frame.setBackgroundColor(0xff171f24);
+            frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            scroll.setOnApplyWindowInsetsListener(null);
+            frame.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
+            footer.setPadding(dp(a,18),dp(a,8),dp(a,18),dp(a,12));
+            frame.addView(footer,new LinearLayout.LayoutParams(-1,-2));dialog.setContentView(frame);
+        }else dialog.setContentView(scroll);
+        dialog.show();current=new java.lang.ref.WeakReference<>(dialog);
         dialog.setOnDismissListener(d->{
             if(current.get()==dialog)current.clear();
             if(onDismiss!=null){

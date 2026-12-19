@@ -9,6 +9,31 @@ public final class PaletteColors {
         this.foregrounds = foregrounds.clone();
     }
 
+    /** Keep the original color role when several roles converge in a modified palette. */
+    public static final class ColorHistory {
+        private final PaletteColors source;
+        private final int original;
+        private final boolean foreground;
+        private final int rendered;
+
+        private ColorHistory(PaletteColors source, int original, boolean foreground, int rendered) {
+            this.source=source;
+            this.original=original;
+            this.foreground=foreground;
+            this.rendered=rendered;
+        }
+
+        public int rendered() { return rendered; }
+
+        public static ColorHistory update(ColorHistory previous,int current,PaletteColors old,PaletteColors next,boolean foreground) {
+            if(previous!=null && previous.rendered==current && previous.foreground==foreground) {
+                return new ColorHistory(previous.source,previous.original,foreground,
+                        previous.source.map(previous.original,next,foreground));
+            }
+            return new ColorHistory(old,current,foreground,old.map(current,next,foreground));
+        }
+    }
+
     public int map(int color, PaletteColors next, boolean foreground) {
 
         if ((color >>> 24) == 0) return color;

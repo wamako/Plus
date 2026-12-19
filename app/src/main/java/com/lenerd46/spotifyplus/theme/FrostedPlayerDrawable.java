@@ -47,6 +47,7 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
         int saved = canvas.save();
         canvas.clipPath(clip);
+        var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
         long now = SystemClock.uptimeMillis();
         paint.setShader(null);
         paint.setAlpha(alpha);
@@ -58,11 +59,13 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
                 sheen = new LinearGradient(0, rect.top, 0, rect.bottom,
                         new int[]{0x66445167, 0x99101722}, null, Shader.TileMode.CLAMP);
             }
-            paint.setShader(sheen);
-            canvas.drawRoundRect(rect, radius, radius, paint);
-            paint.setShader(null);
-            paint.setColor(0x55FFFFFF);
-            paint.setAlpha(Math.round(0x55 * alpha / 255f));
+            if (!config.reducedTransparency() && !config.highContrast()) {
+                paint.setShader(sheen);
+                canvas.drawRoundRect(rect, radius, radius, paint);
+                paint.setShader(null);
+            }
+            paint.setColor(config.highContrast()?0xccffffff:0x55ffffff);
+            paint.setAlpha(Math.round((config.highContrast()?0xcc:0x55) * alpha / 255f));
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(owner.getResources().getDisplayMetrics().density);
             canvas.drawRoundRect(rect, radius, radius, paint);
@@ -70,10 +73,13 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         }
         canvas.restoreToCount(saved);
         unscheduleSelf(this);
-        if (owner.isShown() && owner.isAttachedToWindow()) scheduleSelf(this, now + 66);
+        if (config.backgroundMotion() && config.captureEnabled() && owner.hasWindowFocus() && owner.isShown() && owner.isAttachedToWindow()) scheduleSelf(this, now + config.frostedInterval());
     }
 
-    @Override public void run() { invalidateSelf(); }
+    @Override public void run() {
+        com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.FROSTED_CALLBACK.record();
+        invalidateSelf();
+    }
     @Override public void getOutline(Outline outline) {
         outline.setRoundRect(getBounds(), header ? 0 : getBounds().height() / 2f);
         outline.setAlpha(alpha / 255f);

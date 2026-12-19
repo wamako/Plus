@@ -78,6 +78,7 @@ public class AnimatedBackgroundView extends View {
 
         SharedPreferences prefs = ctx.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
         String quality = prefs.getString("lyric_background_quality", "high");
+        if (!prefs.contains("lyric_background_quality") && com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) quality = "low";
         float selectedDownsampleFactor = 0.12f;
         int selectedBlobCount = 16;
         switch (quality) {
@@ -111,7 +112,8 @@ public class AnimatedBackgroundView extends View {
         frameCallback = new Choreographer.FrameCallback() {
             @Override
             public void doFrame(long frameTimeNanos) {
-                if (getWindowToken() == null) return;
+                com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.ANIMATED_CALLBACK.record();
+                if (getWindowToken() == null || !hasWindowFocus() || getWindowVisibility() != VISIBLE) return;
                 if (frameTimeNanos - lastScheduledFrameNanos >= TARGET_FRAME_INTERVAL_NANOS && renderScheduled.compareAndSet(false, true)) {
                     lastScheduledFrameNanos = frameTimeNanos;
                     renderHandler.post(AnimatedBackgroundView.this::renderFrame);
@@ -171,6 +173,21 @@ public class AnimatedBackgroundView extends View {
         if (!calmerMotion) {
             Choreographer.getInstance().postFrameCallback(frameCallback);
         }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        Choreographer.getInstance().removeFrameCallback(frameCallback);
+        if (focused && !calmerMotion && isAttachedToWindow())
+            Choreographer.getInstance().postFrameCallback(frameCallback);
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if(frameCallback==null) return;
+        Choreographer.getInstance().removeFrameCallback(frameCallback);
+        if(visibility==VISIBLE && hasWindowFocus() && !calmerMotion && isAttachedToWindow())
+            Choreographer.getInstance().postFrameCallback(frameCallback);
     }
 
     @Override
@@ -472,6 +489,7 @@ public class AnimatedBackgroundView extends View {
     }
 
     private void renderFrame() {
+        com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.ANIMATED_RENDER.record();
         try {
             if (offW <= 0 || offH <= 0) return;
 

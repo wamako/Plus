@@ -1,5 +1,5 @@
 import unittest
-from verify_api2_assets import validate_api_advertisement
+from verify_api2_assets import LYRICS_SDK_ROUTES, validate_api_advertisement, validate_lyrics_sdk
 
 
 class ApiAdvertisementTests(unittest.TestCase):
@@ -11,3 +11,13 @@ class ApiAdvertisementTests(unittest.TestCase):
             validate_api_advertisement(b'version: 1,', manifest)
         with self.assertRaisesRegex(AssertionError, 'support API 2'):
             validate_api_advertisement(sdk, b'exports.CURRENT_SCRIPT_API = 1;')
+
+    def test_packaged_lyrics_sdk_must_expose_native_routes_and_refresh_event(self):
+        sdk = b"\n".join(name + b": () => request('" + route + b"'),"
+                         for name, route in LYRICS_SDK_ROUTES.items())
+        events = b"const spotifyEvents = new Set(['lyrics.providerChanged']);"
+        validate_lyrics_sdk(sdk, events)
+        with self.assertRaisesRegex(AssertionError, 'lookupWordTiming'):
+            validate_lyrics_sdk(sdk.replace(b'lookupWordTiming:', b'legacyWordTiming:'), events)
+        with self.assertRaisesRegex(AssertionError, 'provider refresh event'):
+            validate_lyrics_sdk(sdk, b'')

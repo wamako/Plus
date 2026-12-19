@@ -38,6 +38,7 @@ public final class DriftBackgroundView extends View {
     private boolean visible;
     private final boolean calmerMotion;
     private final Runnable tick = () -> {
+        com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.DRIFT_CALLBACK.record();
         if (visible) invalidate();
     };
 
@@ -45,6 +46,7 @@ public final class DriftBackgroundView extends View {
         super(context);
         String quality = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE)
                 .getString("lyric_background_quality", "high");
+        if (!context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE).contains("lyric_background_quality") && com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) quality = "low";
         calmerMotion = LyricsPhase3Settings.isReducedMotion(context, context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE));
         frameDelay = "superLow".equalsIgnoreCase(quality) ? 66 : "low".equals(quality) ? 50 : 33;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -152,12 +154,12 @@ public final class DriftBackgroundView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         long now = SystemClock.uptimeMillis();
-        if (visible && lastFrame != 0) phase += Math.min(100, now - lastFrame) / 1000f;
+        if (visible && hasWindowFocus() && !calmerMotion && lastFrame != 0) phase += Math.min(100, now - lastFrame) / 1000f;
         lastFrame = now;
         canvas.drawColor(0xFF101014);
         float shadingStrength = colorStrength;
         if (current != null) {
-            float fade = Math.min(1f, (now - fadeStart) / (float) FADE_MS);
+            float fade = calmerMotion ? 1f : Math.min(1f, (now - fadeStart) / (float) FADE_MS);
             fade = fade * fade * (3f - 2f * fade);
             if (previous != null && fade < 1f) {
                 shadingStrength = previousColorStrength + (colorStrength - previousColorStrength) * fade;
@@ -172,7 +174,7 @@ public final class DriftBackgroundView extends View {
         // Neutral albums retain the original shading; colorful ones lose the gloomy veil.
         shade.setAlpha(Math.round(255f * (1f - 0.55f * shadingStrength)));
         canvas.drawRect(0, 0, getWidth(), getHeight(), shade);
-        if (visible && !calmerMotion) {
+        if (visible && hasWindowFocus() && !calmerMotion) {
             removeCallbacks(tick);
             postDelayed(tick, frameDelay);
         }
@@ -204,6 +206,13 @@ public final class DriftBackgroundView extends View {
         lastFrame = 0;
         removeCallbacks(tick);
         if (visible) invalidate();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        removeCallbacks(tick);
+        lastFrame=0;
+        if(focused && visible) invalidate();
     }
 
     @Override protected void onDetachedFromWindow() {

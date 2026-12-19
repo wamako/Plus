@@ -463,3 +463,54 @@ Use Super Shy (NewJeans, single release) with LRCLIB and Original lyrics for the
 - **Phase 5 smoke passed:** Open Lyrics on You're On Your Own, Kid loaded Original lyrics with word timing. Back restored Now Playing. Playback was left paused.
 - Offline verification on this candidate passed 165 Android unit tests (37 credits tests; zero failures/skips), debug assembly, and git diff --check. Deterministic MockWebServer tests verified active HTTP cancellation on dismissal and track changes, A-B-A invalidation, post-decode cancellation before cache/fallback, and mixed-response rate-limit cooldown.
 - **Item 25 accepted for the sampled on-demand credits and navigation flows.** Live confirmed-empty credits encoding and live 429/offline retry remain unestablished; prior sanitized evidence is retained under `scratch/phase4-item25-diagnostic/`. Final smoke screenshots are under `scratch/phase4-item25-final/`. Item 26 remains deferred (reliability gate NO-GO); Item 27 remains investigation-only.
+
+### Phase 6 Item 28 offline implementation — 2026-12-18
+
+**Historical checkpoint (2026-12-18): not yet accepted; superseded by the S24 Ultra completion entry below.**
+
+- Baseline: `main @ 362fca4`. Appearance profiles, overrides, accessibility resolution, transactional editing, bounded glass capture and backup integration are in the uncommitted working tree. The legacy glass preference values and unrelated theme/lyrics preferences are retained. Balanced now uses the specified two-pass blur in the active renderer, with a readability-adjusted scrim; the legacy direct capture helper retains three passes.
+- Offline checks: extension suite 294/294 and host preflight 26/26; Python 132 tests, one pre-existing conditional skip and zero failures; Android JVM 188/188, zero failures/errors/skips. Debug, release and debug instrumentation APK assembly succeeded. The existing instrumentation smoke runner and its 12-test contract are intact.
+- Debug module verifier: 21 DEX files, 34,922 classes and two Xposed entry points. SHA-256 `d2ff415bf1a931a02488b0e2531407f237c86ac19424e52e009fd61156eb9121`. API-2 asset and debug variant-addon checks passed.
+- Release module verifier: seven DEX files, 34,797 classes and two Xposed entry points. SHA-256 `4d32a5daf4bab6d2c0b6070e408bb01e180678300f471e407efeadd30ecf493c`. Release variant-addon check passed.
+- The new instrumentation fixtures for preview persistence, bounded capture/reuse and preference serialization were compiled. Independent review and device execution are still required to establish live palette rollback, opacity and contrast across host surfaces, One UI system accessibility availability, rotation and large-font layout, actual capture/motion callback and memory budgets, and Phase 4/5 regression behavior.
+- No Spotify wrapper packaging, device commands, commits, tags, branch changes or pushes were performed.
+
+
+### Phase 6 Item 28 independent offline review — 2026-12-18
+
+**Historical checkpoint (2026-12-18): offline review passed; handset validation was still pending at that point.** Baseline was `main @ 362fca4` with reviewed changes uncommitted.
+
+- Fixed the shared-surface ownership precedence so enabled glass categories take priority over animated-theme chrome, with opaque animated surfaces taking priority under reduced transparency. Restoration, nav margins and original background handling were corrected.
+- Fixed profile restore/Apply races, stale preview sessions, missing override removal and legacy-to-current backup migration while retaining future-schema fields. Backup restore and Apply are serialized.
+- Preserved native color provenance across palette collisions and refreshes of saved backgrounds; corrected independent native artwork-gradient updates, AMOLED endpoints and dormant custom-theme palette values. Actual host views created during a preview still require rollback validation on-device.
+- Corrected contrast calculations to use composited tint/scrim colors, strengthened high-contrast accent and pressed-state colors, propagated cadence overrides to both renderers, and tightened capture error, focus and motion lifecycle handling. Added deterministic JVM regressions and compiled instrumentation fixtures for preview/restore interleaving and backup round-trip.
+- Offline checks: extension tests 294/294, host preflight 26/26, Python 132 tests (131 passed; one existing Bash-dependent shell test skipped because Bash is unavailable), Android JVM 195/195 (zero failures, errors or skips). Debug, release and debug instrumentation assembly passed; the fixed 12-test runner contract and existing three GlassRenderingTest cases remain intact.
+- Debug module verifier: 21 DEX files, 34,939 classes, two Xposed entry points; SHA-256 `33a4e7596b4921c9b638c3c0f56c6291cbcd3fee073bcad09ee8ce81ebfa2747`. API-2 assets and debug variant-addon verifiers passed.
+- Release module verifier: seven DEX files, 34,815 classes, two Xposed entry points; SHA-256 `164d957890520e4d9d2883538b9fdb9ebf81126abe04e8a0e923d2a1f3a898b5`. Release variant-addon verifier passed. `git diff --check` passed.
+- Instrumentation execution, live host palette rollback, real One UI transparency behavior, rotation/font scaling, actual memory/frame budgets, and Phase 4/5 device smoke remain pending. No Spotify LSPatch wrapper packaging, device commands, commits, tags, branch changes or pushes were performed.
+
+### Phase 6 Item 28 handset continuation - 2026-12-18
+
+**Historical checkpoint (2026-12-18): Item 28 was not yet accepted.** The exact installed rotation-fix candidate was verified. On it, the extension pages and Spotify Code opened, Home and album rotated and returned, and Theme reopened at 1.5 font scale; original device settings were restored. Beautiful Lyrics could not load because the packaged loader lacked lookupWordTiming. Restored the existing host bridge assets locally and added package verification to prevent recurrence. Corrected modules passed 195 JVM tests, 133 Python tests with one existing skip, debug and release assembly, and package verification. No corrected build was installed. Full matrix and locations: scratch/phase6-item28-device/dot-resume/ITEM28-DEVICE-HANDOFF.md.
+
+
+### Phase 6 Item 28 S24 Ultra acceptance update — 2026-12-19 (interim; superseded below)
+
+At this interim checkpoint Checks 1–7 had passed and a live Spotify Code scan had not yet been confirmed. This status was superseded later on 2026-12-19: the user completed the live scan, ADB verified the expected track, and Item 28 acceptance was completed as recorded in the following entry. Full Check 8 details and evidence: `scratch/phase6-item28-device/CHECK8-ACCEPTANCE.md`. Final signed debug wrapper: `scratch/phase6-item28-device/check8-final/spotify-original-9.2.0.2053-492-lspatched.apk` (SHA-256 `a0722fbd602782379c14ddc50d6c3f53835af5e9b0ea959dd4274eb1473b129e`). No commit or push.
+
+
+### Phase 6 Item 28 Check 8 scan completion — 2026-12-19
+
+The user completed the physical live-camera Spotify Code scan and reported that the correct song appeared. ADB verification on the S24 Ultra independently confirmed the active Spotify media metadata `Red Water, Earl Sweatshirt, Some Rap Songs`, matching the displayed code target. Check 8 passes; together with Checks 1–7, the Item 28 S24 Ultra acceptance matrix is complete. Detailed regression evidence and scan record: `scratch/phase6-item28-device/CHECK8-ACCEPTANCE.md`; raw media-session capture: `scratch/phase6-item28-device/check8-code-scan-media-session.txt`. No commit or push was made.
+
+
+### Phase 6 Item 28 final offline verification — 2026-12-19
+
+Final review found no release-blocking issues. The dated pre-acceptance entries above are explicitly historical; the Check 8 completion entry is the current acceptance status. Checks run against the final source tree:
+
+- `npm run check` in `extensions/local-suite`: passed (extension tests, typecheck, build, and host preflight); `npm run check:storage-probe`: passed (4 tests). `npm exec -- tsc --noEmit` in `scripting`: passed.
+- `python -m unittest discover -s tools -p "test_*.py"`: 133 tests, passed with one existing skip.
+- `gradlew --parallel --rerun-tasks testDebugUnitTest assembleDebug assembleRelease assembleDebugAndroidTest`: passed; 195 Android JVM tests, debug/release APK assembly, and debug instrumentation APK compilation. Instrumentation tests were compiled, not executed in this offline pass.
+- Debug APK: module verifier, API-2 asset verifier, and debug addon verifier passed; 21 DEX files and 34,944 classes; SHA-256 `00f6a24c27f661bbce2de42f879cbad02c175e3c100aa3e39e7fa05ba129b2b9`. Release APK: the same verifiers passed; seven DEX files and 34,819 classes; SHA-256 `b1694b559b168531263dcee615bd98aa73b4cf8012ae75deb340e0754f3da8b2`.
+- The rebuilt debug APK and device-tested wrapper have different whole-module DEX archive hashes. Class inventories match, and disassembly for all 31 changed main Java types matched between them. The installed wrapper used for device acceptance remains hash `a0722fbd602782379c14ddc50d6c3f53835af5e9b0ea959dd4274eb1473b129e`.
+- `git diff --check`: passed. The final source/test/documentation changes remain uncommitted; no commit or push was made.

@@ -13,6 +13,23 @@ def validate_api_advertisement(sdk, manifest):
     assert re.search(rb'version:\s*script_manifest_\d+\.CURRENT_SCRIPT_API\b', sdk), 'Public API version must use the loader constant'
 
 
+LYRICS_SDK_ROUTES = {
+    b'lookupWordTiming': b'lyrics.wordTiming',
+    b'chooseLyricsSource': b'lyrics.chooseSource',
+    b'showGeniusLyrics': b'lyrics.genius',
+    b'alignLocalLyrics': b'lyrics.alignLocal',
+    b'setLyricsTrackLiked': b'lyrics.setLiked',
+}
+
+
+def validate_lyrics_sdk(sdk, host_runtime):
+    for method, route in LYRICS_SDK_ROUTES.items():
+        assert re.search(rb'\b' + method + rb'\s*:', sdk) and route in sdk, (
+            'Missing packaged Beautiful Lyrics SDK routing: ' + method.decode()
+        )
+    assert b"'lyrics.providerChanged'" in host_runtime, 'Missing Beautiful Lyrics provider refresh event'
+
+
 def needed_libraries(data):
     """Read ELF64 DT_NEEDED through program headers, including stripped binaries."""
     assert data[:6] == b'\x7fELF\x02\x01', 'Expected little-endian ELF64'
@@ -49,6 +66,7 @@ def verify(path, abi='arm64-v8a'):
             assert "Lcom/lenerd46/spotifyplus/api2/"+name+";" in host_classes, "Missing Shuffle+ native adapter: "+name
         sdk=apk.read('assets/nodejs/loader/script-api.js')
         validate_api_advertisement(sdk, apk.read('assets/nodejs/loader/script-manifest.js'))
+        validate_lyrics_sdk(sdk, apk.read('assets/nodejs/loader/host-runtime.js'))
         for name in ['ScriptImageView', 'ScriptImageLoader']:
             assert 'Lcom/lenerd/spotifyplus/module/scripting/'+name+';' in host_classes, 'Missing image backport: '+name
         assert b'createScriptScheduler' in apk.read('assets/nodejs/loader/script-loader.js'), 'Missing extension callback lifecycle protection'

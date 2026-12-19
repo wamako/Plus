@@ -56,12 +56,12 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
         replace(resources, "dark_base_background_press", blend(background, Color.BLACK, 0.12f));
 
         replace(resources, "dark_base_background_elevated_base", surface);
-        replace(resources, "dark_base_background_elevated_highlight", blend(surface, accent, 0.08f));
-        replace(resources, "dark_base_background_elevated_press", blend(surface, accent, 0.15f));
+        replace(resources, "dark_base_background_elevated_highlight", readableSurface(blend(surface, accent, 0.08f)));
+        replace(resources, "dark_base_background_elevated_press", readableSurface(blend(surface, accent, 0.15f)));
 
         replace(resources, "dark_base_background_tinted_base", tinted);
-        replace(resources, "dark_base_background_tinted_highlight", blend(tinted, accent, 0.10f));
-        replace(resources, "dark_base_background_tinted_press", blend(tinted, accent, 0.18f));
+        replace(resources, "dark_base_background_tinted_highlight", readableSurface(blend(tinted, accent, 0.10f)));
+        replace(resources, "dark_base_background_tinted_press", readableSurface(blend(tinted, accent, 0.18f)));
 
         replace(resources, "dark_base_text_base", text);
         replace(resources, "dark_base_text_subdued", textSubdued);
@@ -92,8 +92,8 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
         replace(resources, "green_light", accent);
 
         replace(resources, "dark_brightaccent_background_base", accent);
-        replace(resources, "dark_brightaccent_background_highlight", blend(accent, onAccent, 0.12f));
-        replace(resources, "dark_brightaccent_background_press", blend(accent, onAccent, 0.22f));
+        replace(resources, "dark_brightaccent_background_highlight", readableAccent(blend(accent, onAccent, 0.12f),background));
+        replace(resources, "dark_brightaccent_background_press", readableAccent(blend(accent, onAccent, 0.22f),background));
 
         replace(resources, "dark_brightaccent_text_base", onAccent);
         replace(resources, "dark_brightaccent_essential_base", onAccent);
@@ -175,6 +175,16 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static int readableSurface(int color) {
+        var config=com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+        if(!config.highContrast()) return color;
+        return com.lenerd46.spotifyplus.theme.ThemeContrast.blend(color|0xff000000,0xff000000,
+                com.lenerd46.spotifyplus.theme.ThemeContrast.scrimAlpha(color,0,7)/255f);
+    }
+    private static int readableAccent(int color,int background) {
+        return com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().highContrastAccent(color,background);
     }
 
     private static int blend(int first, int second, float amount) {

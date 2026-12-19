@@ -317,7 +317,7 @@ public class AnimatedAlbumArtwork extends SpotifyHook {
 
     private void maybeActivate(View image, FrameLayout overlay, TextureView tv) {
         SharedPreferences preferences = References.getPreferences();
-        if (!isCenteredAndMostlyVisible(image) || image.getWindowVisibility() != View.VISIBLE
+        if (!com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion() || !image.hasWindowFocus() || !isCenteredAndMostlyVisible(image) || image.getWindowVisibility() != View.VISIBLE
                 || (preferences != null && !preferences.getBoolean("experiment_animated_art", true))
                 || (preferences != null && preferences.getBoolean(ImmersiveAnimatedArtwork.PREFERENCE, false))) {
             releasePlayer(overlay);
@@ -359,7 +359,7 @@ public class AnimatedAlbumArtwork extends SpotifyHook {
             String src = ImmersiveAnimatedArtwork.lookup(track.album, track.artist);
             if (src.isEmpty()) return;
             new Handler(Looper.getMainLooper()).post(() -> {
-                if (GEN.get() != gen || overlay != activeOverlay || activePlayer == null) return;
+                if (GEN.get() != gen || overlay != activeOverlay || activePlayer == null || !com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion()) return;
                 activePlayer.setMediaItem(MediaItem.fromUri(src));
                 activePlayer.prepare();
                 activePlayer.play();
@@ -369,27 +369,36 @@ public class AnimatedAlbumArtwork extends SpotifyHook {
 
     private void startHeartbeat(View image, FrameLayout overlay, TextureView tv) {
         Runnable heartbeat = new Runnable() {
-            @Override
-            public void run() {
-                if (!overlay.isAttachedToWindow()) {
-                    releasePlayer(overlay);
-                    return;
-                }
-                maybeActivate(image, overlay, tv);
-                overlay.postOnAnimationDelayed(this, 500);
+            @Override public void run() {
+                if (!overlay.isAttachedToWindow()) { releasePlayer(overlay); return; }
+                maybeActivate(image,overlay,tv);
+                if (overlay.hasWindowFocus() && com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion())
+                    overlay.postOnAnimationDelayed(this,500);
             }
         };
-        overlay.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+        Runnable reconcile=()-> {
+            overlay.removeCallbacks(heartbeat);
+            if(overlay.isAttachedToWindow() && overlay.hasWindowFocus()
+                    && com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion()) {
+                overlay.post(heartbeat);
+            } else releasePlayer(overlay);
+        };
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener=focused->reconcile.run();
+        View.OnAttachStateChangeListener lifecycle=new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) {
-                overlay.removeCallbacks(heartbeat);
-                overlay.postOnAnimationDelayed(heartbeat, 500);
+                overlay.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+                com.lenerd46.spotifyplus.features.AppearanceController.addListener(reconcile);
+                reconcile.run();
             }
             @Override public void onViewDetachedFromWindow(View v) {
+                if(overlay.getViewTreeObserver().isAlive()) overlay.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
+                com.lenerd46.spotifyplus.features.AppearanceController.removeListener(reconcile);
                 overlay.removeCallbacks(heartbeat);
                 releasePlayer(overlay);
             }
-        });
-        overlay.postOnAnimationDelayed(heartbeat, 500);
+        };
+        overlay.addOnAttachStateChangeListener(lifecycle);
+        if(overlay.isAttachedToWindow()) lifecycle.onViewAttachedToWindow(overlay);
     }
 
     private void releasePlayer(FrameLayout owner) {

@@ -85,7 +85,7 @@
     <string name="translated_language_hint">ISO code</string>
 
     <string name="theme_header">Theme</string>
-    <string name="theme_subtitle">Create Custom Theme • Auto Theme</string>
+    <string name="theme_subtitle">Appearance, Glass, Custom Theme &amp; Auto Theme</string>
     <string name="theme_general_title">General</string>
     <string name="theme_enabled">Enabled</string>
     <string name="theme_enabled_desc">Apply the custom Spotify theme</string>
@@ -458,4 +458,5 @@
     <string name="song_credits_track_changed">Playback moved to another song.</string>
     <string name="song_credits_load_current">Load current song</string>
     <string name="song_credits_artist_unavailable">Could not open this artist page in Spotify.</string>
+    <string name="appearance_title">Appearance &amp; Glass</string>
 </resources>

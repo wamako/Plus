@@ -60,6 +60,13 @@ public class LyricsPhase3SettingsTest {
     }
 
     @Test
+    public void globalReducedMotionAddsToLyricsPreference() {
+        assertTrue(LyricsPhase3Settings.isReducedMotion(false, true, true));
+        assertTrue(LyricsPhase3Settings.isReducedMotion(true, true, false));
+        assertFalse(LyricsPhase3Settings.isReducedMotion(false, true, false));
+    }
+
+    @Test
     public void reducedMotionHonorsCalmerMotionOrDisabledSystemAnimators() {
         assertFalse(LyricsPhase3Settings.isReducedMotion(false, true));
         assertTrue(LyricsPhase3Settings.isReducedMotion(true, true));

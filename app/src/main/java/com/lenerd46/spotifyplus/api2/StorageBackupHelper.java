@@ -31,6 +31,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,6 +77,7 @@ public final class StorageBackupHelper {
             return false;
         }
         if ("SpotifyPlus".equals(name)
+                || "SpotifyPlusGlass".equals(name)
                 || "SpotifyPlusAPI2".equals(name)
                 || "spotifyplus_elevated".equals(name)
                 || SUITE_SHARED_PREFS.equals(name)) {
@@ -115,47 +117,40 @@ public final class StorageBackupHelper {
         return entry;
     }
 
-    public static void applyPrefEntry(SharedPreferences.Editor editor, String key, Object rawEntry) throws Exception {
+    private static Object decodePrefEntry(Object rawEntry) throws Exception {
         if (rawEntry instanceof JSONObject entry && entry.has("t") && entry.has("v")) {
             String type = entry.getString("t");
             switch (type) {
-                case "b":
-                    editor.putBoolean(key, entry.getBoolean("v"));
-                    return;
-                case "i":
-                    editor.putInt(key, entry.getInt("v"));
-                    return;
+                case "b": return entry.getBoolean("v");
+                case "i": return entry.getInt("v");
                 case "l":
                     Object lv = entry.get("v");
-                    editor.putLong(key, lv instanceof Number ? ((Number) lv).longValue() : Long.parseLong(String.valueOf(lv)));
-                    return;
-                case "f":
-                    editor.putFloat(key, (float) entry.getDouble("v"));
-                    return;
+                    return lv instanceof Number ? ((Number) lv).longValue() : Long.parseLong(String.valueOf(lv));
+                case "f": return (float) entry.getDouble("v");
                 case "ss":
                     JSONArray arr = entry.getJSONArray("v");
                     Set<String> set = new LinkedHashSet<>();
-                    for (int i = 0; i < arr.length(); i++) {
-                        set.add(arr.getString(i));
-                    }
-                    editor.putStringSet(key, set);
-                    return;
-                default:
-                    editor.putString(key, String.valueOf(entry.get("v")));
-                    return;
+                    for (int i=0;i<arr.length();i++) set.add(arr.getString(i));
+                    return set;
+                default: return String.valueOf(entry.get("v"));
             }
         }
-        if (rawEntry instanceof Boolean b) {
-            editor.putBoolean(key, b);
-        } else if (rawEntry instanceof Integer i) {
-            editor.putInt(key, i);
-        } else if (rawEntry instanceof Long l) {
-            editor.putLong(key, l);
-        } else if (rawEntry instanceof Double || rawEntry instanceof Float) {
-            editor.putFloat(key, ((Number) rawEntry).floatValue());
-        } else {
-            editor.putString(key, String.valueOf(rawEntry));
-        }
+        if (rawEntry instanceof Boolean || rawEntry instanceof Integer || rawEntry instanceof Long) return rawEntry;
+        if (rawEntry instanceof Double || rawEntry instanceof Float) return ((Number)rawEntry).floatValue();
+        return String.valueOf(rawEntry);
+    }
+
+    public static void applyPrefEntry(SharedPreferences.Editor editor, String key, Object rawEntry) throws Exception {
+        Object value=decodePrefEntry(rawEntry);
+        if (value instanceof Boolean b) editor.putBoolean(key,b);
+        else if (value instanceof Integer i) editor.putInt(key,i);
+        else if (value instanceof Long l) editor.putLong(key,l);
+        else if (value instanceof Float f) editor.putFloat(key,f);
+        else if (value instanceof Set<?> set) {
+            Set<String> strings=new LinkedHashSet<>();
+            for (Object item:set) strings.add((String)item);
+            editor.putStringSet(key,strings);
+        } else editor.putString(key,(String)value);
     }
 
     public static JSONObject validateBackupObject(JSONObject root, Set<String> extraExtensionIds) throws Exception {
@@ -451,6 +446,7 @@ public final class StorageBackupHelper {
         names.add(SUITE_SHARED_PREFS);
         names.add("spotifyplus_elevated");
         names.add("SpotifyPlus");
+        names.add("SpotifyPlusGlass");
         names.add("SpotifyPlusAPI2");
         File sharedPrefsDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
         File[] xmlFiles = sharedPrefsDir.listFiles();
@@ -581,15 +577,25 @@ public final class StorageBackupHelper {
         while (prefNames.hasNext()) {
             String prefName = prefNames.next();
             JSONObject entries = sharedPrefs.getJSONObject(prefName);
-            SharedPreferences.Editor editor = context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit();
-            Iterator<String> keys = entries.keys();
-            while (keys.hasNext()) {
-                String k = keys.next();
-                applyPrefEntry(editor, k, entries.get(k));
-                restoredKeys++;
-            }
-            if (!editor.commit()) {
-                throw new IllegalStateException("Failed writing preferences for " + prefName);
+            if ("SpotifyPlusGlass".equals(prefName)) {
+                Map<String,Object> profile=new LinkedHashMap<>();
+                Iterator<String> keys=entries.keys();
+                while (keys.hasNext()) {
+                    String key=keys.next();
+                    profile.put(key,decodePrefEntry(entries.get(key)));
+                }
+                if (!com.lenerd46.spotifyplus.features.AppearanceController.restoreProfile(context,profile))
+                    throw new IllegalStateException("Failed writing preferences for " + prefName);
+                restoredKeys+=profile.size();
+            } else {
+                SharedPreferences.Editor editor = context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit();
+                Iterator<String> keys = entries.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    applyPrefEntry(editor, k, entries.get(k));
+                    restoredKeys++;
+                }
+                if (!editor.commit()) throw new IllegalStateException("Failed writing preferences for " + prefName);
             }
             restoredStores++;
         }

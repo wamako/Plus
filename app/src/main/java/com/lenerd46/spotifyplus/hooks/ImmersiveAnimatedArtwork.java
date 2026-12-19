@@ -68,9 +68,13 @@ public final class ImmersiveAnimatedArtwork extends SpotifyHook {
     private static volatile int squareCoverArtId = 0;
     private static final Map<String, Integer> ID_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static boolean enabled() {
+    private static boolean preferred() {
         android.content.SharedPreferences prefs = References.getPreferences();
-        return prefs != null && prefs.getBoolean(PREFERENCE, false) && prefs.getBoolean("experiment_animated_art", true);
+        return prefs != null && prefs.getBoolean(PREFERENCE,false) && prefs.getBoolean("experiment_animated_art",true);
+    }
+
+    private static boolean enabled() {
+        return preferred() && com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion();
     }
 
     @Override
@@ -78,7 +82,7 @@ public final class ImmersiveAnimatedArtwork extends SpotifyHook {
         XposedBridge.hookAllMethods(LayoutInflater.class, "inflate", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!enabled() || !(param.args[0] instanceof Integer) || !(param.getResult() instanceof View)) return;
+                if (!preferred() || !(param.args[0] instanceof Integer) || !(param.getResult() instanceof View)) return;
                 int layoutId = (Integer) param.args[0];
                 View root = (View) param.getResult();
                 if (expandedHeaderId == 0 && squareCoverArtId == 0) {
@@ -225,6 +229,14 @@ public final class ImmersiveAnimatedArtwork extends SpotifyHook {
         View mediaSlot;
         int originalMediaHeight;
         final Runnable heartbeat = this::tick;
+        final ViewTreeObserver.OnWindowFocusChangeListener focusListener = this::focusChanged;
+        final Runnable appearanceListener=this::appearanceChanged;
+        private void appearanceChanged() { focusChanged(host.hasWindowFocus()); }
+
+        private void focusChanged(boolean focused) {
+            host.removeCallbacks(heartbeat);
+            if (focused && enabled() && attached) host.post(heartbeat); else reset();
+        }
 
         Surface(ViewGroup host, View image, boolean album) {
             this.host = host;
@@ -303,15 +315,20 @@ public final class ImmersiveAnimatedArtwork extends SpotifyHook {
             main.removeCallbacks(removeLayer);
             if (layer.getParent() == null) host.addView(layer, 0, new ViewGroup.LayoutParams(1, 1));
             host.getViewTreeObserver().addOnPreDrawListener(this);
-            host.removeCallbacks(heartbeat);
-            host.post(heartbeat);
+            host.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+            com.lenerd46.spotifyplus.features.AppearanceController.addListener(appearanceListener);
+            focusChanged(host.hasWindowFocus());
         }
 
         @Override
         public void onViewDetachedFromWindow(View view) {
             attached = false;
+            com.lenerd46.spotifyplus.features.AppearanceController.removeListener(appearanceListener);
             host.removeCallbacks(heartbeat);
-            if (host.getViewTreeObserver().isAlive()) host.getViewTreeObserver().removeOnPreDrawListener(this);
+            if (host.getViewTreeObserver().isAlive()) {
+                host.getViewTreeObserver().removeOnPreDrawListener(this);
+                host.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
+            }
             reset();
             // Removing a sibling here corrupts ViewGroup's in-progress child traversal.
             // Use the main queue (a detached View.post can wait until the next attachment).
@@ -477,7 +494,7 @@ public final class ImmersiveAnimatedArtwork extends SpotifyHook {
                 reset();
                 XposedBridge.log("[SpotifyPlus] Immersive artwork: " + error);
             } finally {
-                host.postDelayed(heartbeat, 500);
+                if (enabled() && host.hasWindowFocus() && image.isAttachedToWindow()) host.postDelayed(heartbeat, 500);
             }
         }
 

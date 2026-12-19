@@ -14,22 +14,7 @@ public final class AnimatedThemePalette {
     public static final int CONTROL_GLASS = 0x80404B60;
 
     public static int scrimAlphaFor(int color) {
-        int low = SCRIM >>> 24, high = 255;
-        while (low < high) {
-            int alpha = (low + high) / 2;
-            double remaining = (255 - alpha) / 255.0;
-            double luminance = 0.2126 * linear(Math.round(((color >>> 16) & 255) * remaining))
-                    + 0.7152 * linear(Math.round(((color >>> 8) & 255) * remaining))
-                    + 0.0722 * linear(Math.round((color & 255) * remaining));
-            if (luminance <= 0.145) high = alpha;
-            else low = alpha + 1;
-        }
-        return low;
-    }
-
-    private static double linear(long channel) {
-        double value = channel / 255.0;
-        return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+        return ThemeContrast.scrimAlpha(color, SCRIM >>> 24, 1.05 / .195);
     }
 
     private AnimatedThemePalette() {}

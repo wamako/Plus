@@ -330,6 +330,13 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             LayoutInflater inflater = LayoutInflater.from(activity.getApplicationContext()).cloneInContext(themedCtx);
                             View settingsPage = inflater.inflate(R.layout.settings_page, root, false);
                             root.addView(settingsPage);
+                            settingsPage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                                @Override public void onViewAttachedToWindow(View view) {}
+                                @Override public void onViewDetachedFromWindow(View view) {
+                                    overlayShown.set(false);
+                                    currentDetailedSettingsPage.set(null);
+                                }
+                            });
 
                             if (android.os.Build.VERSION.SDK_INT >= 33) {
                                 final android.window.OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
@@ -369,6 +376,12 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 try {
                                     dispatcher.registerOnBackInvokedCallback(
                                             OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
+                                    settingsPage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                                        @Override public void onViewAttachedToWindow(View view) {}
+                                        @Override public void onViewDetachedFromWindow(View view) {
+                                            dispatcher.unregisterOnBackInvokedCallback(callback);
+                                        }
+                                    });
                                 } catch (Exception e) {
                                     XposedBridge.log(e);
                                 }
@@ -971,6 +984,15 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
+                                LinearLayout appearanceFooter = view.findViewById(R.id.appearance_actions);
+                                com.lenerd46.spotifyplus.features.AppearanceSettings.bind(view.findViewById(R.id.appearance_editor), appearanceFooter);
+                                View appearanceScroll = view.findViewById(R.id.theme_scroll);
+                                appearanceFooter.addOnLayoutChangeListener((footer,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom) -> {
+                                    int padding = bottom-top+dpToPx(12);
+                                    if (appearanceScroll.getPaddingBottom()!=padding)
+                                        appearanceScroll.setPadding(appearanceScroll.getPaddingLeft(),appearanceScroll.getPaddingTop(),
+                                                appearanceScroll.getPaddingRight(),padding);
+                                });
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.theme_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
                                     currentDetailedSettingsPage.compareAndSet(view, null);
@@ -1390,22 +1412,27 @@ public class RemoveCreateButtonHook extends SpotifyHook {
     }
 
     private void animatePageIn(View page) {
+        int duration = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().transitionMs(180);
+        if (duration == 0) { page.setAlpha(1f); page.setTranslationX(0f); return; }
         page.setAlpha(0.0f);
         page.setTranslationX(dpToPx(24));
 
         page.animate()
                 .alpha(1.0f)
                 .translationX(0.0f)
-                .setDuration(180)
+                .setDuration(duration)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator())
                 .start();
     }
 
     private void animatePageOut(View page, Runnable onComplete) {
+        com.lenerd46.spotifyplus.features.AppearanceSettings.cancel(page.findViewById(R.id.appearance_editor));
+        int duration = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().transitionMs(150);
+        if (duration == 0) { onComplete.run(); return; }
         page.animate()
                 .alpha(0.0f)
                 .translationX(dpToPx(24))
-                .setDuration(150)
+                .setDuration(duration)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
                 .withEndAction(onComplete)
                 .start();

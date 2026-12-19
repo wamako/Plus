@@ -6,7 +6,7 @@ public final class GlassTargets {
         String id=resourceName.toLowerCase(Locale.ROOT),name=className.toLowerCase(Locale.ROOT);
         if(id.equals("now_playing_bar")||id.equals("now_playing_bar_layout")||id.contains("miniplayer")||id.contains("mini_player")||id.equals("bottom_navigation")||id.equals("navigation_bar")||id.equals("bottom_nav"))return "player";
         if(id.contains("context_menu")||id.contains("contextmenu")||id.contains("side_drawer")||id.contains("sidedrawer"))return "menus";
-        if(name.endsWith("appbarlayout")||id.equals("toolbar")||id.endsWith("_toolbar"))return "headers";
+        if(name.endsWith("appbarlayout")||id.equals("app_bar")||id.equals("toolbar")||id.equals("toolbar_wrapper")||id.endsWith("_toolbar"))return "headers";
         if(clickable&&(id.startsWith("settings_")||id.endsWith("_card")||name.endsWith("materialcardview")))return "cards";
         return null;
     }

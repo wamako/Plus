@@ -43,6 +43,10 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="32dp">
 
+            <LinearLayout android:id="@+id/appearance_editor"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:contentDescription="@string/appearance_title"/>
+
             <TextView
                     style="@style/TextAppearance.Material3.TitleLarge"
                     android:layout_width="wrap_content"
@@ -1724,4 +1728,8 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
+    <LinearLayout android:id="@+id/appearance_actions"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_gravity="bottom" android:background="@color/spotifyplus_background"
+            android:padding="12dp" android:orientation="vertical" />
 </com.google.android.material.circularreveal.coordinatorlayout.CircularRevealCoordinatorLayout>

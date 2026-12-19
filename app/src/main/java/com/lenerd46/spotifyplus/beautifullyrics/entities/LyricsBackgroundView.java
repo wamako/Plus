@@ -18,6 +18,9 @@ public final class LyricsBackgroundView extends FrameLayout {
     private Bitmap artwork;
     private View renderer;
     private boolean drift;
+    private boolean calmer;
+    private com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset preset;
+    private final Runnable appearanceListener = this::selectStyle;
 
     public LyricsBackgroundView(Context context, Bitmap image) {
         super(context);
@@ -38,7 +41,11 @@ public final class LyricsBackgroundView extends FrameLayout {
 
     private void selectStyle() {
         boolean selected = preferences.getBoolean(DRIFT_PREFERENCE, false);
-        if (renderer != null && selected == drift) return;
+        boolean nextCalmer = LyricsPhase3Settings.isReducedMotion(getContext(), preferences);
+        var nextPreset = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().preset();
+        if (renderer != null && selected == drift && calmer == nextCalmer && preset == nextPreset) return;
+        preset=nextPreset;
+        calmer = nextCalmer;
         removeAllViews();
         drift = selected;
         renderer = drift ? new DriftBackgroundView(getContext(), artwork)
@@ -49,11 +56,13 @@ public final class LyricsBackgroundView extends FrameLayout {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         preferences.registerOnSharedPreferenceChangeListener(listener);
+        com.lenerd46.spotifyplus.features.AppearanceController.addListener(appearanceListener);
         selectStyle();
     }
 
     @Override protected void onDetachedFromWindow() {
         preferences.unregisterOnSharedPreferenceChangeListener(listener);
+        com.lenerd46.spotifyplus.features.AppearanceController.removeListener(appearanceListener);
         // The legacy renderer shuts its thread down on detach, so recreate it on attach.
         removeAllViews();
         renderer = null;

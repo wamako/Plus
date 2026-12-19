@@ -3,6 +3,9 @@ package com.lenerd46.spotifyplus.features;
 import android.graphics.*;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
+import java.util.Collections;
+import com.lenerd46.spotifyplus.theme.ThemeContrast;
 
 /** Software backdrop capture with the whole foreground subtree excluded. */
 public final class GlassBackdrop {
@@ -14,50 +17,117 @@ public final class GlassBackdrop {
     private GlassBackdrop() {}
     public static boolean isCapturing(){return capturing;}
     public static Bitmap capture(View view) {
-        if(Looper.myLooper()!=Looper.getMainLooper()) throw new IllegalStateException("Capture must run on main");
-        if(capturing||view==view.getRootView()||view.getWidth()<1||view.getHeight()<1)return null;
-        int visibility=view.getVisibility();Bitmap image=null;
-        capturing=true;
+        return capture(view, AppearanceProfiles.resolve(Collections.emptyMap(),
+                AppearanceProfiles.SystemAccessibilityState.DEFAULT), null, 3, 3);
+    }
+
+    public static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse) {
+        return capture(view, config, reuse, config.blurPasses(), config.radius());
+    }
+
+    private static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse, int passes, int radius) {
+        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Capture must run on main");
+        if (!config.captureEnabled() || capturing || view == view.getRootView()
+                || view.getWidth() < 1 || view.getHeight() < 1) return null;
+        AppearanceDiagnostics.Work.GLASS_CAPTURE.record();
+        int visibility = view.getVisibility();
+        Bitmap image = null;
+        capturing = true;
         try {
-            image=Bitmap.createBitmap(Math.max(1,(view.getWidth()+7)/8),Math.max(1,(view.getHeight()+7)/8),Bitmap.Config.ARGB_8888);
-            Canvas canvas=new Canvas(image);
-            view.getRootView().getLocationOnScreen(ROOT_LOC);view.getLocationOnScreen(TARGET_LOC);
-            canvas.scale(image.getWidth()/(float)view.getWidth(),image.getHeight()/(float)view.getHeight());
-            canvas.translate(ROOT_LOC[0]-TARGET_LOC[0],ROOT_LOC[1]-TARGET_LOC[1]);
-            // Alpha is a render-node property and is not a reliable exclusion
-            // when the root is drawn into a software Canvas. INVISIBLE skips
-            // the subtree in dispatchDraw, without changing layout geometry.
+            float divisor = Math.max(config.divisor(), Math.max(view.getWidth(), view.getHeight()) / (float) config.maxEdge());
+            int width = Math.max(1, Math.min(config.maxEdge(), (int)Math.ceil(view.getWidth() / divisor)));
+            int height = Math.max(1, Math.min(config.maxEdge(), (int)Math.ceil(view.getHeight() / divisor)));
+            image = reuse != null && !reuse.isRecycled() && reuse.isMutable() && reuse.getWidth() == width && reuse.getHeight() == height
+                    ? reuse : Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            image.eraseColor(Color.TRANSPARENT);
+            Canvas canvas = new Canvas(image);
+            view.getRootView().getLocationOnScreen(ROOT_LOC);
+            view.getLocationOnScreen(TARGET_LOC);
+            canvas.scale(width / (float)view.getWidth(), height / (float)view.getHeight());
+            canvas.translate(ROOT_LOC[0] - TARGET_LOC[0], ROOT_LOC[1] - TARGET_LOC[1]);
             view.setVisibility(View.INVISIBLE);
-            view.getRootView().draw(canvas);
-            blur(image);
+            int checkpoint=canvas.save();
+            try {
+                view.getRootView().draw(canvas);
+            } catch (RuntimeException failure) {
+                if(failure.getMessage()==null || !failure.getMessage().toLowerCase(java.util.Locale.ROOT).contains("hardware bitmap"))
+                    throw failure;
+                // A hardware bitmap in the host tree cannot be drawn on a software Canvas.
+                // Recover by drawing the visible tree, isolating only incompatible nodes.
+                canvas.restoreToCount(checkpoint);
+                image.eraseColor(Color.TRANSPARENT);
+                drawCompatible(view.getRootView(),canvas);
+                checkpoint=canvas.save();
+            } finally {
+                canvas.restoreToCount(checkpoint);
+            }
+            blur(image, passes, radius);
             return image;
-        } catch(RuntimeException error) {
-            if(image!=null)image.recycle();return null;
+        } catch (Throwable error) {
+            android.util.Log.w("SpotifyPlusAppearance","Backdrop capture failed: "+error.getClass().getSimpleName());
+            if (image != null && image != reuse) image.recycle();
+            return null;
         } finally {
-            view.setVisibility(visibility);capturing=false;
+            try { view.setVisibility(visibility); }
+            finally { capturing = false; }
         }
     }
-    private static void blur(Bitmap image) {
-        int w=image.getWidth(),h=image.getHeight(),size=w*h;
-        if(blurBufA.length<size){
-            blurBufA=new int[size];
-            blurBufB=new int[size];
-        }
-        int[] a=blurBufA,b=blurBufB;
-        image.getPixels(a,0,w,0,0,w,h);
-        // Three separable box passes approximate a Gaussian; downsampling alone
-        // left readable, pixelated text in the drawer and navigation background.
-        for(int pass=0;pass<3;pass++) {
-            for(int y=0;y<h;y++){
-                int row=y*w;
-                for(int x=0;x<w;x++)b[row+x]=averageHorizontal(a,row,w,x);
+
+    private static void drawCompatible(View view,Canvas canvas) {
+        if(view.getVisibility()!=View.VISIBLE || view.getAlpha()==0f) return;
+        int checkpoint=canvas.save();
+        try {
+            if(!(view instanceof ViewGroup group)) {
+                try { view.draw(canvas); } catch(RuntimeException ignored) {}
+                return;
             }
-            for(int y=0;y<h;y++){
-                int row=y*w;
-                for(int x=0;x<w;x++)a[row+x]=averageVertical(b,w,h,x,y);
+            if(view.getBackground()!=null) {
+                try { view.getBackground().draw(canvas); } catch(RuntimeException ignored) {}
             }
+            for(int i=0;i<group.getChildCount();i++) {
+                View child=group.getChildAt(i);
+                int childState=canvas.save();
+                try {
+                    canvas.translate(child.getLeft()-group.getScrollX(),child.getTop()-group.getScrollY());
+                    canvas.concat(child.getMatrix());
+                    canvas.clipRect(0,0,child.getWidth(),child.getHeight());
+                    drawCompatible(child,canvas);
+                } finally { canvas.restoreToCount(childState); }
+            }
+        } finally { canvas.restoreToCount(checkpoint); }
+    }
+
+    /** Channel-wise bound on the transformed captured image, including transparent pixels. */
+    public static int brightestBackdrop(Bitmap bitmap) {
+        int width=bitmap.getWidth(),height=bitmap.getHeight();
+        int[] pixels=blurBufA.length>=width*height?blurBufA:new int[width*height];
+        bitmap.getPixels(pixels,0,width,0,0,width,height);
+        int red=0,green=0,blue=0;
+        for (int i=0;i<width*height;i++) {
+            int color=ThemeContrast.over(pixels[i],0xffffffff);
+            red=Math.max(red,(color>>>16)&255);
+            green=Math.max(green,(color>>>8)&255);
+            blue=Math.max(blue,color&255);
         }
-        image.setPixels(a,0,w,0,0,w,h);
+        return 0xff000000|(red<<16)|(green<<8)|blue;
+    }
+
+    public static void trimBuffers() {
+        blurBufA = new int[0];
+        blurBufB = new int[0];
+    }
+
+    private static void blur(Bitmap image, int passes, int radius) {
+        int w = image.getWidth(), h = image.getHeight(), size = w * h;
+        if (blurBufA.length < size || blurBufB.length < size) {
+            int[] first=new int[size],second=new int[size];
+            blurBufA=first;blurBufB=second;
+        }
+        image.getPixels(blurBufA, 0, w, 0, 0, w, h);
+        for (int pass = 0; pass < passes; pass++) {
+            com.lenerd46.spotifyplus.theme.BackdropBlur.apply(blurBufA, blurBufB, w, h, radius);
+        }
+        image.setPixels(blurBufA, 0, w, 0, 0, w, h);
     }
     private static int averageHorizontal(int[] pixels,int row,int w,int x) {
         int a=0,r=0,g=0,b=0,maxX=w-1;

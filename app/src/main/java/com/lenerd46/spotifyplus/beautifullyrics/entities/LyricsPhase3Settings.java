@@ -120,6 +120,10 @@ public final class LyricsPhase3Settings {
         return calmerMotionPref || !systemAnimatorsEnabled;
     }
 
+    public static boolean isReducedMotion(boolean calmerMotionPref, boolean systemAnimatorsEnabled, boolean globalReducedMotion) {
+        return globalReducedMotion || isReducedMotion(calmerMotionPref, systemAnimatorsEnabled);
+    }
+
     public static boolean areSystemAnimatorsEnabled(Context context) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ValueAnimator.areAnimatorsEnabled()) {
@@ -139,7 +143,10 @@ public final class LyricsPhase3Settings {
     }
 
     public static boolean isReducedMotion(Context context, SharedPreferences prefs) {
-        return isReducedMotion(isCalmerMotion(prefs), areSystemAnimatorsEnabled(context));
+        boolean global = com.lenerd46.spotifyplus.features.AppearanceController.isInitialized()
+                ? !com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().backgroundMotion()
+                : !areSystemAnimatorsEnabled(context);
+        return isReducedMotion(isCalmerMotion(prefs), true, global);
     }
 
     public static boolean isShowRomanized(SharedPreferences prefs) {

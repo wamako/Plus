@@ -39,6 +39,7 @@ public class StorageBackupHelperTest {
     public void allowedBackupPrefsExcludeSpotifyInternalStoresAndPathTraversal() {
         Set<String> extras = Set.of("dev.community.ext");
         assertTrue(StorageBackupHelper.isAllowedBackupPrefName("SpotifyPlus", extras));
+        assertTrue(StorageBackupHelper.isAllowedBackupPrefName("SpotifyPlusGlass", extras));
         assertTrue(StorageBackupHelper.isAllowedBackupPrefName("SpotifyPlusAPI2", extras));
         assertTrue(StorageBackupHelper.isAllowedBackupPrefName("com.wamako.suite", extras));
         assertTrue(StorageBackupHelper.isAllowedBackupPrefName("com.wamako.bookmarksplus", extras));

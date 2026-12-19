@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -28,6 +29,18 @@ import java.lang.reflect.Modifier;
 public final class NativePaletteRefresh {
     private final Set<Drawable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Map<Class<?>, List<Field>> colorFields = new ConcurrentHashMap<>();
+    // Keep the color role of an existing native property while AMOLED/high contrast
+    // converge distinct source colors. Weak keys retire records with their owners.
+    private static final Map<Object,PaletteColors.ColorHistory> colorHistory=new WeakHashMap<>();
+    private static final Map<ColorStateList,ListHistory> listHistory=new WeakHashMap<>();
+
+    private record ListHistory(PaletteColors palette,int[] colors,int[] rendered,boolean foreground) {}
+
+    private static int mapped(Object owner,int current,PaletteColors old,PaletteColors next,boolean foreground) {
+        PaletteColors.ColorHistory history=PaletteColors.ColorHistory.update(colorHistory.get(owner),current,old,next,foreground);
+        colorHistory.put(owner,history);
+        return history.rendered();
+    }
 
     public void refresh(View view, PaletteColors old, PaletteColors next) {
         drawable(view.getBackground(), old, next, false);
@@ -57,34 +70,42 @@ public final class NativePaletteRefresh {
             if (image.getColorFilter() instanceof PorterDuffColorFilter) {
                 PorterDuffColorFilter filter = (PorterDuffColorFilter) image.getColorFilter();
                 int color = XposedHelpers.getIntField(filter, "mColor");
-                int mapped = old.map(color, next, true);
+                PaletteColors.ColorHistory history=PaletteColors.ColorHistory.update(colorHistory.get(filter),color,old,next,true);
+                int mapped=history.rendered();
                 if (mapped != color) image.setColorFilter(mapped, (PorterDuff.Mode) XposedHelpers.getObjectField(filter, "mMode"));
+                if(image.getColorFilter()!=null) colorHistory.put(image.getColorFilter(),history);
             }
         }
         view.invalidate();
     }
 
-    private ColorStateList colors(ColorStateList list, PaletteColors old, PaletteColors next, boolean foreground) {
+    public ColorStateList colors(ColorStateList list, PaletteColors old, PaletteColors next, boolean foreground) {
         if (list == null) return null;
-        int[] values = ((int[]) XposedHelpers.getObjectField(list, "mColors")).clone();
-        boolean changed = false;
-        for (int i = 0; i < values.length; i++) {
-            int mapped = old.map(values[i], next, foreground);
-            changed |= mapped != values[i];
-            values[i] = mapped;
+        int[] current = (int[]) XposedHelpers.getObjectField(list,"mColors");
+        ListHistory history=listHistory.get(list);
+        if (history==null || history.foreground()!=foreground || !java.util.Arrays.equals(history.rendered(),current))
+            history=new ListHistory(old,current.clone(),current.clone(),foreground);
+        int[] mapped=current.clone();
+        boolean changed=false;
+        for (int i=0;i<mapped.length;i++) {
+            mapped[i]=history.palette().map(history.colors()[i],next,foreground);
+            changed|=mapped[i]!=current[i];
         }
-        return changed ? new ColorStateList((int[][]) XposedHelpers.getObjectField(list, "mStateSpecs"), values) : list;
+        ColorStateList result=changed?new ColorStateList((int[][]) XposedHelpers.getObjectField(list,"mStateSpecs"),mapped):list;
+        listHistory.put(result,new ListHistory(history.palette(),history.colors(),mapped,foreground));
+        return result;
     }
 
-    private void drawable(Drawable drawable, PaletteColors old, PaletteColors next, boolean foreground) {
+    public void drawable(Drawable drawable, PaletteColors old, PaletteColors next, boolean foreground) {
         if (drawable == null || !visited.add(drawable)) return;
 
-        if (drawable instanceof BitmapDrawable) return;
+        if (drawable instanceof BitmapDrawable || drawable instanceof AlbumArtworkGradient
+                || drawable instanceof FrostedPlayerDrawable || drawable instanceof FrostedSurfaceDrawable) return;
         if (!(drawable instanceof ColorDrawable) && !(drawable instanceof GradientDrawable)
                 && !(drawable instanceof RippleDrawable)) refreshStoredColors(drawable, old, next, foreground);
         if (drawable instanceof ColorDrawable) {
             ColorDrawable solid = (ColorDrawable) drawable;
-            int mapped = old.map(solid.getColor(), next, foreground);
+            int mapped = mapped(solid,solid.getColor(),old,next,foreground);
             if (mapped != solid.getColor()) solid.setColor(mapped);
         } else if (drawable instanceof GradientDrawable) {
             GradientDrawable gradient = (GradientDrawable) drawable;
@@ -92,7 +113,7 @@ public final class NativePaletteRefresh {
             if (stops != null) {
 
                 int end = stops.length - 1;
-                int mapped = old.map(stops[end], next, false);
+                int mapped = mapped(gradient,stops[end],old,next,false);
                 if (mapped != stops[end]) {
                     stops = stops.clone();
                     stops[end] = mapped;

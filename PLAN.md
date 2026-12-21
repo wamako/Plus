@@ -182,7 +182,7 @@ Defaults: Quick Load on; external providers and Friend Activity off until enable
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Per owner instructions for this session, do **not** create commits, alter branches, or install APKs on a device.
 
-**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (branch `main`, current Item 29/unified-settings follow-up is pushed to `origin/main`; verify `git status` and `git log` before new work).
+**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (branch `main`; feature work is on `origin/main`, with subsequent documentation clarifications currently local until explicitly pushed; verify `git status` and `git log` before new work).
 
 **Current project status (2026-12-21):** Item 29 layout choices and the subsequent native unified settings/Liquid Glass feature-sheet integration are implemented and committed. S24 Ultra acceptance is partial but recorded: native settings, Bookmarks, Sleep Timer, Song Credits, SponsorBlock and representative extension sheets passed the exercised checks with preferences and paused playback preserved. Song Credits is known to close on rotation; landscape content after reopening remains deferred. TalkBack and the remaining matrix checks are intentionally deferred. See the latest entries in [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md) and the detailed evidence under `scratch/phase6-item29-device/` and `scratch/unified-settings-device/`.
 

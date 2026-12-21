@@ -100,6 +100,8 @@ Inspected with `apksigner verify --print-certs` before any Phase 3 device testin
 
 The table and checklist below describe the December 10 baseline. See the December 15 follow-up at the end of this document for subsequent phone results and current deferrals.
 
+**Current-status note:** This baseline table is retained for historical traceability. The later dated entries are authoritative for shipped work: Phase 4 Items 25–27 and Phase 5 are implemented with their documented acceptance limits, and Phase 6 Items 28–29 are implemented with partial Item 29 handset acceptance. Do not interpret the baseline “pending” labels below as a statement that those later implementations are absent.
+
 | Scope | Status | Notes |
 | --- | --- | --- |
 | **Phase 0** (recovery, diagnostics, Spotify 9.2 startup guards) | **Partial (accepted with deferrals)** | Backup/restore, guarded startup, and Home/album/artist/About/Beautiful Lyrics rendering verified on device. Seek (**unverified/deferred**) and Connect (**deferred/unverified**) remain open. |

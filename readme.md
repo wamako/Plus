@@ -5,6 +5,19 @@
 > while legacy UI and resource hooks are not fully validated. See the [Phase 0 compatibility
 > and recovery notes](docs/PHASE_0_COMPATIBILITY_RECOVERY.md).
 
+## Current status
+
+Item 29 layout choices and the native unified Spotify Plus settings experience are
+implemented. The unified menu and Liquid Glass styling now cover the Plus-owned
+settings pages and feature sheets, including Bookmarks, Sleep Timer, Song Credits,
+SponsorBlock and extension launch/startup surfaces, without replacing Spotify
+navigation. The S24 Ultra follow-up passed the exercised settings, scrolling,
+landscape and preference/playback-preservation checks. Song Credits closing on
+rotation is a known, non-blocking issue; its post-rotation landscape content,
+TalkBack, and several less common feature-state checks remain deferred. See the
+[latest acceptance record](docs/ROADMAP_ACCEPTANCE.md#unified-settings-and-feature-sheets--s24-ultra-follow-up)
+and the linked scratch evidence before relying on an untested path.
+
 # Spotify Plus · Android compatibility build
 
 This fork adapts Spotify Plus and local Android extensions for non-root LSPatch.

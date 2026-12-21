@@ -1,0 +1,40 @@
+package com.lenerd46.spotifyplus.api2;
+
+import org.junit.Test;
+import java.util.Set;
+import static org.junit.Assert.*;
+
+public class UnifiedSettingsBridgeTest {
+    @Test public void onlyBuiltInSettingsMayUseReservedBridge() {
+        assertTrue(UnifiedSettingsBridge.authorized("com.lenerd.settings","@unified/layout"));
+        assertFalse(UnifiedSettingsBridge.authorized("com.wamako.shuffle","@unified/layout"));
+        assertFalse(UnifiedSettingsBridge.authorized("com.lenerd.settings","other-key"));
+        assertFalse(UnifiedSettingsBridge.authorized(null,"@unified/layout"));
+    }
+
+    @Test public void rejectUnknownAndWronglyTypedAppearanceWrites() {
+        assertTrue(UnifiedSettingsBridge.validAppearanceValue("preset","quality"));
+        assertTrue(UnifiedSettingsBridge.validAppearanceValue("override_glass_intensity",73));
+        assertTrue(UnifiedSettingsBridge.validAppearanceValue("override_scrim_opacity",255));
+        assertTrue(UnifiedSettingsBridge.validAppearanceValue("override_blur_level",null));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("override_glass_intensity",101));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("enabled","true"));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("preset","unrecognized"));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("foreign_setting",null));
+    }
+
+    @Test public void nativeChildRoutesDoNotExposeASecondSettingsHome() {
+        for (String page : Set.of("theme", "extensions", "developer", "ui-order", "backup", "about")) {
+            assertTrue(UnifiedSettingsBridge.isNativeChildPage(page));
+        }
+        for (String page : Set.of("home", "general", "glass", "layout", "unknown")) {
+            assertFalse(UnifiedSettingsBridge.isNativeChildPage(page));
+        }
+        assertFalse(UnifiedSettingsBridge.isNativeChildPage(null));
+    }
+
+    @Test public void backupAllowlistIncludesExistingLayoutStore() {
+        assertTrue(StorageBackupHelper.isAllowedBackupPrefName("SpotifyPlusLayout", Set.of()));
+        assertFalse(StorageBackupHelper.isAllowedBackupPrefName("../SpotifyPlusLayout", Set.of()));
+    }
+}

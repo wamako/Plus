@@ -5,7 +5,6 @@ import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.*;
-import android.graphics.Color;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
@@ -48,24 +47,84 @@ public final class CustomSleepTimer {
         }catch(RuntimeException error){cancel();throw new IllegalStateException("Could not schedule the sleep timer: "+error.getMessage(),error);}
     }
     private static String label(long minutes){return minutes%60==0?(minutes/60)+((minutes==60)?" hour":" hours"):minutes+" minutes";}
-    public static void show(){Activity a=References.currentActivity;if(a!=null&&preferences!=null)a.runOnUiThread(()->FeatureSheets.show("Sleep timer",root->new Page(a,root)));}
+    public static void show(){Activity a=References.currentActivity;if(a!=null&&preferences!=null)a.runOnUiThread(()->{PageState draft=new PageState();LayoutUi.recreateWith(a,(owner,dismiss)->FeatureSheets.showAdaptive("Sleep timer",root->new Page(owner,root,draft),dismiss));});}
+    private static final class PageState { String duration=""; boolean hours,save,editing; }
     private static final class Page {
         final Activity activity;final LinearLayout presets;final TextView status,error;final EditText input;
-        final SavedTimerDurations values;boolean hours,save,editing;
-        Page(Activity a,LinearLayout root){
+        final SavedTimerDurations values;final PageState draft;
+        Page(Activity a,LinearLayout root,PageState draft){
+            this.draft=draft;
             values=new SavedTimerDurations(loadPresets(),this::persist);
-            activity=a;status=FeatureSheets.text(a,"",16);root.addView(status);
-            root.addView(FeatureSheets.button(a,"Cancel active timer",()->{cancel();refreshStatus();}));
-            root.addView(FeatureSheets.text(a,"Pause playback after a custom duration",16));
-            input=new EditText(a);input.setTextColor(Color.WHITE);input.setHintTextColor(0xffb7bece);input.setHint("Duration");input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);input.setSingleLine(true);root.addView(input);
-            LinearLayout units=new LinearLayout(a);Button min=FeatureSheets.button(a,"Minutes",()->{}),hr=FeatureSheets.button(a,"Hours",()->{});
-            Runnable select=()->{min.setBackgroundTintList(android.content.res.ColorStateList.valueOf(hours?0xff293142:0xff23634f));hr.setBackgroundTintList(android.content.res.ColorStateList.valueOf(hours?0xff23634f:0xff293142));};
-            min.setOnClickListener(v->{hours=false;select.run();});hr.setOnClickListener(v->{hours=true;select.run();});select.run();units.addView(min,new LinearLayout.LayoutParams(0,-2,1));units.addView(hr,new LinearLayout.LayoutParams(0,-2,1));root.addView(units);
-            Button saving=FeatureSheets.button(a,"Save as preset: No",()->{});saving.setOnClickListener(v->{save=!save;saving.setText(save?"Save as preset: Yes":"Save as preset: No");});root.addView(saving);
-            error=FeatureSheets.text(a,"",14);error.setTextColor(0xffffb4b4);root.addView(error);
-            root.addView(FeatureSheets.button(a,"Start sleep timer",()->{try{long minutes=SleepTimerState.minutes(input.getText().toString(),hours);start(minutes);if(save){values.add(minutes);render();}error.setText("");refreshStatus();}catch(Exception e){error.setText(e.getMessage());refreshStatus();}}));
-            root.addView(FeatureSheets.button(a,"Save preset for player menu",()->{try{long minutes=SleepTimerState.minutes(input.getText().toString(),hours);values.add(minutes);render();error.setText("");FeatureSheets.toast("Saved. Reopen the player's Sleep timer menu to use it.");}catch(Exception e){error.setText(e.getMessage());}}));
-            root.addView(FeatureSheets.text(a,"Saved timers",18));Button edit=FeatureSheets.button(a,"Edit saved timers",()->{});edit.setOnClickListener(v->{editing=!editing;edit.setText(editing?"Done":"Edit saved timers");render();});root.addView(edit);
+            activity = a;
+            LinearLayout summary = FeatureSheets.column(a);
+            int pad = FeatureSheets.dp(a, LayoutUi.spacing(a).paddingDp());
+            int gap = FeatureSheets.dp(a, LayoutUi.spacing(a).gapDp());
+            summary.setPadding(pad, pad, pad, 0);
+            status = FeatureSheets.text(a, "", 16);
+            status.setPadding(0, 0, 0, gap);
+            SheetStyle.notice(summary, status);
+            summary.addView(status);
+            summary.addView(SheetStyle.action(a, "Cancel active timer", () -> { cancel(); refreshStatus(); }));
+            LinearLayout.LayoutParams summaryParams = new LinearLayout.LayoutParams(-1, -2);
+            summaryParams.bottomMargin = gap;
+            root.addView(summary, summaryParams);
+            LinearLayout form = SheetStyle.card(a);
+            root.addView(form);
+            TextView duration = FeatureSheets.text(a, "Pause playback after a custom duration", 17);
+            SheetStyle.heading(duration);
+            SheetStyle.cardText(duration);
+            duration.setPadding(0, 0, 0, gap);
+            form.addView(duration);
+            input = new EditText(a);
+            SheetStyle.field(input);
+            input.setHint("Duration");
+            input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            input.setSingleLine(true);
+            input.setText(draft.duration);
+            LayoutUi.watchText(input, value -> draft.duration = value);
+            form.addView(input);
+            LinearLayout units = new LayoutUi.AdaptiveRow(a, 240, LayoutUi.spacing(a).gapDp());
+            units.setPadding(0, gap, 0, gap);
+            Button min = SheetStyle.choice(a, "Minutes", () -> {});
+            Button hr = SheetStyle.choice(a, "Hours", () -> {});
+            Runnable select = () -> {
+                SheetStyle.select(min, !draft.hours);
+                SheetStyle.select(hr, draft.hours);
+                min.setText(draft.hours ? "Minutes" : "✓ Minutes");
+                hr.setText(draft.hours ? "✓ Hours" : "Hours");
+            };
+            min.setOnClickListener(v -> { draft.hours = false; select.run(); });
+            hr.setOnClickListener(v -> { draft.hours = true; select.run(); });
+            select.run();
+            units.addView(min, new LinearLayout.LayoutParams(0, -2, 1));
+            units.addView(hr, new LinearLayout.LayoutParams(0, -2, 1));
+            form.addView(units);
+
+            Button saving = SheetStyle.choice(a, "Save as preset: " + (draft.save ? "Yes" : "No"), () -> {});
+            SheetStyle.select(saving, draft.save);
+            saving.setOnClickListener(v -> {
+                draft.save = !draft.save;
+                SheetStyle.select(saving, draft.save);
+                saving.setText(draft.save ? "Save as preset: Yes" : "Save as preset: No");
+            });
+            form.addView(saving);
+            error = FeatureSheets.text(a, "", 14);
+            SheetStyle.error(error);
+            root.addView(error);
+            root.addView(SheetStyle.primary(a,"Start sleep timer",()->{try{long minutes=SleepTimerState.minutes(input.getText().toString(),draft.hours);start(minutes);if(draft.save){values.add(minutes);render();}error.setText("");refreshStatus();}catch(Exception e){error.setText(e.getMessage());refreshStatus();}}));
+            root.addView(SheetStyle.action(a,"Save preset for player menu",()->{try{long minutes=SleepTimerState.minutes(input.getText().toString(),draft.hours);values.add(minutes);render();error.setText("");FeatureSheets.toast("Saved. Reopen the player's Sleep timer menu to use it.");}catch(Exception e){error.setText(e.getMessage());}}));
+            LinearLayout saved = new LayoutUi.AdaptiveRow(a, 320, LayoutUi.spacing(a).gapDp());
+            saved.setGravity(Gravity.CENTER_VERTICAL);
+            saved.addView(SheetStyle.section(a, "Saved timers"));
+            Button edit = SheetStyle.choice(a, draft.editing ? "Done" : "Edit saved timers", () -> {});
+            edit.setOnClickListener(v -> {
+                draft.editing = !draft.editing;
+                edit.setText(draft.editing ? "Done" : "Edit saved timers");
+                render();
+            });
+            saved.addView(edit);
+            saved.setPadding(0, 0, 0, gap);
+            root.addView(saved);
             presets=FeatureSheets.column(a);root.addView(presets);
             render();refreshStatus();Runnable ticker=new Runnable(){public void run(){if(!status.isAttachedToWindow())return;refreshStatus();status.postDelayed(this,1000);}};
             status.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){public void onViewAttachedToWindow(View v){status.post(ticker);}public void onViewDetachedFromWindow(View v){status.removeCallbacks(ticker);}});
@@ -78,8 +137,8 @@ public final class CustomSleepTimer {
         }
         void persist(List<Long> durations){JSONArray array=new JSONArray();for(long minutes:durations){JSONObject value=new JSONObject();try{value.put("value",minutes);value.put("unit",false);array.put(value);}catch(JSONException e){throw new IllegalStateException(e);}}if(!preferences.edit().putString("custom_sleep_timers",array.toString()).commit())throw new IllegalStateException("Could not save timers");}
         void edit(Runnable action){try{action.run();render();error.setText("");}catch(Exception e){error.setText(e.getMessage());}}
-        void render(){presets.removeAllViews();List<Long> durations=values.list();for(int i=0;i<durations.size();i++){final int index=i;long minutes=durations.get(i);LinearLayout row=new LinearLayout(activity);Button play=FeatureSheets.button(activity,label(minutes),()->{try{start(minutes);error.setText("");refreshStatus();}catch(Exception e){error.setText(e.getMessage());}});row.addView(play,new LinearLayout.LayoutParams(0,-2,1));
-            if(editing){row.addView(FeatureSheets.button(activity,"↑",()->edit(()->values.moveUp(index))));row.addView(FeatureSheets.button(activity,"×",()->edit(()->values.remove(index))));}presets.addView(row);
+        void render(){presets.removeAllViews();List<Long> durations=values.list();for(int i=0;i<durations.size();i++){final int index=i;long minutes=durations.get(i);LinearLayout row=new LayoutUi.AdaptiveRow(activity,300,LayoutUi.spacing(activity).gapDp());Button play=SheetStyle.action(activity,label(minutes),()->{try{start(minutes);error.setText("");refreshStatus();}catch(Exception e){error.setText(e.getMessage());}});row.addView(play,new LinearLayout.LayoutParams(0,-2,1));
+            if(draft.editing){Button up=SheetStyle.action(activity,"↑",()->edit(()->values.moveUp(index)));up.setContentDescription("Move timer up");row.addView(up);Button remove=SheetStyle.action(activity,"×",()->edit(()->values.remove(index)));remove.setContentDescription("Remove timer");row.addView(remove);}row.setPadding(0, 0, 0, FeatureSheets.dp(activity, LayoutUi.spacing(activity).gapDp()));presets.addView(row);
         }}
     }
 }

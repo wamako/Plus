@@ -6,7 +6,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fitsSystemWindows="true"
-        android:background="@color/spotifyplus_background">
+        android:background="@color/unified_settings_background">
 
     <com.google.android.material.appbar.AppBarLayout
             android:id="@+id/appbar"
@@ -18,7 +18,7 @@
                 android:id="@+id/theme_toolbar"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="#272727"
+                android:background="@color/unified_settings_toolbar"
                 android:gravity="center"
                 app:navigationIcon="?attr/homeAsUpIndicator"
                 app:title="Theme"
@@ -56,7 +56,9 @@
 
             <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="86dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="86dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:layout_marginBottom="8dp"
@@ -135,7 +137,9 @@
             <LinearLayout
                     android:id="@+id/row_generated_theme_color"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:clickable="true"
@@ -212,7 +216,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -246,7 +252,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -280,7 +288,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -339,7 +349,9 @@
 
             <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:background="@drawable/row_click_bg">
@@ -401,7 +413,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -435,7 +449,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -469,7 +485,9 @@
 
                 <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="56dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="56dp"
+                        android:paddingVertical="6dp"
                         android:orientation="horizontal"
                         android:gravity="center_vertical">
 
@@ -530,7 +548,9 @@
             <LinearLayout
                     android:id="@+id/row_color_background"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -584,7 +604,9 @@
             <LinearLayout
                     android:id="@+id/row_color_background_highlight"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -638,7 +660,9 @@
             <LinearLayout
                     android:id="@+id/row_color_background_press"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -692,7 +716,9 @@
             <LinearLayout
                     android:id="@+id/row_color_surface"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -746,7 +772,9 @@
             <LinearLayout
                     android:id="@+id/row_color_surface_highlight"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -800,7 +828,9 @@
             <LinearLayout
                     android:id="@+id/row_color_surface_press"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -854,7 +884,9 @@
             <LinearLayout
                     android:id="@+id/row_color_tinted"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -908,7 +940,9 @@
             <LinearLayout
                     android:id="@+id/row_color_tinted_highlight"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -962,7 +996,9 @@
             <LinearLayout
                     android:id="@+id/row_color_tinted_press"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1016,7 +1052,9 @@
             <LinearLayout
                     android:id="@+id/row_color_text"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1070,7 +1108,9 @@
             <LinearLayout
                     android:id="@+id/row_color_text_subdued"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1124,7 +1164,9 @@
             <LinearLayout
                     android:id="@+id/row_color_accent"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1178,7 +1220,9 @@
             <LinearLayout
                     android:id="@+id/row_color_accent_highlight"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1232,7 +1276,9 @@
             <LinearLayout
                     android:id="@+id/row_color_accent_press"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1286,7 +1332,9 @@
             <LinearLayout
                     android:id="@+id/row_color_announcement"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1340,7 +1388,9 @@
             <LinearLayout
                     android:id="@+id/row_color_decorative"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1394,7 +1444,9 @@
             <LinearLayout
                     android:id="@+id/row_color_decorative_subdued"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1448,7 +1500,9 @@
             <LinearLayout
                     android:id="@+id/row_color_negative"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1502,7 +1556,9 @@
             <LinearLayout
                     android:id="@+id/row_color_warning"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1556,7 +1612,9 @@
             <LinearLayout
                     android:id="@+id/row_color_positive"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1610,7 +1668,9 @@
             <LinearLayout
                     android:id="@+id/row_color_scrim"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1664,7 +1724,9 @@
             <LinearLayout
                     android:id="@+id/row_color_on_accent"
                     android:layout_width="match_parent"
-                    android:layout_height="64dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="64dp"
+                    android:paddingVertical="6dp"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
                     android:paddingHorizontal="4dp"
@@ -1730,6 +1792,6 @@
 
     <LinearLayout android:id="@+id/appearance_actions"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_gravity="bottom" android:background="@color/spotifyplus_background"
+            android:layout_gravity="bottom" android:background="@color/unified_settings_background"
             android:padding="12dp" android:orientation="vertical" />
 </com.google.android.material.circularreveal.coordinatorlayout.CircularRevealCoordinatorLayout>

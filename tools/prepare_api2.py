@@ -108,6 +108,9 @@ def main():
     apply_wave2_updates(source)
     from apply_phase1_extensions import apply as apply_phase1_extensions
     apply_phase1_extensions(source)
+    from apply_unified_settings import apply as apply_unified_settings, patch_marketplace
+    apply_unified_settings(source)
+    patch_marketplace(source/'scripts/marketplace/src/app.tsx')
     cpp=source/'app/src/main/cpp/spotifyengine.cpp'
     replace(cpp, '#include "spotifyengine.h"', '#include <unistd.h>\n#include "spotifyengine.h"')
     runtime=args.runtime_apk
@@ -146,6 +149,13 @@ def main():
         text=path.read_text(encoding='utf-8').replace('import com.lenerd.spotifyplus.R;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeClient;\n','').replace('import com.lenerd.spotifyplus.manager.bridge.BridgeRouter;\n','')
         text=text.replace('com.lenerd.spotifyplus.BuildConfig','com.lenerd46.spotifyplus.BuildConfig')
         path.write_text(text, encoding='utf-8')
+    # Reapply opted-in chrome after each renderer writes its backgrounds (including press updates).
+    scripting = generated/'com/lenerd/spotifyplus/module/scripting'
+    for renderer, anchor, props in [
+        ('ScriptViewHost.java', 'if (view instanceof ScriptColorPickerView picker && viewProps.has("pickerColor")) picker.setColor(parseColor(viewProps.opt("pickerColor")));', 'viewProps'),
+        ('UiSurfaceHost.java', 'applyPadding(view, props);', 'props'),
+    ]:
+        replace(scripting/renderer, anchor, anchor + '\n        if (' + props + '.has("tag")) com.lenerd46.spotifyplus.features.ExtensionStyle.apply(view, ' + props + '.optString("tag", ""));')
     dispatcher=generated/'com/lenerd/spotifyplus/module/scripting/NativeEventDispatcher.java'
     replace(dispatcher, 'import java.util.concurrent.Executor;\n', 'import java.util.ArrayDeque;\nimport java.util.concurrent.Executor;\n')
     replace(dispatcher, '    private final BiConsumer<String, String> sink;\n', '''    private final BiConsumer<String, String> sink;

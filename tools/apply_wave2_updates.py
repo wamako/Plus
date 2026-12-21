@@ -9,74 +9,76 @@ HERE = Path(__file__).resolve().parent
 
 def apply(source: Path) -> None:
     storage_hook = source / 'app/src/main/java/com/lenerd/spotifyplus/module/hooks/StorageHook.java'
-    change(
-        storage_hook,
-        '    private void handleSet(String scriptId, String key, Object value) {\n'
-        '        try {\n'
-        '            if(currentActivity == null) return;\n'
-        '\n'
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
-        '            SharedPreferences.Editor editor = prefs.edit();\n'
-        '\n'
-        '            if(value == null || value == JSONObject.NULL) editor.remove(key).apply();\n'
-        '            else editor.putString(key, String.valueOf(value)).apply();',
-        '    private static String resolvePrefsName(String scriptId, String key) {\n'
-        '        return scriptId != null && scriptId.startsWith("com.wamako.") && key != null && key.startsWith("@suite/")\n'
-        '                ? "com.wamako.suite" : scriptId;\n'
-        '    }\n\n'
-        '    private void handleSet(String scriptId, String key, Object value) {\n'
-        '        try {\n'
-        '            if(currentActivity == null) return;\n'
-        '            if("com.lenerd.settings".equals(scriptId) && key != null && key.startsWith("@backup/")) {\n'
-        '                try {\n'
-        '                    Class.forName("com.lenerd46.spotifyplus.api2.StorageBackupHelper")\n'
-        '                            .getMethod("handleBackupSet", android.app.Activity.class, String.class, Object.class)\n'
-        '                            .invoke(null, currentActivity, key, value);\n'
-        '                } catch(ClassNotFoundException ignored) {}\n'
-        '                return;\n'
-        '            }\n'
-        '\n'
-        '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
-        '            SharedPreferences.Editor editor = prefs.edit();\n'
-        '\n'
-        '            if(value == null || value == JSONObject.NULL) editor.remove(key).apply();\n'
-        '            else editor.putString(key, String.valueOf(value)).apply();',
-    )
-    change(
-        storage_hook,
-        '    private String handleGet(String scriptId, String key) {\n'
-        '        try {\n'
-        '            if(currentActivity == null) return null;\n'
-        '\n'
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
-        '            Object value = prefs.getAll().get(key);\n'
-        '            return value == null ? null : String.valueOf(value);',
-        '    private String handleGet(String scriptId, String key) {\n'
-        '        try {\n'
-        '            if(currentActivity == null) return null;\n'
-        '            if("com.lenerd.settings".equals(scriptId) && key != null && key.startsWith("@backup/")) {\n'
-        '                try {\n'
-        '                    Object res = Class.forName("com.lenerd46.spotifyplus.api2.StorageBackupHelper")\n'
-        '                            .getMethod("handleBackupGet", Context.class, String.class)\n'
-        '                            .invoke(null, currentActivity, key);\n'
-        '                    return res == null ? null : String.valueOf(res);\n'
-        '                } catch(ClassNotFoundException ignored) { return null; }\n'
-        '            }\n'
-        '\n'
-        '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
-        '            Object value = prefs.getAll().get(key);\n'
-        '            return value == null ? null : String.valueOf(value);',
-    )
-    change(
-        storage_hook,
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
-        '            prefs.edit().remove(key).apply();',
-        '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
-        '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
-        '            prefs.edit().remove(key).apply();',
-    )
+    if '@unified/' not in storage_hook.read_text(encoding='utf-8'):
+        change(
+            storage_hook,
+            '    private void handleSet(String scriptId, String key, Object value) {\n'
+            '        try {\n'
+            '            if(currentActivity == null) return;\n'
+            '\n'
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
+            '            SharedPreferences.Editor editor = prefs.edit();\n'
+            '\n'
+            '            if(value == null || value == JSONObject.NULL) editor.remove(key).apply();\n'
+            '            else editor.putString(key, String.valueOf(value)).apply();',
+            '    private static String resolvePrefsName(String scriptId, String key) {\n'
+            '        return scriptId != null && scriptId.startsWith("com.wamako.") && key != null && key.startsWith("@suite/")\n'
+            '                ? "com.wamako.suite" : scriptId;\n'
+            '    }\n\n'
+            '    private void handleSet(String scriptId, String key, Object value) {\n'
+            '        try {\n'
+            '            if(currentActivity == null) return;\n'
+            '            if("com.lenerd.settings".equals(scriptId) && key != null && key.startsWith("@backup/")) {\n'
+            '                try {\n'
+            '                    Class.forName("com.lenerd46.spotifyplus.api2.StorageBackupHelper")\n'
+            '                            .getMethod("handleBackupSet", android.app.Activity.class, String.class, Object.class)\n'
+            '                            .invoke(null, currentActivity, key, value);\n'
+            '                } catch(ClassNotFoundException ignored) {}\n'
+            '                return;\n'
+            '            }\n'
+            '\n'
+            '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
+            '            SharedPreferences.Editor editor = prefs.edit();\n'
+            '\n'
+            '            if(value == null || value == JSONObject.NULL) editor.remove(key).apply();\n'
+            '            else editor.putString(key, String.valueOf(value)).apply();',
+        )
+        change(
+            storage_hook,
+            '    private String handleGet(String scriptId, String key) {\n'
+            '        try {\n'
+            '            if(currentActivity == null) return null;\n'
+            '\n'
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
+            '            Object value = prefs.getAll().get(key);\n'
+            '            return value == null ? null : String.valueOf(value);',
+            '    private String handleGet(String scriptId, String key) {\n'
+            '        try {\n'
+            '            if(currentActivity == null) return null;\n'
+            '            if("com.lenerd.settings".equals(scriptId) && key != null && key.startsWith("@backup/")) {\n'
+            '                try {\n'
+            '                    Object res = Class.forName("com.lenerd46.spotifyplus.api2.StorageBackupHelper")\n'
+            '                            .getMethod("handleBackupGet", Context.class, String.class)\n'
+            '                            .invoke(null, currentActivity, key);\n'
+            '                    return res == null ? null : String.valueOf(res);\n'
+            '                } catch(ClassNotFoundException ignored) { return null; }\n'
+            '            }\n'
+            '\n'
+            '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
+            '            Object value = prefs.getAll().get(key);\n'
+            '            return value == null ? null : String.valueOf(value);',
+        )
+        change(
+            storage_hook,
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(scriptId, Context.MODE_PRIVATE);\n'
+            '            prefs.edit().remove(key).apply();',
+            '            String resolvedPrefs = resolvePrefsName(scriptId, key);\n'
+            '            SharedPreferences prefs = currentActivity.getSharedPreferences(resolvedPrefs, Context.MODE_PRIVATE);\n'
+            '            prefs.edit().remove(key).apply();',
+        )
+
 
     loader_ts = source / 'app/src/main/assets/nodejs-src/loader/script-loader.ts'
     loader_text = loader_ts.read_text(encoding='utf-8')
@@ -153,32 +155,34 @@ def apply(source: Path) -> None:
     settings_src = source / 'scripts/settings/src'
     shutil.copy2(HERE / 'backports/wave2/backup-page.tsx', settings_src / 'backup-page.tsx')
     app_tsx = settings_src / 'app.tsx'
-    change(
-        app_tsx,
-        "import { ThemePage } from './theme-page';",
-        "import { ThemePage } from './theme-page';\nimport { BackupPage } from './backup-page';",
-    )
-    change(
-        app_tsx,
-        "type Page = 'home' | 'extensions' | 'developer' | 'about' | 'ui-order' | 'theme';",
-        "type Page = 'home' | 'extensions' | 'developer' | 'about' | 'ui-order' | 'theme' | 'backup';",
-    )
-    change(
-        app_tsx,
-        "        if (page === 'theme') return 'Theme';",
-        "        if (page === 'theme') return 'Theme';\n        if (page === 'backup') return 'Backup & Restore';",
-    )
-    change(
-        app_tsx,
-        "                        <SettingsCategory icon={ICONS.developer} title='Developer' subtitle='Developer mode • Local extensions' onPress={() => setPage('developer')} />",
-        "                        <SettingsCategory icon={ICONS.developer} title='Developer' subtitle='Developer mode • Local extensions' onPress={() => setPage('developer')} />\n"
-        "                        <SettingsCategory icon={ICONS.extensions} title='Backup & Restore' subtitle='Export settings, ratings, bookmarks & theme' onPress={() => setPage('backup')} />",
-    )
-    change(
-        app_tsx,
-        "                {page === 'theme' && <ThemePage />}",
-        "                {page === 'theme' && <ThemePage />}\n                {page === 'backup' && <BackupPage />}",
-    )
+    if 'unified-settings' not in app_tsx.read_text(encoding='utf-8'):
+        change(
+            app_tsx,
+            "import { ThemePage } from './theme-page';",
+            "import { ThemePage } from './theme-page';\nimport { BackupPage } from './backup-page';",
+        )
+        change(
+            app_tsx,
+            "type Page = 'home' | 'extensions' | 'developer' | 'about' | 'ui-order' | 'theme';",
+            "type Page = 'home' | 'extensions' | 'developer' | 'about' | 'ui-order' | 'theme' | 'backup';",
+        )
+        change(
+            app_tsx,
+            "        if (page === 'theme') return 'Theme';",
+            "        if (page === 'theme') return 'Theme';\n        if (page === 'backup') return 'Backup & Restore';",
+        )
+        change(
+            app_tsx,
+            "                        <SettingsCategory icon={ICONS.developer} title='Developer' subtitle='Developer mode • Local extensions' onPress={() => setPage('developer')} />",
+            "                        <SettingsCategory icon={ICONS.developer} title='Developer' subtitle='Developer mode • Local extensions' onPress={() => setPage('developer')} />\n"
+            "                        <SettingsCategory icon={ICONS.extensions} title='Backup & Restore' subtitle='Export settings, ratings, bookmarks & theme' onPress={() => setPage('backup')} />",
+        )
+        change(
+            app_tsx,
+            "                {page === 'theme' && <ThemePage />}",
+            "                {page === 'theme' && <ThemePage />}\n                {page === 'backup' && <BackupPage />}",
+        )
+
 
     services_java = source / 'app/src/main/java/com/lenerd/spotifyplus/module/scripting/SpotifyServices.java'
     if services_java.exists():

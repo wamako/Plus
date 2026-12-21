@@ -78,6 +78,7 @@ public final class StorageBackupHelper {
         }
         if ("SpotifyPlus".equals(name)
                 || "SpotifyPlusGlass".equals(name)
+                || "SpotifyPlusLayout".equals(name)
                 || "SpotifyPlusAPI2".equals(name)
                 || "spotifyplus_elevated".equals(name)
                 || SUITE_SHARED_PREFS.equals(name)) {
@@ -172,6 +173,7 @@ public final class StorageBackupHelper {
             if (prefs.optJSONObject(prefName) == null) {
                 throw new IllegalArgumentException("Invalid preference map for store: " + prefName);
             }
+            if ("SpotifyPlusLayout".equals(prefName)) decodeLayoutBackup(prefs.getJSONObject(prefName));
         }
         if (root.has("theme") && root.opt("theme") != JSONObject.NULL && root.optJSONObject("theme") == null) {
             throw new IllegalArgumentException("Backup theme block must be a JSON object.");
@@ -184,6 +186,16 @@ public final class StorageBackupHelper {
         return root;
     }
 
+    private static com.lenerd46.spotifyplus.features.LayoutProfiles.Profile decodeLayoutBackup(JSONObject entries) throws Exception {
+        JSONObject profile = new JSONObject();
+        for (String key : new String[]{"schema_version","density","width"}) {
+            if (!entries.has(key)) continue;
+            Object value = decodePrefEntry(entries.get(key));
+            profile.put(key,value);
+        }
+        if (profile.length() == 0) return null;
+        return UnifiedSettingsBridge.layout(profile);
+    }
     private static JSONObject validateExtensionManagementState(JSONObject state) throws Exception {
         JSONObject normalized = new JSONObject();
         Iterator<String> ids = state.keys();
@@ -447,6 +459,7 @@ public final class StorageBackupHelper {
         names.add("spotifyplus_elevated");
         names.add("SpotifyPlus");
         names.add("SpotifyPlusGlass");
+        names.add("SpotifyPlusLayout");
         names.add("SpotifyPlusAPI2");
         File sharedPrefsDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
         File[] xmlFiles = sharedPrefsDir.listFiles();
@@ -571,6 +584,8 @@ public final class StorageBackupHelper {
         validateBackupObject(obj, extraIds);
 
         JSONObject sharedPrefs = obj.getJSONObject("sharedPrefs");
+        if (sharedPrefs.has("SpotifyPlusLayout") && !com.lenerd46.spotifyplus.features.LayoutPreferences.editable(context))
+            throw new IllegalStateException("Layout has a newer schema");
         int restoredStores = 0;
         int restoredKeys = 0;
         Iterator<String> prefNames = sharedPrefs.keys();
@@ -587,6 +602,13 @@ public final class StorageBackupHelper {
                 if (!com.lenerd46.spotifyplus.features.AppearanceController.restoreProfile(context,profile))
                     throw new IllegalStateException("Failed writing preferences for " + prefName);
                 restoredKeys+=profile.size();
+            } else if ("SpotifyPlusLayout".equals(prefName)) {
+                var profile = decodeLayoutBackup(entries);
+                if (profile != null) {
+                    if (!com.lenerd46.spotifyplus.features.LayoutPreferences.save(context,profile))
+                        throw new IllegalStateException("Layout has a newer schema or could not be saved");
+                    restoredKeys += 3;
+                }
             } else {
                 SharedPreferences.Editor editor = context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit();
                 Iterator<String> keys = entries.keys();

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="settings_theme_colors" />
+    <item type="id" name="settings_appearance" />
+    <item type="id" name="settings_extension_preferences" />
+    <item type="id" name="settings_ui_order" />
+    <item type="id" name="settings_developer" />
+    <item type="id" name="settings_backup" />
+    <item type="id" name="settings_child_toolbar" />
+</resources>

@@ -53,6 +53,10 @@ public final class AppearanceProfiles {
                     ThemeContrast.scrimAlpha(opaque, 0, 7) / 255f);
             return reducedTransparency ? opaque : fallback;
         }
+        // Settings stack above the drawer and other pages. Only their controls can be translucent.
+        public int settingsBackground(int base) {
+            return amoled ? 0xff000000 : ThemeContrast.over(base, surface(0xff141b1b));
+        }
         public int glassTintForContrast() {
             return (amoled || highContrast || reducedTransparency) ? 0 :
                     (tintAlpha<<24)|0xe4f6fd;

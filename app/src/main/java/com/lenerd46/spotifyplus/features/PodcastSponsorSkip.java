@@ -786,7 +786,7 @@ public final class PodcastSponsorSkip {
                 draftStart = draftEnd = -1;
             }
             boolean enabled = submissionPrefs().getBoolean("enabled", false);
-            actionsBox.addView(FeatureSheets.button(activity, enabled ? "Disable sharing segments" : "Enable sharing segments", () -> {
+            actionsBox.addView(SheetStyle.action(activity, enabled ? "Disable sharing segments" : "Enable sharing segments", () -> {
                 if (enabled) {
                     submissionPrefs().edit().putBoolean("enabled", false).apply();
                     renderLiveState();
@@ -799,48 +799,51 @@ public final class PodcastSponsorSkip {
                             renderLiveState();
                         }).show();
             }));
-            if (!submissionStatus.isEmpty()) actionsBox.addView(FeatureSheets.text(activity, submissionStatus, 13));
+            if (!submissionStatus.isEmpty()) actionsBox.addView(SheetStyle.text(activity, submissionStatus, 13));
             if (!enabled || submitting || snap.isAd || snap.durationMs <= 0) return;
-            actionsBox.addView(FeatureSheets.button(activity, draftStart < 0 ? "Mark start" :
+            actionsBox.addView(SheetStyle.action(activity, draftStart < 0 ? "Mark start" :
                     "Mark start again (" + PodcastSponsorSegments.formatTimestamp(draftStart) + ")", () -> {
                 draftStart = snap.livePositionMs(System.currentTimeMillis());
                 draftEnd = -1;
                 renderLiveState();
             }));
             if (draftStart >= 0) {
-                actionsBox.addView(FeatureSheets.button(activity, draftEnd < 0 ? "Mark end" :
+                actionsBox.addView(SheetStyle.action(activity, draftEnd < 0 ? "Mark end" :
                         "Mark end again (" + PodcastSponsorSegments.formatTimestamp(draftEnd) + ")", () -> {
                     draftEnd = snap.livePositionMs(System.currentTimeMillis());
                     renderLiveState();
                 }));
-                if (draftEnd > draftStart) actionsBox.addView(FeatureSheets.button(activity, "Review segment", () -> reviewSubmission(snap, false)));
+                if (draftEnd > draftStart) actionsBox.addView(SheetStyle.action(activity, "Review segment", () -> reviewSubmission(snap, false)));
             }
-            actionsBox.addView(FeatureSheets.button(activity, "Mark and review highlight", () -> reviewSubmission(snap, true)));
+            actionsBox.addView(SheetStyle.action(activity, "Mark and review highlight", () -> reviewSubmission(snap, true)));
         }
 
         Page(Activity a, LinearLayout root) {
             this.activity = a;
 
+            LinearLayout disclosure = SheetStyle.card(a);
             TextView badge = FeatureSheets.text(a,
                     "EXPERIMENTAL • Opt-in external lookup (sponsor.ajay.app)", 13);
-            badge.setTextColor(0xffffd479);
-            root.addView(badge);
+            SheetStyle.heading(badge);
+            SheetStyle.warning(badge);
+            disclosure.addView(badge);
 
             TextView privacy = FeatureSheets.text(a,
                     modString(R.string.sponsorblock_privacy_disclosure,
                             "Opt-in only. Sends only a 4-character SHA-256 hash prefix of podcast episode IDs with service=Spotify to sponsor.ajay.app. Never sends Spotify tokens, account identifiers, or music track IDs."),
                     13);
-            privacy.setTextColor(0xffc6cfde);
+            SheetStyle.cardText(privacy);
             privacy.setPadding(0, FeatureSheets.dp(a, 6), 0, FeatureSheets.dp(a, 10));
-            root.addView(privacy);
+            disclosure.addView(privacy);
+            root.addView(disclosure);
 
-            optInButton = FeatureSheets.button(a, "", () -> {
+            optInButton = SheetStyle.action(a, "", () -> {
                 setEnabled(!isEnabled());
                 render();
             });
             root.addView(optInButton);
 
-            dataSaverButton = FeatureSheets.button(a, "", () -> {
+            dataSaverButton = SheetStyle.choice(a, "", () -> {
                 SharedPreferences prefs = preferences;
                 if (prefs != null) {
                     prefs.edit().putBoolean(KEY_RESPECT_DATA_SAVER, !isRespectDataSaver()).apply();
@@ -853,27 +856,27 @@ public final class PodcastSponsorSkip {
                     modString(R.string.sponsorblock_auto_skip_gated_notice,
                             "Automatic skip remains gated off pending Spotify 9.2.0.2053 live seek validation on device and requires positive ±3s episode-duration evidence. Manual Skip and retryable Undo are available; for rows marked (duration unverified), check timestamps against dynamic-ad drift before skipping."),
                     13);
-            gateNotice.setTextColor(0xff9fb0c9);
+            SheetStyle.muted(gateNotice);
             gateNotice.setPadding(0, FeatureSheets.dp(a, 8), 0, FeatureSheets.dp(a, 8));
             root.addView(gateNotice);
 
-            root.addView(FeatureSheets.text(a, "Segment categories", 16));
+            root.addView(SheetStyle.section(a, "Segment categories"));
             categoriesBox = new LinearLayout(a);
             FeatureSheets.pillRow(root, categoriesBox);
 
-            episodeView = FeatureSheets.text(a, "", 15);
+            episodeView = SheetStyle.text(a, "", 15);
             episodeView.setPadding(0, FeatureSheets.dp(a, 10), 0, FeatureSheets.dp(a, 4));
             root.addView(episodeView);
 
             statusView = FeatureSheets.text(a, "", 13);
-            statusView.setTextColor(0xffb7bece);
+            SheetStyle.muted(statusView);
             statusView.setPadding(0, 0, 0, FeatureSheets.dp(a, 8));
             root.addView(statusView);
 
             actionsBox = FeatureSheets.column(a);
             root.addView(actionsBox);
 
-            root.addView(FeatureSheets.text(a, "Episode segments", 16));
+            root.addView(SheetStyle.section(a, "Episode segments"));
             segmentsBox = FeatureSheets.column(a);
             root.addView(segmentsBox);
 
@@ -904,9 +907,8 @@ public final class PodcastSponsorSkip {
             optInButton.setText(enabled
                     ? "Podcast SponsorBlock: Enabled (Tap to disable)"
                     : "Enable Podcast SponsorBlock (Accept privacy notice)");
-            optInButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                    enabled ? 0xff23634f : 0xff293142));
-
+            optInButton.setSelected(enabled);
+            SheetStyle.select(dataSaverButton, isRespectDataSaver());
             dataSaverButton.setText("Respect Android Data Saver: " + (isRespectDataSaver() ? "On" : "Off"));
 
             categoriesBox.removeAllViews();
@@ -914,7 +916,7 @@ public final class PodcastSponsorSkip {
             for (String cat : PodcastSponsorSegments.ALL_CATEGORIES) {
                 if ("poi_highlight".equals(cat)) continue;
                 boolean active = activeCats.contains(cat);
-                Button pill = FeatureSheets.button(activity, active ? (cat + " ✓") : cat, () -> {
+                Button pill = SheetStyle.choice(activity, active ? (cat + " ✓") : cat, () -> {
                     Set<String> updated = new LinkedHashSet<>(selectedCategories());
                     if (updated.contains(cat) && updated.size() > 1) {
                         updated.remove(cat);
@@ -924,8 +926,7 @@ public final class PodcastSponsorSkip {
                     saveSelectedCategories(updated);
                     render();
                 });
-                pill.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                        active ? 0xff23634f : 0xff293142));
+                SheetStyle.select(pill, active);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
                 lp.setMarginEnd(FeatureSheets.dp(activity, 6));
                 categoriesBox.addView(pill, lp);
@@ -942,7 +943,7 @@ public final class PodcastSponsorSkip {
             if (snap == null) {
                 episodeView.setText("Current playback: Not playing a podcast episode");
                 statusView.setText("Status: " + lastDiagnostic);
-                segmentsBox.addView(FeatureSheets.text(activity,
+                segmentsBox.addView(SheetStyle.text(activity,
                         "Start playing any Spotify podcast episode to inspect or manually skip SponsorBlock segments.", 14));
                 return;
             }
@@ -957,7 +958,7 @@ public final class PodcastSponsorSkip {
                     + (snap.durationMs > 0L ? (" / " + PodcastSponsorSegments.formatTimestamp(snap.durationMs)) : ""));
             statusView.setText("Status: " + lastDiagnostic);
 
-            actionsBox.addView(FeatureSheets.button(activity, "Check episode segments now", () -> {
+            actionsBox.addView(SheetStyle.action(activity, "Check episode segments now", () -> {
                 maybeFetchEpisodeSegments(snap.episodeId, true);
                 renderLiveState();
             }));
@@ -969,17 +970,18 @@ public final class PodcastSponsorSkip {
                 String undoLabel = COORDINATOR.hasPendingUndo()
                         ? "Undoing skip… (awaiting playhead confirmation)"
                         : ((lastSkip.segment.isHighlight() ? "Undo highlight jump (return to " : "Undo last skip (return to ") + PodcastSponsorSegments.formatTimestamp(lastSkip.fromPositionMs) + ")");
-                Button undoBtn = FeatureSheets.button(activity, undoLabel, () -> {
+                Button undoBtn = SheetStyle.action(activity, undoLabel, () -> {
                     performUndo();
                     renderLiveState();
                 });
                 undoBtn.setEnabled(!COORDINATOR.hasPendingUndo());
+                undoBtn.setAlpha(undoBtn.isEnabled() ? 1f : .5f);
                 actionsBox.addView(undoBtn);
             }
 
             Optional<List<PodcastSponsorSegments.Segment>> cached = CACHE.getSegments(snap.episodeId, nowMs);
             if (!cached.isPresent()) {
-                segmentsBox.addView(FeatureSheets.text(activity,
+                segmentsBox.addView(SheetStyle.text(activity,
                         isEnabled()
                                 ? "No cached segments yet. Tap “Check episode segments now” to query SponsorBlock."
                                 : "Enable Podcast SponsorBlock above to look up segments for this episode.",
@@ -991,7 +993,7 @@ public final class PodcastSponsorSkip {
                     cached.get(), snap.durationMs, selectedCategories()
             );
             if (usable.isEmpty()) {
-                segmentsBox.addView(FeatureSheets.text(activity,
+                segmentsBox.addView(SheetStyle.text(activity,
                         cached.get().isEmpty()
                                 ? "SponsorBlock has no community segments for this episode yet (HTTP 404 or 0 results). Skip and Jump appear when usable segments exist. Undo appears after Spotify confirms a Skip or Jump."
                                 : "Segments exist, but none match your enabled categories or ±3s episode-duration tolerance.",
@@ -1004,7 +1006,7 @@ public final class PodcastSponsorSkip {
             );
             if (activeNow.isPresent()) {
                 PodcastSponsorSegments.SkipDecision decision = activeNow.get();
-                Button skipActive = FeatureSheets.button(activity,
+                Button skipActive = SheetStyle.primary(activity,
                         COORDINATOR.hasPendingSkip()
                                 ? "Seeking… (awaiting playhead confirmation)"
                                 : ("Skip active " + decision.segment.category + " -> "
@@ -1014,19 +1016,20 @@ public final class PodcastSponsorSkip {
                             renderLiveState();
                         });
                 skipActive.setEnabled(!COORDINATOR.hasPendingSkip());
-                skipActive.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff23634f));
+                skipActive.setAlpha(skipActive.isEnabled() ? 1f : .5f);
                 actionsBox.addView(skipActive);
             }
 
             Set<String> suppressed = COORDINATOR.suppressedKeys();
             for (PodcastSponsorSegments.Segment seg : usable) {
-                LinearLayout row = new LinearLayout(activity);
-                row.setPadding(0, FeatureSheets.dp(activity, 4), 0, FeatureSheets.dp(activity, 4));
+                LinearLayout row = SheetStyle.card(activity);
                 boolean isSuppressed = suppressed.contains(seg.key());
                 String label = seg.summary() + (isSuppressed ? " (suppressed until exit)" : "");
-                TextView desc = FeatureSheets.text(activity, label, 14);
-                row.addView(desc, new LinearLayout.LayoutParams(0, -2, 1));
-                row.addView(FeatureSheets.button(activity,
+                TextView desc = FeatureSheets.text(activity, label, 15);
+                SheetStyle.cardText(desc);
+                desc.setPadding(0, 0, 0, FeatureSheets.dp(activity, LayoutUi.spacing(activity).gapDp()));
+                row.addView(desc);
+                row.addView(SheetStyle.action(activity,
                         seg.isHighlight() ? "Jump to Highlight" : "Skip to " + PodcastSponsorSegments.formatTimestamp(seg.endMs),
                         () -> {
                             long currentPos = snap.livePositionMs(System.currentTimeMillis());

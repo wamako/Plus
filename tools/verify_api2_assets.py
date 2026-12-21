@@ -89,6 +89,16 @@ def verify(path, abi='arm64-v8a'):
             assert data[:5]==b'\x7fELF\x02' and struct.unpack_from('<H',data,18)[0]==(183 if abi=='arm64-v8a' else 62), f'Invalid {abi} runtime binary: {name}'
         for name in ['assets/nodejs/host.js','assets/nodejs/elevated/marketplace/index.js','assets/nodejs/elevated/settings/index.js']:
             assert len(apk.read(name))>100, f'Missing runtime entry: {name}'
+        settings_bundle = apk.read('assets/nodejs/elevated/settings/index.js')
+        for marker in (b'@unified/native-child', b'Extension settings', b'Backup', b'plus:card'):
+            assert marker in settings_bundle, f'Missing unified settings marker: {marker}'
+        marketplace = apk.read('assets/nodejs/elevated/marketplace/index.js')
+        for marker in (b'plus:page', b'plus:header', b'plus:card'):
+            assert marker in marketplace, f'Missing Marketplace style role: {marker}'
+        for script in ('bookmarksplus', 'genres', 'listeningstats', 'playlistplus', 'sortplay', 'shuffleplus'):
+            bundle = apk.read(f'assets/api2-extensions/local-suite/com.wamako.{script}/index.js')
+            for marker in (b'plus:page', b'plus:header', b'plus:action'):
+                assert marker in bundle, f'Missing {script} style role: {marker}'
         for name in ['marketplace','settings']:
             base='assets/nodejs/elevated/'+name+'/'
             metadata=json.loads(apk.read(base+'manifest.json'))

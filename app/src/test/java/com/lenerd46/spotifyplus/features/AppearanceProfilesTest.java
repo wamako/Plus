@@ -14,6 +14,14 @@ public class AppearanceProfilesTest {
         return resolve(prefs, SystemAccessibilityState.DEFAULT);
     }
 
+    @Test public void settingsAlwaysCoverThePreviousPage() {
+        var normal = resolveV1(Map.of());
+        assertEquals(0xff141b1b, normal.settingsBackground(0));
+        assertEquals(0xff123456, normal.settingsBackground(0xff123456));
+        assertEquals(0xff, normal.settingsBackground(0x80445566) >>> 24);
+        assertEquals(0xff000000, resolveV1(Map.of("amoled_enabled", true)).settingsBackground(0));
+    }
+
     @Test public void presetBudgetsAndFreshInstall() {
         var balanced = resolve(Map.of(), SystemAccessibilityState.DEFAULT);
         assertEquals(Preset.BALANCED, balanced.preset());

@@ -34,6 +34,8 @@
     <!--    </style>-->
 
     <color name="spotifyplus_background">#141414</color>
+    <color name="unified_settings_background">#141B1B</color>
+    <color name="unified_settings_toolbar">#202B27</color>
     <color name="spotifyplus_black">#121212</color>
     <color name="spotifyplus_surface">#181818</color>
     <color name="spotifyplus_surfaceVariant">#1F1F1F</color>

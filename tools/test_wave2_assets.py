@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 import apply_wave2_updates
+import apply_unified_settings
 import prepare_api2
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,51 @@ class Wave2AssetTests(unittest.TestCase):
             self.assertIn("Replacing older duplicate script", first["app/src/main/assets/nodejs-src/loader/script-loader.ts"])
             self.assertIn("compareScriptVersions", first["app/src/main/assets/nodejs-src/loader/script-loader.ts"])
             self.assertIn("BackupPage", first["scripts/settings/src/app.tsx"])
+
+    def test_unified_settings_patch_is_idempotent(self):
+        src = ROOT / "app/api2-source"
+        if not src.exists():
+            self.skipTest("app/api2-source not unpacked")
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            settings = "scripts/settings/src/"
+            hook = "app/src/main/java/com/lenerd/spotifyplus/module/hooks/StorageHook.java"
+            files = [settings + name for name in ("app.tsx", "settings-components.tsx", "backup-page.tsx", "theme-page.tsx")] + [hook]
+            for rel in files:
+                dst = copy / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src / rel, dst)
+            apply_unified_settings.apply(copy)
+            generated = files + [settings + "unified-settings.tsx", settings + "settings-palette.ts"]
+            first = {rel: (copy / rel).read_bytes() for rel in generated}
+            apply_unified_settings.apply(copy)
+            for rel in generated:
+                self.assertEqual(first[rel], (copy / rel).read_bytes(), rel)
+            self.assertIn(b"NATIVE_CHILD_APP", first[settings + "app.tsx"])
+            self.assertIn(b"@unified/native-child", first[settings + "app.tsx"])
+            for name in ("app.tsx", "settings-components.tsx", "theme-page.tsx", "backup-page.tsx"):
+                self.assertIn(b'tag="plus:card"', first[settings + name], name)
+            controls = first[settings + "settings-components.tsx"]
+            self.assertNotIn(b'plus:card', controls.split(b'const SmallButton =')[1].split(b'const OptionRow =')[0].split(b');', 1)[0])
+            self.assertIn(b'backgroundColor: draft.colors.background', first[settings + "theme-page.tsx"])
+            self.assertNotIn(b"SETTINGS_GROUPS:", first[settings + "app.tsx"])
+            self.assertIn(b"com.lenerd.settings", first[hook])
+            self.assertIn(b"@unified/", first[hook])
+
+    def test_marketplace_glass_patch_is_idempotent(self):
+        source = ROOT / "app/api2-source/scripts/marketplace/src/app.tsx"
+        if not source.exists():
+            self.skipTest("Marketplace not unpacked")
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app.tsx"
+            shutil.copy2(source, app)
+            apply_unified_settings.patch_marketplace(app)
+            first = app.read_bytes()
+            apply_unified_settings.patch_marketplace(app)
+            self.assertEqual(first, app.read_bytes())
+            self.assertEqual(first.count(b'tag="plus:page"'), 5)
+            self.assertIn(b'tag="plus:header"', first)
+            self.assertIn(b'tag="plus:card"', first)
 
     def test_bundled_playnext_and_local_suite_assets_if_prepared(self):
         ext_root = ROOT / "app/api2-assets/api2-extensions"

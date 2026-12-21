@@ -5,6 +5,8 @@ import android.content.*;
 import android.os.*;
 import android.util.Log;
 import com.lenerd46.spotifyplus.References;
+import com.lenerd46.spotifyplus.features.FeatureSheets;
+import com.lenerd46.spotifyplus.features.SheetStyle;
 import com.lenerd.spotifyplus.module.Utils;
 import com.lenerd.spotifyplus.module.hooks.*;
 import com.lenerd.spotifyplus.module.scripting.*;
@@ -19,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase4-item26-credits-scan-0.6.0";
+    private static final String SUITE_SEED_REV = "unified-extension-chrome-1";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();
@@ -146,12 +148,26 @@ public final class Api2Runtime {
         }catch(Throwable e){starting.set(false);startFailed(e);}
     }
     public static void showFailure(){
-        com.lenerd46.spotifyplus.features.FeatureSheets.show("Extension startup",root->{
+        com.lenerd46.spotifyplus.features.FeatureSheets.showAdaptive("Extension startup",root->{
             Activity a=References.currentActivity;
             String report="Spotify Plus "+com.lenerd46.spotifyplus.BuildConfig.VERSION_NAME+"\nSpotify "+Utils.spotifyVersion+"\nAndroid "+Build.VERSION.RELEASE+" (API "+Build.VERSION.SDK_INT+")\n"+(failure.isEmpty()?"The extension host has not initialized.":failure);
-            root.addView(com.lenerd46.spotifyplus.features.FeatureSheets.text(a,"Extensions did not start. Copy these details if restarting Spotify does not resolve it.",16));
-            root.addView(com.lenerd46.spotifyplus.features.FeatureSheets.text(a,report,14));
-            root.addView(com.lenerd46.spotifyplus.features.FeatureSheets.button(a,"Copy startup details",()->{
+            var card = SheetStyle.card(a);
+            var heading = FeatureSheets.text(a, "Extensions did not start.", 21);
+            heading.setTypeface(null, android.graphics.Typeface.BOLD);
+            SheetStyle.cardText(heading);
+            card.addView(heading);
+            var explanation = FeatureSheets.text(a, "Copy these details if restarting Spotify does not resolve it.", 16);
+            SheetStyle.cardText(explanation);
+            card.addView(explanation);
+            var details = FeatureSheets.text(a, report, 14);
+            int pad = FeatureSheets.dp(a, 14);
+            details.setPadding(pad, pad, pad, pad);
+            SheetStyle.report(details);
+            var params = new android.widget.LinearLayout.LayoutParams(-1, -2);
+            params.topMargin = pad;
+            card.addView(details, params);
+            root.addView(card);
+            root.addView(SheetStyle.action(a,"Copy startup details",()->{
                 android.content.ClipboardManager clipboard=(android.content.ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Spotify Plus startup",report));
                 com.lenerd46.spotifyplus.features.FeatureSheets.toast("Startup details copied");

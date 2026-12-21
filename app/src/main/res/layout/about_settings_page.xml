@@ -6,7 +6,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fitsSystemWindows="true"
-        android:background="@color/spotifyplus_background">
+        android:background="@color/unified_settings_background">
 
         <!-- App bar with collapsing header -->
         <com.google.android.material.appbar.AppBarLayout
@@ -19,7 +19,7 @@
                         android:id="@+id/about_toolbar"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
-                        android:background="#272727"
+                        android:background="@color/unified_settings_toolbar"
                         android:gravity="center"
                         app:titleCentered="true"
                         app:title="About"
@@ -27,17 +27,18 @@
                         app:navigationIcon="?attr/homeAsUpIndicator" />
         </com.google.android.material.appbar.AppBarLayout>
 
-        <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        <androidx.core.widget.NestedScrollView android:layout_width="match_parent" android:layout_height="match_parent"
+                android:fillViewport="true"
                 android:paddingTop="16dp" android:paddingStart="16dp"
                 android:clickable="true" android:focusable="true"
                 app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
                 <LinearLayout android:layout_width="match_parent"
-                        android:layout_height="match_parent"
+                        android:layout_height="wrap_content"
                         android:orientation="vertical">
 
                         <LinearLayout android:layout_width="match_parent"
-                                android:layout_height="56dp" android:orientation="horizontal">
+                                android:layout_height="wrap_content" android:minHeight="56dp" android:orientation="horizontal">
                                 <LinearLayout
                                         android:layout_width="0dp"
                                         android:layout_height="wrap_content"
@@ -60,6 +61,13 @@
                                         android:layout_gravity="center_vertical" />
                         </LinearLayout>
 
+                        <com.google.android.material.button.MaterialButton
+                                android:id="@+id/open_extension_runtime_info"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="48dp"
+                                android:text="Extension runtime information" />
+
                         <TextView android:id="@+id/compatibility_report_summary"
                                 android:layout_width="match_parent" android:layout_height="wrap_content"
                                 android:layout_marginEnd="16dp" android:paddingVertical="12dp"
@@ -72,7 +80,7 @@
                                 android:text="@string/copy_compatibility_report" />
 
                         <LinearLayout android:layout_width="match_parent"
-                                android:layout_height="56dp" android:orientation="horizontal">
+                                android:layout_height="wrap_content" android:minHeight="56dp" android:orientation="horizontal">
                                 <LinearLayout
                                         android:layout_width="0dp"
                                         android:layout_height="wrap_content"
@@ -99,7 +107,7 @@
                         </LinearLayout>
 
                         <LinearLayout android:layout_width="match_parent"
-                                android:layout_height="56dp" android:orientation="horizontal">
+                                android:layout_height="wrap_content" android:minHeight="56dp" android:orientation="horizontal">
                                 <LinearLayout
                                         android:layout_width="0dp"
                                         android:layout_height="wrap_content"
@@ -126,7 +134,7 @@
                         </LinearLayout>
 
                         <LinearLayout android:layout_width="match_parent"
-                                android:layout_height="56dp" android:orientation="horizontal">
+                                android:layout_height="wrap_content" android:minHeight="56dp" android:orientation="horizontal">
                                 <LinearLayout
                                         android:layout_width="0dp"
                                         android:layout_height="wrap_content"
@@ -156,5 +164,5 @@
                         android:id="@+id/translate_button" android:layout_width="wrap_content"
                         android:layout_height="wrap_content" android:text="Translate!" />-->
                 </LinearLayout>
-        </FrameLayout>
+        </androidx.core.widget.NestedScrollView>
 </com.google.android.material.circularreveal.coordinatorlayout.CircularRevealCoordinatorLayout>

@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -83,7 +82,7 @@ public final class TrackCreditsSheet {
         };
 
         References.registerPlayerStateListener(listener);
-        Dialog dialog = FeatureSheets.show(
+        Dialog dialog = FeatureSheets.showAdaptive(
                 stringOr(R.string.song_credits_title, "Song Credits"),
                 root -> buildSheetContent(activity, root, session, views, trackUri, trackTitle, trackArtist),
                 () -> {
@@ -110,12 +109,12 @@ public final class TrackCreditsSheet {
         metaRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout metaText = FeatureSheets.column(activity);
 
-        views.trackTitleView = FeatureSheets.text(activity, nonBlankOr(trackTitle, trackUri), 18);
-        views.trackTitleView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        views.trackTitleView = SheetStyle.text(activity, nonBlankOr(trackTitle, trackUri), 22);
+        SheetStyle.heading(views.trackTitleView);
         metaText.addView(views.trackTitleView);
 
         views.trackArtistView = FeatureSheets.text(activity, trackArtist == null ? "" : trackArtist.trim(), 14);
-        views.trackArtistView.setTextColor(0xffbec5d3);
+        SheetStyle.muted(views.trackArtistView);
         views.trackArtistView.setVisibility(
                 views.trackArtistView.getText().length() > 0 ? View.VISIBLE : View.GONE
         );
@@ -124,18 +123,13 @@ public final class TrackCreditsSheet {
 
         views.cacheBadge = FeatureSheets.text(activity, "Cached", 11);
         views.cacheBadge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        views.cacheBadge.setTextColor(0xffd7e3fc);
+        SheetStyle.notice(views.cacheBadge, views.cacheBadge);
         views.cacheBadge.setPadding(
                 FeatureSheets.dp(activity, 10),
                 FeatureSheets.dp(activity, 4),
                 FeatureSheets.dp(activity, 10),
                 FeatureSheets.dp(activity, 4)
         );
-        GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setColor(0x443b82f6);
-        badgeBg.setCornerRadius(FeatureSheets.dp(activity, 12));
-        badgeBg.setStroke(FeatureSheets.dp(activity, 1), 0x8860a5fa);
-        views.cacheBadge.setBackground(badgeBg);
         views.cacheBadge.setVisibility(View.GONE);
         metaRow.addView(views.cacheBadge);
 
@@ -176,12 +170,7 @@ public final class TrackCreditsSheet {
             long bannerRevision
     ) {
         views.banner.removeAllViews();
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x443a4158);
-        bg.setCornerRadius(FeatureSheets.dp(activity, 14));
-        bg.setStroke(FeatureSheets.dp(activity, 1), 0xff727b91);
-        views.banner.setBackground(bg);
-        int pad = FeatureSheets.dp(activity, 12);
+        int pad = FeatureSheets.dp(activity, LayoutUi.spacing(activity).paddingDp());
         views.banner.setPadding(pad, pad, pad, pad);
 
         TextView notice = FeatureSheets.text(
@@ -189,10 +178,11 @@ public final class TrackCreditsSheet {
                 stringOr(R.string.song_credits_track_changed, "Playback moved to another song."),
                 14
         );
+        SheetStyle.notice(views.banner, notice);
         views.banner.addView(notice);
 
         if (TrackCredits.isValidTrackUri(nextTrack.uri)) {
-            Button loadButton = FeatureSheets.button(
+            Button loadButton = SheetStyle.action(
                     activity,
                     stringOr(R.string.song_credits_load_current, "Load current song"),
                     () -> {
@@ -219,7 +209,7 @@ public final class TrackCreditsSheet {
                     }
             );
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             );
             lp.topMargin = FeatureSheets.dp(activity, 8);
             views.banner.addView(loadButton, lp);
@@ -247,7 +237,7 @@ public final class TrackCreditsSheet {
                 stringOr(R.string.song_credits_loading, "Loading song credits…"),
                 15
         );
-        loading.setTextColor(0xffbec5d3);
+        SheetStyle.muted(loading);
         loading.setPadding(0, FeatureSheets.dp(activity, 12), 0, FeatureSheets.dp(activity, 12));
         views.content.addView(loading);
 
@@ -332,11 +322,12 @@ public final class TrackCreditsSheet {
             TrackCredits.CreditsData data
     ) {
         for (TrackCredits.RoleGroup group : data.roleGroups) {
-            LinearLayout card = createCard(activity);
+            LinearLayout card = SheetStyle.card(activity);
 
             TextView heading = FeatureSheets.text(activity, group.title, 13);
-            heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            heading.setTextColor(0xffb8c4d9);
+            SheetStyle.heading(heading);
+            heading.setAllCaps(true);
+            SheetStyle.cardText(heading);
             LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             );
@@ -347,30 +338,35 @@ public final class TrackCreditsSheet {
                 String displayName = contributor.subroles.isEmpty()
                         ? contributor.name
                         : contributor.name + " · " + String.join(", ", contributor.subroles);
-                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                );
-                rowParams.bottomMargin = FeatureSheets.dp(activity, 6);
-
+                if (card.getChildCount() > 1) {
+                    View divider = new View(activity);
+                    divider.setBackgroundColor(0x337e9590);
+                    card.addView(divider, new LinearLayout.LayoutParams(-1, FeatureSheets.dp(activity, 1)));
+                }
                 if (TrackCredits.resolveNavigableArtistUri(contributor) != null) {
-                    Button linkButton = FeatureSheets.button(
-                            activity,
-                            displayName + "  ›",
-                            () -> handleArtistNavigation(activity, session, contributor)
-                    );
-                    linkButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                    card.addView(linkButton, rowParams);
+                    Button link = LayoutUi.button(activity, displayName,
+                            () -> handleArtistNavigation(activity, session, contributor));
+                    link.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    link.setBackground(new android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(0x33ffffff), null,
+                            LayoutUi.surface(activity, 0xffffffff, 0xffffffff, 10)));
+                    link.setPaddingRelative(0, 0, FeatureSheets.dp(activity, 24), 0);
+                    link.setTextSize(15);
+                    SheetStyle.cardText(link);
+                    android.widget.FrameLayout row = new android.widget.FrameLayout(activity);
+                    row.addView(link, new android.widget.FrameLayout.LayoutParams(-1, -2));
+                    TextView arrow = FeatureSheets.text(activity, "›", 22);
+                    arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    SheetStyle.cardText(arrow);
+                    row.addView(arrow, new android.widget.FrameLayout.LayoutParams(-2, -2,
+                            Gravity.END | Gravity.CENTER_VERTICAL));
+                    card.addView(row);
                 } else {
                     TextView plainRow = FeatureSheets.text(activity, displayName, 15);
-                    plainRow.setClickable(false);
-                    plainRow.setFocusable(false);
-                    plainRow.setPadding(
-                            FeatureSheets.dp(activity, 4),
-                            FeatureSheets.dp(activity, 6),
-                            FeatureSheets.dp(activity, 4),
-                            FeatureSheets.dp(activity, 6)
-                    );
-                    card.addView(plainRow, rowParams);
+                    plainRow.setGravity(Gravity.CENTER_VERTICAL);
+                    plainRow.setMinHeight(FeatureSheets.dp(activity, LayoutUi.spacing(activity).targetDp()));
+                    SheetStyle.cardText(plainRow);
+                    card.addView(plainRow);
                 }
             }
             views.content.addView(card);
@@ -382,7 +378,7 @@ public final class TrackCreditsSheet {
                     "Source: " + String.join(", ", data.sources),
                     12
             );
-            sourcesView.setTextColor(0xff9ba4b5);
+            SheetStyle.muted(sourcesView);
             LinearLayout.LayoutParams sourceParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             );
@@ -391,13 +387,13 @@ public final class TrackCreditsSheet {
             views.content.addView(sourcesView, sourceParams);
         }
 
-        Button refreshButton = FeatureSheets.button(
+        Button refreshButton = SheetStyle.action(
                 activity,
                 stringOr(R.string.song_credits_refresh, "Refresh"),
                 () -> startLoad(activity, session, views, recordingUri, true)
         );
         LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
         refreshParams.topMargin = FeatureSheets.dp(activity, 4);
         views.content.addView(refreshButton, refreshParams);
@@ -412,13 +408,14 @@ public final class TrackCreditsSheet {
             String detail,
             String actionLabel
     ) {
-        LinearLayout card = createCard(activity);
+        LinearLayout card = SheetStyle.card(activity);
         TextView messageView = FeatureSheets.text(activity, message, 15);
+        SheetStyle.cardText(messageView);
         card.addView(messageView);
 
         if (detail != null && !detail.isEmpty()) {
             TextView detailView = FeatureSheets.text(activity, detail, 12);
-            detailView.setTextColor(0xff9ba4b5);
+            SheetStyle.cardText(detailView);
             LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             );
@@ -426,13 +423,13 @@ public final class TrackCreditsSheet {
             card.addView(detailView, detailParams);
         }
 
-        Button actionButton = FeatureSheets.button(
+        Button actionButton = SheetStyle.action(
                 activity,
                 actionLabel,
                 () -> startLoad(activity, session, views, recordingUri, true)
         );
         LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
         buttonParams.topMargin = FeatureSheets.dp(activity, 12);
         card.addView(actionButton, buttonParams);
@@ -440,21 +437,7 @@ public final class TrackCreditsSheet {
         views.content.addView(card);
     }
 
-    private static LinearLayout createCard(Activity activity) {
-        LinearLayout card = FeatureSheets.column(activity);
-        int pad = FeatureSheets.dp(activity, 12);
-        card.setPadding(pad, pad, pad, pad);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x332d3449);
-        bg.setCornerRadius(FeatureSheets.dp(activity, 14));
-        card.setBackground(bg);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        params.bottomMargin = FeatureSheets.dp(activity, 10);
-        card.setLayoutParams(params);
-        return card;
-    }
+
 
     private static void handleArtistNavigation(
             Activity activity,

@@ -6,7 +6,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fitsSystemWindows="true"
-        android:background="@color/spotifyplus_background">
+        android:background="@color/unified_settings_background">
 
     <!-- App bar with collapsing header -->
     <com.google.android.material.appbar.AppBarLayout
@@ -19,7 +19,7 @@
                 android:id="@+id/toolbar"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="#272727"
+                android:background="@color/unified_settings_toolbar"
                 android:gravity="center"
                 app:titleCentered="true"
                 app:title="Spotify Plus Settings"
@@ -27,16 +27,17 @@
                 app:navigationIcon="?attr/homeAsUpIndicator"/>
     </com.google.android.material.appbar.AppBarLayout>
 
-    <FrameLayout
+    <androidx.core.widget.NestedScrollView
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:fillViewport="true"
             app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        <LinearLayout android:id="@+id/unified_settings_content" android:layout_width="match_parent" android:layout_height="wrap_content"
                       android:orientation="vertical" android:paddingHorizontal="6dp">
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_general">
 
@@ -58,7 +59,8 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_lyrics">
 
@@ -81,7 +83,8 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_theme">
 
@@ -104,7 +107,25 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="6dp"
+                          android:orientation="horizontal" android:clickable="true" android:focusable="true"
+                          android:background="@drawable/row_click_bg" android:id="@+id/settings_layout">
+                <ImageView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                           android:layout_gravity="center" android:paddingStart="6dp"
+                           android:importantForAccessibility="no" android:src="@drawable/reorder"/>
+                <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                              android:orientation="vertical" android:layout_gravity="center_vertical"
+                              android:paddingStart="8dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:text="@string/layout_header" style="@style/TextAppearance.Material3.TitleMedium"/>
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              style="@style/TextAppearance.Material3.BodySmall"
+                              android:text="@string/layout_subtitle" android:textColor="?attr/colorOnSurfaceVariant"/>
+                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_experimental">
 
@@ -127,7 +148,8 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_extensions">
 
@@ -172,7 +194,8 @@
 <!--                </LinearLayout>-->
 <!--            </LinearLayout>-->
 
-            <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:minHeight="56dp" android:paddingVertical="4dp"
                           android:orientation="horizontal" android:clickable="true" android:focusable="true"
                           android:background="@drawable/row_click_bg" android:id="@+id/settings_about">
 
@@ -195,6 +218,6 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-    </FrameLayout>
+    </androidx.core.widget.NestedScrollView>
 
 </com.google.android.material.circularreveal.coordinatorlayout.CircularRevealCoordinatorLayout>

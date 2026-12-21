@@ -201,6 +201,15 @@ public class ThemeHook extends SpotifyHook {
         return appearance().amoled() ? ensureContrast(accent, effectiveBase(), Color.WHITE, 3.0) : usesAnimatedBackground() ? ensureContrast(accent, 0xFF666666, Color.WHITE, 3.0) : accent;
     }
     private static int onAccentColor() { return appearance().highContrast()?0xff000000:usesAnimatedBackground() || appearance().amoled() ? bestTextColor(accentColor()) : themeColor(ON_ACCENT,0xff000000); }
+    /** Shared palette for Plus-owned settings surfaces, using the active custom/automatic theme. */
+    public static int[] settingsPalette() {
+        var profile = appearance();
+        int background = profile.settingsBackground(themeEnabled ? baseBackground() : Color.TRANSPARENT);
+        int surface = ThemeContrast.over(themeEnabled ? surfaceColor() : profile.surface(0xff202b27), background);
+        int text = themeEnabled ? textColor() : 0xfff5f7f5;
+        int accent = profile.highContrastAccent(themeEnabled ? accentColor() : 0xff1ed760, surface);
+        return new int[]{background, surface, text, accent};
+    }
     private static int navigationFade() { return usesAnimatedBackground() ? appearance().surface(AnimatedThemePalette.NAVIGATION) : baseBackground(); }
 
     public static void setAnimatedBackgroundEnabled(boolean enabled, ClassLoader classLoader) {

@@ -6,7 +6,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fitsSystemWindows="true"
-        android:background="@color/spotifyplus_background">
+        android:background="@color/unified_settings_background">
 
         <!-- App bar with collapsing header -->
         <com.google.android.material.appbar.AppBarLayout
@@ -19,7 +19,7 @@
                         android:id="@+id/lyrics_toolbar"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
-                        android:background="#272727"
+                        android:background="@color/unified_settings_toolbar"
                         android:gravity="center"
                         app:titleCentered="true"
                         app:title="Beautiful Lyrics"

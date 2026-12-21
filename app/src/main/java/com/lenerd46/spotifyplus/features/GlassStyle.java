@@ -45,6 +45,8 @@ public final class GlassStyle {
     }
 
     private static String category(View view) {
+        String explicit = GlassTargets.taggedCategory(view.getTag());
+        if (explicit != null) return explicit;
         return GlassTargets.category(view.getClass().getName(), resourceName(view), view.isClickable());
     }
 
@@ -75,7 +77,7 @@ public final class GlassStyle {
         }
         view.setBackgroundTintList(null);
         if(view.getBackground() instanceof Surface surface && surface.config.equals(config))return;
-        float radius=FeatureSheets.dp(view.getContext(),category.equals("headers")?20:40);
+        float radius=FeatureSheets.dp(view.getContext(),category.equals("headers") || "plus:card".equals(view.getTag()) ? 20 : 40);
         int left=view.getPaddingLeft(),top=view.getPaddingTop(),right=view.getPaddingRight(),bottom=view.getPaddingBottom();
         if (old.decoration!=null) old.decoration.release();
         else if (view.getBackground() instanceof Surface previous) previous.release();

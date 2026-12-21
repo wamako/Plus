@@ -107,7 +107,7 @@ public final class AppearanceSettings {
         }
 
         private Button button(String label, Runnable action) {
-            Button button = FeatureSheets.button(context, label, action);
+            Button button = LayoutUi.button(context, label, action);
             button.setMinHeight(FeatureSheets.dp(context,48));
             button.setMinimumHeight(FeatureSheets.dp(context,48));
             button.setMaxLines(Integer.MAX_VALUE);
@@ -271,12 +271,24 @@ public final class AppearanceSettings {
             body.addView(button("Reset "+label.toLowerCase(java.util.Locale.ROOT),()->{set(key,null); rebuild();}));
         }
 
+        private void recolorLabels(View view, int background, int foreground, double ratio) {
+            if (view == sample) return;
+            if (view instanceof TextView text && !(text instanceof Button)) {
+                text.setTextColor(com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(foreground, background, Color.WHITE, ratio));
+            } else if (view instanceof android.view.ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) recolorLabels(group.getChildAt(i), background, foreground, ratio);
+            }
+        }
+
         private void drawSample() {
             if (sample == null) return;
             ResolvedAppearanceConfig config = AppearanceController.getActiveConfig();
             int base = config.surface(config.amoled()?0xff000000:0xff222830);
-            body.setBackgroundColor(config.amoled()?0xff000000:0x00000000);
-            footer.setBackgroundColor(config.amoled()?0xff000000:0xff171f24);
+            int[] palette = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
+            body.setBackgroundColor(palette[0]);
+            footer.setBackgroundColor(palette[1]);
+            recolorLabels(body,palette[0],palette[2],config.highContrast()?7:4.5);
+            recolorLabels(footer,palette[1],palette[2],config.highContrast()?7:4.5);
             String detail=config.glassEnabled()
                     ? config.captureEnabled()?"Blur "+config.blurPasses()+" · "+config.captureIntervalMs()+" ms":"Flat glass"
                     : "Glass disabled";

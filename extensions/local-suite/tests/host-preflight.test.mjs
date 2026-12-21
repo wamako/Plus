@@ -451,6 +451,10 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         .find((s) => s.surfaceId === "sideDrawer")
         ?.root.getTree();
       assert.ok(tree, `No tree for ${name}`);
+      const roles = nodes(tree).map(node => node.props?.tag);
+      assert.equal(roles.filter(role => role === "plus:header").length, 1, name);
+      assert.ok(roles.includes("plus:page"), name);
+      assert.ok(roles.includes("plus:action"), name);
       assert.match(
         text(tree),
         new RegExp(name === "What’s That Genre?" ? "Genre" : name),

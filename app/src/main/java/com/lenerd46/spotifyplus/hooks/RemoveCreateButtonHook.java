@@ -74,6 +74,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
     private final static ConcurrentHashMap<Pair<Integer, String>, Runnable> scriptSideButtons = new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicBoolean overlayShown = new java.util.concurrent.atomic.AtomicBoolean(false);
     private volatile Runnable settingsAction;
+    private static volatile RemoveCreateButtonHook settingsOwner;
 
     public RemoveCreateButtonHook(final Context context) {
         this.context = context;
@@ -403,6 +404,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             View generalSettings = settingsPage.findViewById(R.id.settings_general);
                             View lyricsSettings = settingsPage.findViewById(R.id.settings_lyrics);
                             View themeSettings = settingsPage.findViewById(R.id.settings_theme);
+                            settingsPage.findViewById(R.id.settings_layout).setOnClickListener(v -> com.lenerd46.spotifyplus.features.LayoutSettings.show());
                             View experimentalSettings = settingsPage.findViewById(R.id.settings_experimental);
                             View extensionsSettings = settingsPage.findViewById(R.id.settings_extensions);
                             // View scriptingSettings = settingsPage.findViewById(R.id.settings_scripting);
@@ -417,6 +419,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             generalSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.general_settings_page, root, false);
                                 root.addView(view);
+                                com.lenerd46.spotifyplus.features.NativeSettingsMenu.styleDetail(view);
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
@@ -572,6 +575,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             lyricsSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.beautiful_lyrics_settings_page, root, false);
                                 root.addView(view);
+                                com.lenerd46.spotifyplus.features.NativeSettingsMenu.styleDetail(view);
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
@@ -931,6 +935,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             experimentalSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.experimental_settings_page, root, false);
                                 root.addView(view);
+                                com.lenerd46.spotifyplus.features.NativeSettingsMenu.styleDetail(view);
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
@@ -981,18 +986,13 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             themeSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.theme_settings_page, root, false);
                                 root.addView(view);
+                                com.lenerd46.spotifyplus.features.NativeSettingsMenu.styleDetail(view);
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
-                                LinearLayout appearanceFooter = view.findViewById(R.id.appearance_actions);
-                                com.lenerd46.spotifyplus.features.AppearanceSettings.bind(view.findViewById(R.id.appearance_editor), appearanceFooter);
-                                View appearanceScroll = view.findViewById(R.id.theme_scroll);
-                                appearanceFooter.addOnLayoutChangeListener((footer,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom) -> {
-                                    int padding = bottom-top+dpToPx(12);
-                                    if (appearanceScroll.getPaddingBottom()!=padding)
-                                        appearanceScroll.setPadding(appearanceScroll.getPaddingLeft(),appearanceScroll.getPaddingTop(),
-                                                appearanceScroll.getPaddingRight(),padding);
-                                });
+                                // Appearance & Glass has its own native transactional editor in Settings.
+                                view.findViewById(R.id.appearance_editor).setVisibility(View.GONE);
+                                view.findViewById(R.id.appearance_actions).setVisibility(View.GONE);
                                 MaterialToolbar detailedToolbar = view.findViewById(R.id.theme_toolbar);
                                 detailedToolbar.setNavigationOnClickListener(w -> {
                                     currentDetailedSettingsPage.compareAndSet(view, null);
@@ -1059,6 +1059,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                             aboutSettings.setOnClickListener(v -> {
                                 View view = inflater.inflate(R.layout.about_settings_page, root, false);
                                 root.addView(view);
+                                com.lenerd46.spotifyplus.features.NativeSettingsMenu.styleDetail(view);
                                 animatePageIn(view);
                                 currentDetailedSettingsPage.set(view);
 
@@ -1086,6 +1087,8 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     }
                                 });
 
+                                view.findViewById(R.id.open_extension_runtime_info).setOnClickListener(button ->
+                                        com.lenerd.spotifyplus.module.hooks.SideDrawerHook.openSettingsPage("about"));
                                 View github = view.findViewById(R.id.open_github);
 
                                 github.setOnClickListener(button -> {
@@ -1116,6 +1119,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 // }
                                 // });
                             });
+                            com.lenerd46.spotifyplus.features.NativeSettingsMenu.install(settingsPage);
                         } catch (Exception e) {
                             XposedBridge
                                     .log("[SpotifyPlus] Could not inflate layout: " + e.getMessage());
@@ -1200,7 +1204,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
     private Object createSideDrawerButton(String title, Object template, int resId, Runnable onClick) {
         try {
-            if (resId == settingsTitleId) settingsAction = onClick;
+            if (resId == settingsTitleId) { settingsAction = onClick; settingsOwner = this; }
             Object originalContent = findDirectChildContainingSettings(template);
             Object originalProps = findDirectChildContainingSettings(originalContent);
             if (originalContent == null || originalProps == null) throw new IllegalStateException("[RemoveCreateButtonHook] Could not resolve the live Settings row content and props.");
@@ -1326,6 +1330,28 @@ public class RemoveCreateButtonHook extends SpotifyHook {
         }
     }
 
+    /** Open the existing native editor from the built-in unified settings menu. */
+    public static boolean openNativeSettings(Activity activity, String page) {
+        int target = switch (page) {
+            case "general" -> R.id.settings_general;
+            case "lyrics" -> R.id.settings_lyrics;
+            case "experimental" -> R.id.settings_experimental;
+            case "theme" -> R.id.settings_theme;
+            case "home" -> 0;
+            default -> -1;
+        };
+        RemoveCreateButtonHook owner = settingsOwner;
+        if (target == -1 || owner == null || owner.settingsAction == null || activity == null) return false;
+        activity.runOnUiThread(() -> {
+            if (References.currentActivity != activity || activity.isFinishing() || activity.isDestroyed()) return;
+            if (!overlayShown.get()) owner.runSideDrawerClick(owner.settingsTitleId,owner.settingsAction);
+            if (target != 0) {
+                View row = activity.getWindow().getDecorView().findViewById(target);
+                if (row != null && row.isAttachedToWindow()) row.performClick();
+            }
+        });
+        return true;
+    }
     private void runSideDrawerClick(int resId, Runnable onClick) {
         if (resId == settingsTitleId && !overlayShown.compareAndSet(false, true)) return;
         try {

@@ -459,4 +459,6 @@
     <string name="song_credits_load_current">Load current song</string>
     <string name="song_credits_artist_unavailable">Could not open this artist page in Spotify.</string>
     <string name="appearance_title">Appearance &amp; Glass</string>
+    <string name="layout_header">Layout</string>
+    <string name="layout_subtitle">Spacing and content width for Plus pages</string>
 </resources>

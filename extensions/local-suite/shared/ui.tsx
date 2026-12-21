@@ -12,10 +12,10 @@ import {
 import { csv, spotifyUri, MAX_ITEMS, formatDuration, totalDurationMs } from "./model.mjs";
 import { RatingsStore } from "./suite-store.mjs";
 export const palette = {
-  bg: "#101820",
-  card: "#1b2732",
-  text: "#f5f7fa",
-  muted: "#b5c6d5",
+  bg: "#141b1b",
+  card: "#202b27",
+  text: "#f5f7f5",
+  muted: "#bfcac5",
   accent: "#a6f5ce",
 };
 export function Label({
@@ -29,6 +29,7 @@ export function Label({
 }) {
   return (
     <Text
+      tag={muted ? "plus:muted" : "plus:text"}
       style={{
         color: muted ? palette.muted : palette.text,
         fontSize: large ? 23 : 16,
@@ -56,12 +57,14 @@ export function Button({
     if (!latest.current.disabled) latest.current.onPress();
   }, []);
   return (
-    <View enabled={!disabled}
+    <View tag="plus:action" enabled={!disabled}
       disabled={disabled}
       onPress={press}
       style={{
         backgroundColor: active ? "#294c40" : palette.card,
         borderRadius: 18,
+        minHeight: 48,
+        justifyContent: "center",
         padding: 13,
         marginBottom: 8,
         opacity: disabled ? 0.45 : 1,
@@ -90,6 +93,7 @@ export function Field({
     <View style={{ marginBottom: 10 }}>
       <Label muted>{label}</Label>
       <TextInput
+        tag="plus:field"
         value={value}
         onChangeText={onChange}
         secureTextEntry={secret}
@@ -165,13 +169,20 @@ export function Page({
     return () => S.off("android.backPressed", back);
   }, []);
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: palette.bg }}>
+    <SafeAreaView tag="plus:page" style={{ flex: 1, backgroundColor: palette.bg }}>
+      <View tag="plus:header" style={{ flexDirection: "row", alignItems: "center", minHeight: 64,
+        backgroundColor: palette.card, borderRadius: 20 }}>
+        <View accessibilityLabel="Close" onPress={() => S.Surfaces.close()}
+          style={{ width: 56, minHeight: 56, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ color: palette.text, fontSize: 25 }}>←</Text>
+        </View>
+        <Text style={{ flex: 1, marginRight: 56, paddingVertical: 10, textAlign: "center",
+          fontWeight: "700", fontSize: 17, color: palette.text }}>{title}</Text>
+      </View>
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
       >
-        <Label large>{title}</Label>
-        <Button title="Close" onPress={() => S.Surfaces.close()} />
         {children}
       </ScrollView>
     </SafeAreaView>
@@ -318,6 +329,7 @@ export function Results({
       ) : null}
       {tracks.slice(index * 40, (index + 1) * 40).map((t, i) => (
         <View
+          tag="plus:surface"
           key={`${t.uri}:${i}`}
           style={{
             padding: 12,

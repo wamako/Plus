@@ -35,6 +35,7 @@ public class ExternalLyricsProviderTest {
         clock = new AtomicLong(1_000_000L);
         OkHttpClient testClient = ExternalLyricsProvider.defaultClient().newBuilder()
                 .dns(okhttp3.Dns.SYSTEM)
+                .retryOnConnectionFailure(false)
                 .connectTimeout(1, TimeUnit.SECONDS)
                 .readTimeout(1, TimeUnit.SECONDS)
                 .callTimeout(2, TimeUnit.SECONDS)

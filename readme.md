@@ -7,16 +7,30 @@
 
 ## Current status
 
-Item 29 layout choices and the native unified Spotify Plus settings experience are
-implemented. The unified menu and Liquid Glass styling now cover the Plus-owned
-settings pages and feature sheets, including Bookmarks, Sleep Timer, Song Credits,
-SponsorBlock and extension launch/startup surfaces, without replacing Spotify
-navigation. The S24 Ultra follow-up passed the exercised settings, scrolling,
-landscape and preference/playback-preservation checks. Song Credits closing on
-rotation is a known, non-blocking issue; its post-rotation landscape content,
-TalkBack, and several less common feature-state checks remain deferred. See the
-[latest acceptance record](docs/ROADMAP_ACCEPTANCE.md#unified-settings-and-feature-sheets--s24-ultra-follow-up)
-and the linked scratch evidence before relying on an untested path.
+As of 2026-12-23 (`main` @ `9a06a4b`), Phases 0–2A (`1–10`), Phase 3 (`16–19`),
+Phase 4 (`25–27`), Phase 5 lyrics hosting (`20–23`, `149a122`, Checkpoint 6L
+**partial**), and Phase 6 appearance/layout + unified Liquid Glass settings
+(`28–29`, `24e0777`, `11de5c5`) are implemented on `main`. Follow-up commits
+(`781ade9`–`9a06a4b`) stabilized `ExternalLyricsProviderTest` and
+`ExternalLyricsCredentialStoreTest` for `.github/workflows/lyrics-backend.yml`.
+
+Open/deferred work:
+- **Phase 5 Checkpoint 6L:** Anonymous Worker health/lookup, Compare & correct,
+  local import, per-source offsets, sheet switching, lifecycle, and rapid track
+  switching passed on S24 Ultra; managed bearer-token auth, rotation/revocation,
+  anonymous-route denial, Worker access policy, and log redaction remain open.
+- **Phase 6 & Phase 0 device QA:** Song Credits closing on rotation
+  (post-rotation landscape content deferred), TalkBack, remaining
+  unified-settings matrix checks, Marketplace repro, Connect discovery, and live
+  Spotify `9.2.0.2053` seek verification (which gates SponsorBlock auto-skip).
+- **Phase 4 edge cases:** Live confirmed-empty credits encoding and live
+  429/offline retry.
+- **Unbuilt lanes:** Phase 2B (`11–15`, deferred by owner), Item `24` (Genius
+  meaning/annotations), Phase 7 (`30–33`), and Item `35` research gates.
+
+See [PLAN.md](PLAN.md) and
+[docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md#phase-5-checkpoint-6l--phone-testing--end-to-end-acceptance-partial)
+for full acceptance evidence.
 
 # Spotify Plus · Android compatibility build
 

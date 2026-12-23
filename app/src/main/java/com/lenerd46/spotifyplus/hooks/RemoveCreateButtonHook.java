@@ -826,16 +826,199 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialSwitch lrclib = view.findViewById(R.id.switch_lyrics_lrclib);
                                 lrclib.setChecked(prefs.getBoolean("lyrics_lrclib_enabled", false));
-                                lrclib.setOnCheckedChangeListener((button, value) ->
-                                        prefs.edit().putBoolean("lyrics_lrclib_enabled", value).apply());
+                                lrclib.setOnCheckedChangeListener((button, value) -> {
+                                    prefs.edit().putBoolean("lyrics_lrclib_enabled", value).apply();
+                                    WordTimedLyrics.providerChanged(null);
+                                });
                                 MaterialSwitch lyricsPlus = view.findViewById(R.id.switch_lyrics_lyricsplus);
                                 lyricsPlus.setChecked(prefs.getBoolean("lyrics_lyricsplus_enabled", false));
-                                lyricsPlus.setOnCheckedChangeListener((button, value) ->
-                                        prefs.edit().putBoolean("lyrics_lyricsplus_enabled", value).apply());
+                                lyricsPlus.setOnCheckedChangeListener((button, value) -> {
+                                    prefs.edit().putBoolean("lyrics_lyricsplus_enabled", value).apply();
+                                    WordTimedLyrics.providerChanged(null);
+                                });
                                 MaterialSwitch genius = view.findViewById(R.id.switch_lyrics_genius);
                                 genius.setChecked(prefs.getBoolean("lyrics_genius_enabled", false));
                                 genius.setOnCheckedChangeListener((button, value) ->
                                         prefs.edit().putBoolean("lyrics_genius_enabled", value).apply());
+
+                                MaterialSwitch externalSwitch = view.findViewById(R.id.switch_lyrics_external);
+                                TextInputEditText externalEndpoint = view.findViewById(R.id.input_external_endpoint);
+                                TextInputEditText externalName = view.findViewById(R.id.input_external_name);
+                                MaterialSwitch externalAuthSwitch = view.findViewById(R.id.switch_lyrics_external_auth);
+                                TextInputEditText externalToken = view.findViewById(R.id.input_external_token);
+                                TextView externalAuthStatus = view.findViewById(R.id.txt_external_auth_status);
+                                android.widget.Button btnExternalSaveToken = view.findViewById(R.id.btn_external_save_token);
+                                android.widget.Button btnExternalRemoveToken = view.findViewById(R.id.btn_external_remove_token);
+                                TextView externalStatus = view.findViewById(R.id.txt_external_status);
+                                android.widget.Button btnExternalTest = view.findViewById(R.id.btn_external_test);
+                                android.widget.Button btnExternalClearCache = view.findViewById(R.id.btn_external_clear_cache);
+                                android.widget.Button btnExternalReset = view.findViewById(R.id.btn_external_reset);
+
+                                if (externalSwitch != null) {
+                                    var authPrefs = ExternalLyricsCredentialStore.authPrefs(activity);
+                                    externalEndpoint.setText(prefs.getString(ExternalLyricsProvider.PREF_ENDPOINT, ""));
+                                    externalName.setText(prefs.getString(ExternalLyricsProvider.PREF_DISPLAY_NAME, ""));
+                                    externalSwitch.setChecked(prefs.getBoolean(ExternalLyricsProvider.PREF_ENABLED, false));
+                                    externalStatus.setText(externalSwitch.isChecked() ? "Enabled" : "Disabled");
+                                    if (externalAuthSwitch != null) {
+                                        externalAuthSwitch.setChecked(ExternalLyricsProvider.AUTH_MODE_BEARER.equals(
+                                                prefs.getString(ExternalLyricsProvider.PREF_AUTH_MODE, ExternalLyricsProvider.AUTH_MODE_NONE)));
+                                    }
+                                    Runnable refreshAuthStatus = () -> {
+                                        if (externalAuthStatus == null) return;
+                                        String ep = String.valueOf(externalEndpoint.getText());
+                                        var url = ExternalLyricsProvider.validateEndpoint(ep, false);
+                                        String norm = url == null ? "" : ExternalLyricsProvider.normalizeEndpointKey(url.toString());
+                                        boolean has = ExternalLyricsCredentialStore.SHARED.hasCredential(authPrefs, norm);
+                                        externalAuthStatus.setText(has ? "Credential: Configured (encrypted)" : "Credential: Not configured");
+                                    };
+                                    refreshAuthStatus.run();
+                                    var testing = new java.util.concurrent.atomic.AtomicReference<LyricsSession>();
+                                    Runnable stopTest = () -> {
+                                        var old = testing.getAndSet(null);
+                                        if (old != null) old.close();
+                                    };
+                                    externalStatus.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                                        public void onViewAttachedToWindow(android.view.View v) {}
+                                        public void onViewDetachedFromWindow(android.view.View v) {
+                                            stopTest.run();
+                                            if (externalToken != null) externalToken.setText("");
+                                        }
+                                    });
+                                    if (externalAuthSwitch != null) {
+                                        externalAuthSwitch.setOnCheckedChangeListener((button, value) -> {
+                                            stopTest.run();
+                                            externalSwitch.setChecked(false);
+                                            prefs.edit().putString(ExternalLyricsProvider.PREF_AUTH_MODE,
+                                                    value ? ExternalLyricsProvider.AUTH_MODE_BEARER : ExternalLyricsProvider.AUTH_MODE_NONE).apply();
+                                            ExternalLyricsProvider.SHARED.clearCache();
+                                            WordTimedLyrics.providerChanged(null);
+                                        });
+                                    }
+                                    if (btnExternalSaveToken != null && externalToken != null) {
+                                        btnExternalSaveToken.setOnClickListener(ignored -> {
+                                            var url = ExternalLyricsProvider.validateEndpoint(String.valueOf(externalEndpoint.getText()), false);
+                                            if (url == null) {
+                                                externalAuthStatus.setText("Enter a valid HTTPS endpoint before saving a key.");
+                                                return;
+                                            }
+                                            String rawTok = String.valueOf(externalToken.getText()).trim();
+                                            if (rawTok.isEmpty()) {
+                                                externalAuthStatus.setText("Enter a non-empty API key to save or replace.");
+                                                return;
+                                            }
+                                            String norm = ExternalLyricsProvider.normalizeEndpointKey(url.toString());
+                                            stopTest.run();
+                                            boolean saved = ExternalLyricsCredentialStore.SHARED.saveCredential(authPrefs, norm, rawTok);
+                                            externalToken.setText("");
+                                            if (saved) {
+                                                externalSwitch.setChecked(false);
+                                                if (externalAuthSwitch != null) externalAuthSwitch.setChecked(true);
+                                                ExternalLyricsProvider.SHARED.clearCache();
+                                                WordTimedLyrics.providerChanged(null);
+                                            }
+                                            externalAuthStatus.setText(saved ? "Key saved. Enable the provider to test."
+                                                    : "Key unavailable. Check the key format and device storage.");
+                                        });
+                                    }
+                                    if (btnExternalRemoveToken != null) {
+                                        btnExternalRemoveToken.setOnClickListener(ignored -> {
+                                            stopTest.run();
+                                            externalSwitch.setChecked(false);
+                                            ExternalLyricsCredentialStore.SHARED.clearCredential(authPrefs);
+                                            if (externalToken != null) externalToken.setText("");
+                                            ExternalLyricsProvider.SHARED.clearCache();
+                                            WordTimedLyrics.providerChanged(null);
+                                            externalAuthStatus.setText("Credential: Removed");
+                                        });
+                                    }
+                                    externalSwitch.setOnCheckedChangeListener((button, value) -> {
+                                        stopTest.run();
+                                        var url = ExternalLyricsProvider.validateEndpoint(String.valueOf(externalEndpoint.getText()), false);
+                                        if (value && url == null) {
+                                            button.setChecked(false);
+                                            externalStatus.setText("Enter a public HTTPS endpoint first.");
+                                            return;
+                                        }
+                                        if (value) {
+                                            String norm = ExternalLyricsProvider.normalizeEndpointKey(url.toString());
+                                            String mode = prefs.getString(ExternalLyricsProvider.PREF_AUTH_MODE, ExternalLyricsProvider.AUTH_MODE_NONE);
+                                            if (!ExternalLyricsProvider.AUTH_MODE_NONE.equals(mode)
+                                                    && (!ExternalLyricsProvider.AUTH_MODE_BEARER.equals(mode)
+                                                    || !ExternalLyricsCredentialStore.SHARED.hasCredential(authPrefs, norm))) {
+                                                button.setChecked(false);
+                                                externalAuthStatus.setText("Save a valid key for this endpoint first.");
+                                                return;
+                                            }
+                                            String bound = authPrefs.getString(ExternalLyricsCredentialStore.PREF_BOUND_ENDPOINT, "");
+                                            if (!bound.isEmpty() && !bound.equals(norm))
+                                                ExternalLyricsCredentialStore.SHARED.clearCredential(authPrefs);
+                                            refreshAuthStatus.run();
+                                        }
+                                        synchronized (LyricsSession.class) {
+                                            var edit = prefs.edit().putBoolean(ExternalLyricsProvider.PREF_ENABLED, value);
+                                            if (value) edit.putString(ExternalLyricsProvider.PREF_ENDPOINT, url.toString())
+                                                    .putString(ExternalLyricsProvider.PREF_DISPLAY_NAME,
+                                                            ExternalLyricsProvider.sanitizeLabel(String.valueOf(externalName.getText()), 48));
+                                            edit.apply();
+                                            ExternalLyricsProvider.SHARED.clearCache();
+                                        }
+                                        externalStatus.setText(value ? "Enabled" : "Disabled");
+                                        WordTimedLyrics.providerChanged(null);
+                                    });
+                                    var fieldsChanged = new android.text.TextWatcher() {
+                                        public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                                        public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                                        public void afterTextChanged(android.text.Editable s) {
+                                            stopTest.run();
+                                            externalSwitch.setChecked(false);
+                                            if (s == externalEndpoint.getText()) {
+                                                if (externalToken != null) externalToken.setText("");
+                                                externalAuthStatus.setText("Check the key for this endpoint before enabling.");
+                                            }
+                                            externalStatus.setText("Enable to save and use these settings.");
+                                        }
+                                    };
+                                    externalEndpoint.addTextChangedListener(fieldsChanged);
+                                    externalName.addTextChangedListener(fieldsChanged);
+                                    btnExternalTest.setOnClickListener(ignored -> {
+                                        if (!externalSwitch.isChecked()) {
+                                            externalStatus.setText("Enable the provider before testing.");
+                                            return;
+                                        }
+                                        stopTest.run();
+                                        var test = new LyricsSession();
+                                        testing.set(test);
+                                        externalStatus.setText("Testing connection…");
+                                        new Thread(() -> {
+                                            try (test) {
+                                                var health = ExternalLyricsProvider.SHARED.checkConfiguredHealth(prefs, test);
+                                                activity.runOnUiThread(() -> {
+                                                    if (testing.compareAndSet(test, null) && externalStatus.isAttachedToWindow())
+                                                        externalStatus.setText(health.message());
+                                                });
+                                            } catch (java.util.concurrent.CancellationException cancelled) { }
+                                        }, "Plus-LyricsHealth").start();
+                                    });
+                                    btnExternalClearCache.setOnClickListener(ignored -> {
+                                        stopTest.run();
+                                        ExternalLyricsProvider.SHARED.clearCache();
+                                        WordTimedLyrics.providerChanged(null);
+                                        externalStatus.setText("External provider cache cleared.");
+                                    });
+                                    btnExternalReset.setOnClickListener(ignored -> {
+                                        stopTest.run();
+                                        externalSwitch.setChecked(false);
+                                        if (externalAuthSwitch != null) externalAuthSwitch.setChecked(false);
+                                        ExternalLyricsProvider.clearConfiguration(prefs, authPrefs);
+                                        if (externalToken != null) externalToken.setText("");
+                                        if (externalAuthStatus != null) externalAuthStatus.setText("Credential: Not configured");
+                                        externalEndpoint.setText("");
+                                        externalName.setText("");
+                                        refreshAuthStatus.run();
+                                        externalStatus.setText("Configuration removed.");
+                                    });
+                                }
                                 MaterialSwitch swapTranslations = view.findViewById(R.id.switch_swap_translations);
                                 MaterialSwitch hideOriginal = view.findViewById(R.id.switch_hide_original);
                                 TextInputLayout translationLanguageLayout = view.findViewById(R.id.translation_language_layout);
@@ -886,7 +1069,10 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                         String text = editable.toString();
                                         String language = LyricsTranslationService.normalizeTargetLanguage(text);
                                         translationLanguageLayout.setError(!text.isBlank() && text.length() >= 2 && language.isEmpty() ? References.getString(R.string.ui_enter_a_valid_iso_language_code) : null);
-                                        if (!language.isEmpty()) prefs.edit().putString("lyrics_translation_language", language).apply();
+                                        if (!language.isEmpty() && !language.equals(prefs.getString("lyrics_translation_language", ""))) {
+                                            prefs.edit().putString("lyrics_translation_language", language).apply();
+                                            if (prefs.getBoolean(ExternalLyricsProvider.PREF_ENABLED, false)) WordTimedLyrics.providerChanged(null);
+                                        }
                                     }
                                 });
 

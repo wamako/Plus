@@ -1,0 +1,10 @@
+{
+  "versionId": "fixture-plain",
+  "title": "Fixture",
+  "artist": "Unit",
+  "album": "Set",
+  "durationMs": 30000,
+  "spotifyTrackId": "4444444444444444444444",
+  "format": "plain",
+  "lyricsFile": "review.plain"
+}

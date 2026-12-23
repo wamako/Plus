@@ -1,0 +1,244 @@
+{
+  "health": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "status": "ok",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "lrcHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "synth-track1-lrc-v1",
+      "recording": {
+        "title": "Synthetic Horizon",
+        "artist": "Unit Test Ensemble",
+        "album": "Synthetic Collection",
+        "durationMs": 180000,
+        "spotifyTrackId": "0123456789abcdefABCDEF"
+      },
+      "format": "lrc",
+      "content": "[00:01.00]First synthetic horizon line\n[00:04.50]Second synthetic horizon line\n",
+      "originalLanguage": "en",
+      "timingPrecision": "line",
+      "translations": [
+        {
+          "language": "es",
+          "format": "lrc",
+          "content": "[00:01.00]Primera linea sintetica del horizonte\n[00:04.50]Segunda linea sintetica del horizonte\n"
+        }
+      ],
+      "romanization": {
+        "format": "lrc",
+        "content": "[00:01.00]Furst sin-thet-ik ho-ri-zon lain\n[00:04.50]Sek-und sin-thet-ik ho-ri-zon lain\n"
+      },
+      "attributionUrl": "https://lyrics.example.invalid/synth-track1",
+      "cacheTtlSeconds": 3600
+    }
+  },
+  "ambiguous": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "AMBIGUOUS",
+      "providerName": "Plus Local Lyrics",
+      "candidates": [
+        {
+          "versionId": "synth-track2-line-v1",
+          "recording": {
+            "title": "Dual Version Fixture",
+            "artist": "Synthetic Duo",
+            "album": "Fixture Album",
+            "durationMs": 200000,
+            "spotifyTrackId": "1111111111111111111111"
+          },
+          "format": "lrc",
+          "timingPrecision": "line"
+        },
+        {
+          "versionId": "synth-track2-word-v2",
+          "recording": {
+            "title": "Dual Version Fixture",
+            "artist": "Synthetic Duo",
+            "album": "Fixture Album",
+            "durationMs": 200000,
+            "spotifyTrackId": "1111111111111111111111"
+          },
+          "format": "eslrc",
+          "timingPrecision": "word"
+        }
+      ]
+    }
+  },
+  "eslrcHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "synth-track2-word-v2",
+      "recording": {
+        "title": "Dual Version Fixture",
+        "artist": "Synthetic Duo",
+        "album": "Fixture Album",
+        "durationMs": 200000,
+        "spotifyTrackId": "1111111111111111111111"
+      },
+      "format": "eslrc",
+      "content": "[00:02.000]Alpha [00:02.500]synthetic [00:03.000]line[00:04.500]\n[00:05.000]Beta [00:05.500]synthetic [00:06.000]line[00:07.500]\n",
+      "timingPrecision": "word"
+    }
+  },
+  "ttmlHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "synth-track3-ttml-v1",
+      "recording": {
+        "title": "TTML Fixture",
+        "artist": "Synthetic Soloist",
+        "album": "TTML Album",
+        "durationMs": 120000,
+        "spotifyTrackId": "2222222222222222222222"
+      },
+      "format": "ttml",
+      "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">\n  <body>\n    <div>\n      <p begin=\"00:01.000\" end=\"00:04.000\">\n        <span begin=\"00:01.000\" end=\"00:02.200\">Synthetic</span>\n        <span begin=\"00:02.300\" end=\"00:04.000\">verse</span>\n      </p>\n    </div>\n  </body>\n</tt>\n",
+      "timingPrecision": "word"
+    }
+  },
+  "richsyncHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "synth-track4-richsync-v1",
+      "recording": {
+        "title": "RichSync Fixture",
+        "artist": "Synthetic Band",
+        "album": "RichSync Album",
+        "durationMs": 150000,
+        "spotifyTrackId": "3333333333333333333333"
+      },
+      "format": "richsync",
+      "content": "[{\"ts\":1.0,\"te\":3.5,\"l\":[{\"c\":\"Hello\",\"o\":0.0},{\"c\":\" \",\"o\":0.5},{\"c\":\"fixture\",\"o\":0.6}],\"x\":\"Hello fixture\"}]\n",
+      "timingPrecision": "word"
+    }
+  },
+  "miss": {
+    "status": 404,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "MISS",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "mismatch": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "MISMATCH",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "invalid": {
+    "status": 400,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "INVALID",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "unsupported": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "UNSUPPORTED",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "denied": {
+    "status": 401,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "DENIED",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "restricted": {
+    "status": 451,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "RESTRICTED",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "quota": {
+    "status": 402,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "QUOTA",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "rateLimited": {
+    "status": 429,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "RATE_LIMITED",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "transient": {
+    "status": 503,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "TRANSIENT",
+      "providerName": "Plus Local Lyrics"
+    }
+  },
+  "plainHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "fixture-plain",
+      "recording": {
+        "title": "Fixture",
+        "artist": "Unit",
+        "album": "Set",
+        "durationMs": 30000,
+        "spotifyTrackId": "4444444444444444444444"
+      },
+      "format": "plain",
+      "content": "Alpha Ω\n",
+      "timingPrecision": "plain"
+    }
+  },
+  "yrcHit": {
+    "status": 200,
+    "body": {
+      "schemaVersion": 1,
+      "outcome": "HIT",
+      "providerName": "Plus Local Lyrics",
+      "versionId": "fixture-yrc",
+      "recording": {
+        "title": "Fixture",
+        "artist": "Unit",
+        "album": "Set",
+        "durationMs": 30000,
+        "spotifyTrackId": "5555555555555555555555"
+      },
+      "format": "yrc",
+      "content": "[1000,1000](1000,500,0)A (1500,500,0)B\n",
+      "timingPrecision": "word"
+    }
+  }
+}

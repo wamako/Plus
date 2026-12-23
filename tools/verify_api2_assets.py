@@ -14,6 +14,7 @@ def validate_api_advertisement(sdk, manifest):
 
 
 LYRICS_SDK_ROUTES = {
+    b'cancelWordTiming': b'lyrics.cancelTiming',
     b'lookupWordTiming': b'lyrics.wordTiming',
     b'chooseLyricsSource': b'lyrics.chooseSource',
     b'showGeniusLyrics': b'lyrics.genius',
@@ -28,6 +29,7 @@ def validate_lyrics_sdk(sdk, host_runtime):
             'Missing packaged Beautiful Lyrics SDK routing: ' + method.decode()
         )
     assert b"'lyrics.providerChanged'" in host_runtime, 'Missing Beautiful Lyrics provider refresh event'
+    assert b"'lyrics.offsetChanged'" in host_runtime, 'Missing Beautiful Lyrics offset event'
 
 
 def needed_libraries(data):

@@ -1,0 +1,11 @@
+{
+  "versionId": "synth-track3-ttml-v1",
+  "spotifyTrackId": "2222222222222222222222",
+  "title": "TTML Fixture",
+  "artist": "Synthetic Soloist",
+  "album": "TTML Album",
+  "durationMs": 120000,
+  "format": "ttml",
+  "lyricsFile": "track3.ttml",
+  "timingPrecision": "word"
+}

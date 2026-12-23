@@ -26,6 +26,7 @@ public class SyllableVocals implements SyncableVocals {
     public final FlexboxLayout container;
 
     public final double startTime;
+    private final double endTime;
     public final double duration;
     public final List<AnimatedSyllable> syllables;
     public final boolean isBackground;
@@ -108,7 +109,8 @@ public class SyllableVocals implements SyncableVocals {
         this.isBackground = isBackground;
 
         startTime = syllables.get(0).startTime;
-        duration = syllables.get(syllables.size() - 1).endTime - startTime + 0.3d;
+        endTime = syllables.get(syllables.size() - 1).endTime;
+        duration = Math.max(0.001d, endTime - startTime);
 
         List<List<SyllableMetadata>> syllableGroups = new ArrayList<>();
         List<SyllableMetadata> currentGroup = new ArrayList<>();
@@ -453,7 +455,7 @@ public class SyllableVocals implements SyncableVocals {
         double relativeTime = songTimestamp - this.startTime;
 
         boolean pastStart = relativeTime >= 0;
-        boolean beforeEnd = relativeTime <= this.duration;
+        boolean beforeEnd = songTimestamp < endTime;
         boolean isActive = pastStart && beforeEnd;
         this.active = isActive;
 

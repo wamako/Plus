@@ -1,0 +1,57 @@
+name: Lyrics Backend Docker & Tests
+
+on:
+  push:
+    paths:
+      - "services/lyrics-backend/**"
+      - ".github/workflows/lyrics-backend.yml"
+  pull_request:
+    paths:
+      - "services/lyrics-backend/**"
+      - ".github/workflows/lyrics-backend.yml"
+  workflow_dispatch:
+
+jobs:
+  test-and-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run backend unit tests
+        working-directory: services/lyrics-backend
+        env:
+          PYTHONPATH: src
+        run: python tests/offline_guard.py
+
+      - name: Build Docker image
+        working-directory: services/lyrics-backend
+        run: docker compose -p lyrics-ci build
+
+      - name: Smoke-test Docker container
+        working-directory: services/lyrics-backend
+        run: |
+          set -euo pipefail
+          issued=$(docker compose -p lyrics-ci run --rm -T lyrics-backend python -m plus_lyrics.cli auth create --label ci)
+          docker compose -p lyrics-ci up -d --wait --wait-timeout 90
+          python -c '
+          import http.client, json, sys
+          token = json.load(sys.stdin)["token"]
+          for headers, expected in [({}, 401), ({"Authorization": "Bearer " + token}, 200)]:
+              c = http.client.HTTPConnection("127.0.0.1", 8787, timeout=3)
+              c.request("GET", "/v1/health", headers=headers)
+              response = c.getresponse()
+              if response.status != expected or json.load(response).get("schemaVersion") != 1:
+                  sys.exit("Managed health check failed")
+              c.close()
+          ' <<< "$issued"
+
+      - name: Clean up container
+        if: always()
+        working-directory: services/lyrics-backend
+        run: docker compose -p lyrics-ci down --volumes

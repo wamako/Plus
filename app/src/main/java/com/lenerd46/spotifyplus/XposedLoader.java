@@ -65,6 +65,7 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity activity = (Activity) param.thisObject;
+                com.lenerd46.spotifyplus.hooks.LyricsFilePicker.destroyed(activity);
                 if (References.currentActivity == activity) References.currentActivity = null;
                 if (com.lenerd.spotifyplus.module.SpotifyHook.currentActivity == activity)
                     com.lenerd.spotifyplus.module.SpotifyHook.currentActivity = null;
@@ -77,6 +78,8 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                     protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                         int requestCode = (int) param.args[0];
                         Intent data = (Intent) param.args[2];
+                        if (com.lenerd46.spotifyplus.hooks.LyricsFilePicker.onActivityResult(
+                                (Activity) param.thisObject, requestCode, (int) param.args[1], data)) return;
                         if (com.lenerd46.spotifyplus.hooks.LocalLyricsAlignment.onActivityResult(
                                 (Activity) param.thisObject, requestCode, (int) param.args[1], data)) return;
 
@@ -143,6 +146,8 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 Context context = (Context) param.args[0];
+                StartupDiagnostics.initialize("Lyrics credentials", () ->
+                        com.lenerd46.spotifyplus.hooks.ExternalLyricsProvider.initializeCredentials(context));
                 StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context));
 
                 StartupDiagnostics.initialize("Runtime cache directory", () -> {

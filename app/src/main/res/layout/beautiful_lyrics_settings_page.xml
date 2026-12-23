@@ -620,6 +620,156 @@
                     android:layout_height="wrap_content"
                     android:text="@string/ui_lyrics_genius_enable" />
 
+                <LinearLayout
+                    android:id="@+id/external_provider_section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="12dp">
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switch_lyrics_external"
+                        android:saveEnabled="false"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Enable external lyrics (HTTPS, no credentials)" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Sends your optional server API key, selected version ID when applicable, track title, artist, album, duration, Spotify track ID, and optional translation language to your configured HTTPS service. The server may forward track metadata to enabled providers, including when comparing versions. Never sends Spotify tokens or history."
+                        android:textColor="@color/white"
+                        android:alpha="0.7"
+                        android:textSize="12sp"
+                        android:paddingBottom="8dp" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="HTTPS Endpoint (e.g. https://lyrics.example.com)">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/input_external_endpoint"
+                            android:saveEnabled="false"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textUri"
+                            android:maxLines="1" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:hint="Provider Display Name (optional)">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/input_external_name"
+                            android:saveEnabled="false"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="text"
+                            android:maxLines="1" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switch_lyrics_external_auth"
+                        android:saveEnabled="false"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Require API key (Bearer)" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:hint="Server API Key (encrypted on device)">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/input_external_token"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textPassword"
+                            android:importantForAutofill="no"
+                            android:saveEnabled="false"
+                            android:maxLines="1" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        android:id="@+id/txt_external_auth_status"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Credential: Not configured"
+                        android:textColor="@color/white"
+                        android:alpha="0.85"
+                        android:textSize="12sp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btn_external_save_token"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Save key" />
+
+                        <Button
+                            android:id="@+id/btn_external_remove_token"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="6dp"
+                            android:text="Remove key" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/txt_external_status"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Disabled"
+                        android:textColor="@color/white"
+                        android:alpha="0.85"
+                        android:textSize="12sp"
+                        android:paddingTop="6dp"
+                        android:paddingBottom="6dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btn_external_test"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Test" />
+
+                        <Button
+                            android:id="@+id/btn_external_clear_cache"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="6dp"
+                            android:text="Clear cache" />
+
+                        <Button
+                            android:id="@+id/btn_external_reset"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="6dp"
+                            android:text="Reset" />
+                    </LinearLayout>
+                </LinearLayout>
+
                         <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="56dp"

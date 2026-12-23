@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plus-lyrics-backend"
+version = "0.1.0"
+description = "Self-hosted external lyrics backend compatible with Spotify Plus Checkpoint 6F API v1."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+plus-lyrics = "plus_lyrics.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.setuptools.package-data]
+plus_lyrics = ["*.schema.json"]

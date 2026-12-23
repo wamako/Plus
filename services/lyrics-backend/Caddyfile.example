@@ -1,0 +1,43 @@
+# Example Caddy reverse proxy for Checkpoint 6F/6G HTTPS deployment.
+# Replace lyrics.example.invalid with a domain you control.
+# NOTE: Do not expose a private lyric library publicly without access controls.
+
+(lyrics_backend) {
+    reverse_proxy 127.0.0.1:8787 {
+        header_up -Cookie
+        header_up -Forwarded
+        transport http {
+            dial_timeout 1s
+            response_header_timeout 4s
+        }
+    }
+}
+
+(lyrics_routes) {
+    @health {
+        method GET
+        path /v1/health
+    }
+    @lookup {
+        method POST
+        path /v1/lyrics/lookup
+    }
+    handle @health {
+        import lyrics_backend
+    }
+    handle @lookup {
+        request_body {
+            max_size 16384
+        }
+        import lyrics_backend
+    }
+    handle {
+        respond 403
+    }
+}
+
+https://lyrics.example.invalid {
+    # After approval and managed credential bootstrap, replace the next line
+    # with "import lyrics_routes". Keep access logs disabled.
+    respond 403
+}

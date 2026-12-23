@@ -458,6 +458,41 @@ Use Super Shy (NewJeans, single release) with LRCLIB and Original lyrics for the
 - **Genius lookup teardown passed again** on the installed opaque-sheet wrapper. The Super Shy no-story lookup logged `ready story=false`, `teardown showing=false`, and `delivery current=false showing=false` for the same lookup. Now Playing restored and no dialog reopened. The installed probe closes Lyrics during the lookup dialog. Forced teardown from already-open story, search, and override dialogs still needs a way to trigger that scenario.
 - **Romanization edge checks remain open.** The existing Super Shy Split Lyrics draft reopened during the source test and the options reported that the current recording duration could not be verified. Preferred timing was restored and the draft was preserved through Save and leave. Earlier live evidence for 69 copied/rendered groups stands. A controlled repeat-by-repeat comparison and a matching recording with conflicting target and donor romanization are still needed for those edge cases.
 
+### Phase 5 additional lyric sources — Checkpoint 6 handoff
+
+**Offline verification passed. All phone cases below are pending.** The [handoff and candidate decisions](PHASE5_SOURCE_RESEARCH.md#checkpoint-6-handoff) cover Slices 4.1 through 4.8A. The [combined verification record](PHASE5_SOURCE_RESEARCH.md#checkpoint-5--combined-offline-verification) lists exact commands, recovery steps and hashes. The debug Plus module passed all three verifiers. The isolated full API-2 build and two retained preparation passes produced identical manifests for 385 files. All 850 test executions across the final gates passed without skips. A Windows SDK link fix restored host preflight. No new online provider was enabled. Historical phone checks do not validate this candidate.
+
+### Phase 5 phone acceptance matrix
+
+**Future authorized session only.** Start with the Galaxy S24 Ultra if available. Record Android, Spotify, Plus, extension and build identifiers for the actual candidate. Reconcile any changes from the verified worktree first. Use the Now Playing lyrics button (A) and Beautiful Lyrics extension (B). Match the language, display mode and playback device. Compare the same recording at the same playback position, not two screenshots taken at different times.
+
+Record starting settings, opt-ins, chosen sources, track and source adjustments, language, import limit and any active correction or draft. Use disposable tracks without existing edits for changes. Preserve existing imports, local timing, Genius overrides and Split Lyrics drafts. Use only synthetic or authorized files. No forced traffic, credential inspection, production fault injection, audio capture or Visualizer generation.
+
+For P02 and P03, save these synthetic labels as a UTF-8 `.eslrc` file for a disposable recording longer than six seconds. For the line-only control keep the initial stamp on each row and remove the inline and closing stamps. For the embedded-offset check, use a separate copy with `[offset:+120]` above the two rows and zero user adjustments. The 4.000-second line should then start at 3.880 seconds.
+
+```text
+[00:02.000]A1 [00:02.500]A2[00:04.000]
+[00:04.000]B1 [00:04.500]B2[00:06.000]
+```
+
+| ID | Setup and action | Pass condition |
+| --- | --- | --- |
+| P01 | Start with the reported Happy Ending by Kelela recording if available. Pause at 0:14 and two later positions away from boundaries. Open A then B, reverse the order and repeat after reopening. | Same recording, actual source, timing precision, active line and timed word at each position. Check the existing −650 ms adjustment if present. Never assign it to this recording just for the test. Record a substituted fixture separately if unavailable. |
+| P02 | On a disposable recording with zero adjustments import a synthetic ESLRC with word starts at 2.000 and 2.500 seconds and a second line at 4.000. Pause before and after each boundary, play through it, seek back, tap the second line and resume. | Both views advance through the same words and lines in order, stay still while paused and re-anchor after seek. Tap targets 4.000 seconds within player seek resolution. Repeat with line-only LRC and verify no word highlight is invented. |
+| P03 | Use the disposable fixture with a −650 ms track adjustment and +250 ms imported-source delta. Switch to Original with zero delta, return to the file, reset just its delta and reopen. Separately try an embedded offset. | Imported total −400 ms, Original −650 ms. The 4.000-second line with a −400 ms total and no embedded offset activates at 4.400 seconds. Tapping seeks to the same point. Reset leaves −650 ms. Embedded adjustment applies once. |
+| P04 | On a fresh track inspect Preferred timing with both secondary sources off. Cancel an enable prompt. With consent, enable one at a time and try Original, LRCLIB, LyricsPlus and Preferred from opposite views. | Cancel keeps preferences unchanged. Disabled sources stay off. Original syllables survive Preferred enrichment. Both views agree on timing owner and show available provider and donor credits. A fallback uses the actual timing owner's adjustment. |
+| P05 | Open **Compare & correct**. Preview two available versions, cancel, then apply a source, reopen and undo. Mark instrumental and undo. Change track during a pending comparison. | Preview alone saves nothing. Applying pins the verified source for this track only. Undo restores the prior choice. Instrumental suppresses lookup. Old previews cannot change the next track. |
+| P06 | Compare distinct live, studio or remastered editions. If an authorized test response is available, exercise conflicting identity, duration beyond two seconds, malformed data and multiple plausible durations. | No weak or ambiguous recording becomes selected or pinnable. Different recording, ambiguous result, invalid format and genuine miss remain distinguishable. Do not infer that a missing candidate proves ambiguity handling. |
+| P07 | Use **Manage lyric file** on a disposable track. Preview LRC, ESLRC, plain YRC and TTML. Cancel a replacement, then confirm one. Try malformed, oversized and wrong-ID files. Remove only the test copy. | UTF-8 spacing and supplied timing survive. YRC absolute word starts after an intro remain correct. Cancellation or rejection preserves the prior copy. Removal leaves the source document, offsets, local alignment and prior correction intact. |
+| P08 | Try TTML with multiple Spotify IDs including the current ID, then a conflicting set. Include lead and backing translations tagged fr-CA and de plus an untagged span. Change both views to each target, then fr, and reopen. | Explicit membership allows confirmation. A conflicting set is rejected. Only exact tagged alternatives appear on their own voice. No regional guess, untagged translation, external translation or alignment of imported text. |
+| P09 | With authorized overlapping provider versions, compare a skipped chorus, identical repeated text, conflicting readings, alternating singers and a parenthesized backing phrase. Inspect both views and line-only mode. | No donor reuse or shifted chorus. Existing translations, romanization, singer sides and credits survive. No doubled backing phrase. Mark unavailable provider combinations blocked even if the synthetic tests passed. |
+| P10 | Open comparison before and after **Check enabled sources**. Reopen inside the cache window, then after expiry. Observe offline fallback and any naturally occurring denial, 404, 429 or temporary failure. | Opening comparison adds no probe. Last network outcome is separate from this track's cache. Secondary hits expire after ten minutes, 404 misses after two. Other failures do not create misses. Cooldown is provider-specific and refreshes on reopening. No private data appears in health labels. |
+| P11 | Switch from one track to another and back rapidly while loading. Change source, close the sheet or picker, rotate, background, resume and dismiss the extension. Repeat with missing duration if encountered. | No stale lyrics, errors, offsets or file association appear on another track. No stuck loading UI, crash or orphaned sheet. Missing identity cannot trigger a weak metadata lookup. |
+| P12 | On disposable data only, check a fresh 32 MiB default and a prior explicit limit. Lower the limit below usage, attempt growth, then restore it. If an isolated backup fixture is available, restore preferences without the imported payload. | Existing copies survive a lower limit. Growth is refused without eviction. Explicit limits, track offsets, source deltas and corrections survive reopen. Plus backup excludes lyric payloads. Missing copies require reimport or a source change. |
+| P13 | Restore starting options and limits, remove only newly created fixtures, reopen both views and check the original recording and any pre-existing draft read-only. | Original data, overrides, timing and choices are intact. No unrelated settings or library changes. |
+
+For each case record **pending**, **pass**, **fail** or **blocked**, candidate version, anonymized fixture label, entry order, position, effective offset, timing owner and observed difference. For synchronization record line or word indices and timestamps without lyric text or screenshots containing lyrics. Report missing prerequisites and player seek resolution. Stop on data loss, unconsented traffic or a wrong recording. Leave any unobserved behavior pending or blocked and review failures before deciding acceptance. This handoff does not close Phase 5 or the roadmap.
+
 ### Phase 4 Item 25 final S24 Ultra smoke — 2026-12-17
 
 - Built and installed the QA-stripped debug module inside the integrated Spotify 9.2.0.2053 LSPatch wrapper on the S24 Ultra (SM-S928U) without clearing app data. Verified the embedded module SHA-256 `67423dcfefb81e6a2222de2a250e6429b8383ee8b82b4b551254daad1358ae6a`, outer signer `c081890cf2a1adf13e56d7b50a4f3d8edb35b7c46d6ccc732dd997b7e433be1d`, and installed wrapper SHA-256 matching `85dc0609408e976223413755bb94368332c44fc2f29fb2a9a852856232db0c10`.
@@ -583,3 +618,53 @@ A controlled retest confirmed that Song Credits closes on rotation. The sheet an
 Deferred checks include the extension startup failure screen, populated bookmark rows, the credits playback-change banner, starting and cancelling a sleep timer, live podcast segments, other appearance settings and larger font scales. TalkBack remains unverified at the user's direction. Song Credits landscape content remains unverified because the sheet closes during rotation. Phase 6 status is unchanged by these deferred checks.
 
 During the checks, playback remained paused on Logue at 7.02 seconds. Rotation settings were restored and font scale remained 1.15. Detailed device notes and screenshots are in the local scratch evidence area.
+
+
+### Phase 5 Checkpoint 6F — configurable external lyrics provider (offline)
+
+**Independent offline review complete. Phone acceptance pending.** Implemented [ExternalLyricsProvider.java](../app/src/main/java/com/lenerd46/spotifyplus/hooks/ExternalLyricsProvider.java) and documented the v1 JSON contract in [EXTERNAL_LYRICS_PROVIDER_API.md](EXTERNAL_LYRICS_PROVIDER_API.md) and [CHECKPOINT_6F_HANDOFF.md](CHECKPOINT_6F_HANDOFF.md).
+
+- **Offline verification:** `ExternalLyricsProviderTest` (13), `RichSyncLyricsTest` (25), `Phase5LyricsTest` (64), `TimedLyricsParserTest` (13), `ImportedLyricsTest` (15), `LyricsPhase3SettingsTest` (6) — **136 passed, 0 failed, 0 errors, 0 skips**. `git diff --check` passed.
+- **Independent review.** 151 JVM, 7 Node and 5 Python tests passed. Two pinned preparations produced identical Beautiful Lyrics bundles. The provider is credential-free. [Review findings and device matrix](CHECKPOINT_6F_HANDOFF.md).
+- **Pending:** On-device acceptance (extending the Phase 5 phone matrix to test `ExternalLyricsProvider` settings, `GET /v1/health`, `POST /v1/lyrics/lookup`, and `Owner.EXTERNAL` offsets).
+
+
+### Phase 5 Checkpoint 6G — self-hosted external lyrics backend (offline)
+
+**Independent offline review complete.** [Review record](CHECKPOINT_6G_HANDOFF.md) covers 30 Python and 28 JVM tests, seven synthetic library entries and the remaining deployment limits. Docker, TLS and device verification remain pending.
+
+The initial handoff reported 16 Python and 27 JVM tests. The independent review reproduced Windows connection resets, corrected the server and expanded coverage.
+- **Not verified offline:** Docker image build/run, live TLS/reverse-proxy deployment, and on-device S24 Ultra playback/lookup.
+
+
+### Phase 5 Checkpoint 6H — secure client authentication (offline)
+
+**Independent offline review complete.** [Review and exact commands](CHECKPOINT_6H_HANDOFF.md) cover 37 Python, 109 JVM and 7 extension tests with zero failures or skips. The authenticated loopback test uses real client and server code with a JVM test key. Android Keystore, host backup behavior, Docker, TLS and handset acceptance remain pending. Stop before 6I.
+
+
+### Phase 5 Checkpoint 6I — upstream lyrics adapters & provider orchestration (offline)
+
+**Independent review passed offline.** [Review record](CHECKPOINT_6I_HANDOFF.md) covers 48 Python, 148 JVM and 7 Node tests with no final failures or skips. Authenticated loopback comparison exercised a local primary, local AMLL TTML and injected synthetic LRCLIB transport. No remote provider, rights, container, TLS or phone acceptance. Stop before 6J.
+
+
+### Phase 5 Checkpoint 6J — combined offline verification & reproducibility
+
+**Independent review passed offline.** [Evidence and commands](CHECKPOINT_6J_HANDOFF.md) cover 49 backend, 164 JVM, 7 extension synchronization, 13 tooling and 26 host tests with no skips or final failures. Two isolated regenerations matched all 386 files against the checkout. Docker, trusted HTTPS, live provider authorization and phone acceptance remain pending. Stop before 6K.
+
+- **Reusable verifier:** Added `tools/verify_lyrics_offline.py` and `tools/test_verify_lyrics_offline.py` (9/9 tooling tests passed).
+- **Combined run (`python tools/verify_lyrics_offline.py --all`):** `environment` passed (`docker=False`), `backend` passed, `android` passed (**163 tests, 0 skipped**), `extension` passed. `git diff --check` passed.
+
+
+### Phase 5 Checkpoint 6K — hosting, HTTPS & authorized live-provider validation
+
+**Independent offline review passed.** [6K evidence](CHECKPOINT_6K_HANDOFF.md) records 267 passing tests, zero skips and two identical 386-file builds. Docker, Caddy execution, trusted HTTPS, authorized live providers and handset acceptance remain pending. Stop before 6L.
+
+- **Combined verifier (`python tools/verify_lyrics_offline.py --all`):** `environment` (`Docker available=False`), `backend` (53 tests), `android` (164 JVM tests), `extension` (7 sync tests), `tooling` (13 tests), `contracts`, and `reproducibility` (386 files, 26 host tests, tree `aeb436e76519433f4c38068d582ee8e8998380264f1d342f7add1cfbc8ae00e1`) all **PASSED**. `git diff --check` passed.
+
+
+### Phase 5 Checkpoint 6L — phone testing & end-to-end acceptance (partial)
+
+**Device:** Galaxy S24 Ultra (`SM-S928U`, Android 17), `com.lenerd46.spotifyplus` (`versionCode=42`), integrated LSPatch `9.2.0.2053` (`adb install -r`, data preserved). See [CHECKPOINT_6L_HANDOFF.md](CHECKPOINT_6L_HANDOFF.md).
+
+- **Passed:** `GET /v1/health` & `POST /v1/lyrics/lookup` against `https://my-cloudflare-lyrics.womakori.workers.dev`, **Compare & correct**, local lyric file import, per-source timing offsets, Now Playing ↔ Beautiful Lyrics sheet switching (after `MATCH_PARENT` fix in `BeautifulLyricsHook.java`), app lifecycle (rotation, background/foreground, force-stop/reopen), and rapid track switching.
+- **Not accepted:** Bearer token auth, credential rotation/revocation, anonymous-route denial, Worker access policy and log redaction. The Worker was tested in anonymous mode. Hosted endpoint provenance and TLS configuration were not independently verified. Repeat the managed-auth device matrix before closing 6L.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+  <body>
+    <div>
+      <p begin="00:01.000" end="00:04.000">
+        <span begin="00:01.000" end="00:02.200">Synthetic</span>
+        <span begin="00:02.300" end="00:04.000">verse</span>
+      </p>
+    </div>
+  </body>
+</tt>

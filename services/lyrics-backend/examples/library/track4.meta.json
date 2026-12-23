@@ -1,0 +1,11 @@
+{
+  "versionId": "synth-track4-richsync-v1",
+  "spotifyTrackId": "3333333333333333333333",
+  "title": "RichSync Fixture",
+  "artist": "Synthetic Band",
+  "album": "RichSync Album",
+  "durationMs": 150000,
+  "format": "richsync",
+  "lyricsFile": "track4.richsync.json",
+  "timingPrecision": "word"
+}

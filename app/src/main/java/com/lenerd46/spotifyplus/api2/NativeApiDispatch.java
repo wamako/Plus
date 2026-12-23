@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * executor so cancellation retains state across the full queue lifetime and interrupts
  * active HTTP requests immediately.
  *
- * <p>All non-credits operations continue to execute sequentially on the caller-supplied
- * {@code defaultExecutor}, preserving existing API-2 ordering guarantees.</p>
+ * <p>Lyrics cancellation also uses the independent cancellation executor so
+ * it can interrupt a lookup occupying the default worker.</p>
  */
 public final class NativeApiDispatch {
     public static final int CREDITS_QUEUE_CAPACITY = 16;
@@ -54,7 +54,7 @@ public final class NativeApiDispatch {
     }
 
     public Executor executorFor(String operation) {
-        if ("credits.cancel".equals(operation)) {
+        if ("credits.cancel".equals(operation) || "lyrics.cancelTiming".equals(operation)) {
             return cancelExecutor;
         }
         if (operation != null && operation.startsWith("credits.")) {

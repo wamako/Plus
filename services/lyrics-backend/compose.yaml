@@ -1,0 +1,26 @@
+services:
+  lyrics-backend:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      PLUS_LYRICS_AUTH_MODE: "managed"
+      PLUS_LYRICS_HOST: "0.0.0.0"
+      PLUS_LYRICS_PORT: "8787"
+      PLUS_LYRICS_LIBRARY_DIR: "/library"
+      PLUS_LYRICS_DB_PATH: "/data/lyrics_backend.sqlite3"
+      PLUS_LYRICS_CACHE_ENABLED: "true"
+      PLUS_LYRICS_CLIENT_CACHE_DEFAULT_TTL_SECONDS: "0"
+    volumes:
+      - ./examples/library:/library:ro
+      - lyrics-data:/data
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: "0.5"
+    pids_limit: 80
+    read_only: true
+
+volumes:
+  lyrics-data:

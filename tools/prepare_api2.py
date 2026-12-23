@@ -78,6 +78,20 @@ def remove_sdk_link(path):
     elif path.exists():
         shutil.rmtree(path)
 
+def link_suite_sdk(link, runtime_source):
+    # Host tests resolve the SDK's real path to locate its sibling nodejs runtime.
+    # A directory copy loses that relationship. Junctions work on Windows without
+    # requiring Developer Mode or permission to create symbolic links.
+    link.parent.mkdir(parents=True, exist_ok=True)
+    remove_sdk_link(link)
+    target = runtime_source.resolve(strict=True)
+    if sys.platform == 'win32':
+        run(['node', '-e', "require('node:fs').symlinkSync(process.argv[1], process.argv[2], 'junction')",
+             str(target), str(link.absolute())], link.parent)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=pathlib.Path)
@@ -85,7 +99,17 @@ def main():
     inputs.add_argument('--runtime-apk', type=pathlib.Path, help='Explicit legacy recovery from the verified R11 or original preview APK')
     inputs.add_argument('--binary-inputs', type=pathlib.Path, help='Retained checksum-pinned Node/Lyrics bundle (downloaded if absent)')
     parser.add_argument('--no-js-build', action='store_true')
+    parser.add_argument('--offline-rebuild', action='store_true', help='Require local inputs and installed JS dependencies, rebuild without npm ci')
     args=parser.parse_args()
+    if args.offline_rebuild:
+        if args.no_js_build or args.runtime_apk or not args.binary_inputs or not args.binary_inputs.is_file():
+            parser.error('Offline rebuild requires a local binary bundle and JS build')
+        for directory in (ROOT/'app/api2-source', ROOT/'.api2-cache/upstream-updates-c407383',
+                          ROOT/'.api2-cache'/f'lyrics-{LYRICS_WAVE1}', ROOT/'.api2-cache'/f'spotifyplus-extensions-{PLAY_NEXT[:10]}'):
+            if not directory.is_dir():
+                parser.error('Missing offline input: ' + directory.name)
+        import os
+        os.environ['npm_config_offline'] = 'true'
     cache=ROOT/'.api2-cache'; cache.mkdir(exist_ok=True)
     source=ROOT/'app/api2-source'
     if not source.exists():
@@ -264,6 +288,8 @@ def main():
 '''+content[end:]
     manager.write_text(content, encoding='utf-8')
     services=generated/'com/lenerd/spotifyplus/module/scripting/SpotifyServices.java'
+    replace(services, '            if (!sameTrack) {', '''            if (!sameTrack) {
+                com.lenerd46.spotifyplus.hooks.WordTimedLyrics.trackLeft(previous.optString("trackUri"));''')
     replace(services, '    public Object execute(String operation, JSONObject args) throws Exception {', '''    public Object execute(String operation, JSONObject args) throws Exception {
         if (operation.startsWith("shuffleplus.")) return com.lenerd46.spotifyplus.api2.ShufflePlusBridge.execute(loader, operation, args);
         if (operation.equals("lyrics.setLiked")) {
@@ -277,8 +303,15 @@ def main():
                         }
                     });
         }
-        if (operation.equals("lyrics.wordTiming")) return com.lenerd46.spotifyplus.hooks.WordTimedLyrics.extensionLookup(
-                context, com.google.gson.JsonParser.parseString(args.toString()).getAsJsonObject());
+        if (operation.equals("lyrics.cancelTiming"))
+            return com.lenerd46.spotifyplus.hooks.WordTimedLyrics.cancelExtensionLookup(args.optString("requestId"));
+        if (operation.equals("lyrics.wordTiming")) {
+            String uri = "spotify:track:" + args.optString("id");
+            if (!uri.equals(((JSONObject) execute("player.state", new JSONObject())).optString("trackUri"))) return null;
+            Object result = com.lenerd46.spotifyplus.hooks.WordTimedLyrics.extensionLookup(
+                    context, com.google.gson.JsonParser.parseString(args.toString()).getAsJsonObject());
+            return matchesCurrentTrack(uri) ? result : null;
+        }
         if (operation.equals("lyrics.chooseSource") || operation.equals("lyrics.genius") || operation.equals("lyrics.alignLocal")) {
             String uri = args.getString("uri");
             if (!uri.equals(((JSONObject) execute("player.state", new JSONObject())).optString("trackUri"))) return false;
@@ -303,6 +336,12 @@ def main():
         } catch (Exception unavailable) {
             return 0L;
         }
+    }
+
+    public static long lyricsPosition(String uri) {
+        SpotifyServices services = active;
+        if (services == null || uri == null || !services.matchesCurrentTrack(uri)) return -1;
+        return com.lenerd.spotifyplus.module.Utils.getCurrentPlaybackPosition();
     }
 
     private synchronized boolean matchesCurrentTrack(String uri) {
@@ -374,20 +413,24 @@ def main():
     runtime_source=source/'app/src/main/assets/nodejs-src'
     run(['node',str(ROOT/'extensions/local-suite/tools/patch-shuffle-sdk.mjs'),str(runtime_source)],ROOT)
     if not args.no_js_build:
-        run(['npm','ci','--ignore-scripts'],runtime_source)
+        if not args.offline_rebuild: run(['npm','ci','--ignore-scripts'],runtime_source)
         run(['npm','run','build'],runtime_source)
         for name in ['marketplace','settings']:
             project=source/'scripts'/name
-            run(['npm','ci','--ignore-scripts'],project)
+            if not args.offline_rebuild: run(['npm','ci','--ignore-scripts'],project)
             sdk_link=project/'node_modules/spotifyplus'
-            remove_sdk_link(sdk_link)
-            try:
-                sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
-            except OSError:
-                shutil.copytree(runtime_source.resolve(),sdk_link)
+            if args.offline_rebuild:
+                link_suite_sdk(sdk_link, runtime_source)
+            else:
+                remove_sdk_link(sdk_link)
+                try:
+                    sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
+                except OSError:
+                    shutil.copytree(runtime_source.resolve(),sdk_link)
             run(['npm','run','build'],project)
             run(['npm','run','check'],project)
-            if name == 'marketplace': run(['npm','test'],project)
+            if not args.offline_rebuild and name == 'marketplace': run(['npm','test'],project)
+    if not args.no_js_build and not args.offline_rebuild:
         run(['npm','test'],runtime_source)
         run(['npm','run','test:ui'],runtime_source)
         run(['npm','run','test:native'],runtime_source)
@@ -447,12 +490,7 @@ def main():
         raise RuntimeError('Invalid Play Next bundle')
     suite_root=ROOT/'extensions/local-suite'
     suite_sdk_link=suite_root/'node_modules/spotifyplus'
-    suite_sdk_link.parent.mkdir(parents=True,exist_ok=True)
-    remove_sdk_link(suite_sdk_link)
-    try:
-        suite_sdk_link.symlink_to(runtime_source.resolve(),target_is_directory=True)
-    except OSError:
-        shutil.copytree(runtime_source.resolve(),suite_sdk_link)
+    link_suite_sdk(suite_sdk_link, runtime_source)
     if not args.no_js_build or not (suite_root/'build/SpotifyPlus-Local-Extensions/bookmarks-plus/index.js').is_file():
         run(['npm','run','build'],suite_root)
     suite_stage=assets/'api2-extensions/local-suite'

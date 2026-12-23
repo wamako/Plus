@@ -15,6 +15,58 @@ public final class LyricsOffsetStore {
     public static final int COARSE_STEP_MS = 250;
     public static final int FINE_STEP_MS = 50;
 
+    /** The provider responsible for the displayed timing, independent of credits or selection. */
+    public enum Owner {
+        ORIGINAL("original"), LRCLIB("lrclib"), LYRICS_PLUS("lyricsplus"), LOCAL("local"), IMPORTED("imported"), EXTERNAL("external");
+
+        public final String key;
+        Owner(String key) { this.key = key; }
+    }
+
+    private static final java.util.Map<String, String> externalVersions = new java.util.LinkedHashMap<>();
+
+    public static synchronized void bindExternal(String id, String scope, String version) {
+        externalVersions.put(id, scope + "_" + version);
+        if (externalVersions.size() > 100) externalVersions.remove(externalVersions.keySet().iterator().next());
+    }
+
+    private static synchronized String deltaKey(SharedPreferences prefs, String uri, Owner owner) {
+        String track = normalizeTrackKey(uri);
+        String prefix = "spotify:track:";
+        if (owner == null || track == null || !track.startsWith(prefix) || track.length() != prefix.length() + 22) return null;
+        for (int i = prefix.length(); i < track.length(); i++) {
+            char c = track.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')) return null;
+        }
+        if (owner == Owner.EXTERNAL && prefs != null) {
+            String id = track.substring(prefix.length());
+            String scope = com.lenerd46.spotifyplus.hooks.ExternalLyricsProvider.scope(prefs);
+            String binding = externalVersions.getOrDefault(id, "");
+            if (!binding.startsWith(scope + "_")) binding = scope;
+            return "lyrics_external_delta_" + binding + "_" + id;
+        }
+        return "lyrics_source_delta_v1_" + owner.key + "_" + track.substring(prefix.length());
+    }
+
+    public static int sourceDelta(SharedPreferences prefs, String uri, Owner owner) {
+        String key = deltaKey(prefs, uri, owner);
+        if (prefs == null || key == null) return 0;
+        try { return clampOffsetMs(prefs.getInt(key, 0)); }
+        catch (ClassCastException invalidBackup) { return 0; }
+    }
+
+    public static void setSourceDelta(SharedPreferences prefs, String uri, Owner owner, int ms) {
+        String key = deltaKey(prefs, uri, owner);
+        if (prefs == null || key == null) return;
+        if (ms == 0) prefs.edit().remove(key).apply();
+        else prefs.edit().putInt(key, clampOffsetMs(ms)).apply();
+    }
+
+    public static int effectiveMs(SharedPreferences prefs, String uri, Owner owner) {
+        long sum = (long) getOffsetMs(prefs, uri) + sourceDelta(prefs, uri, owner);
+        return (int) Math.max(MIN_OFFSET_MS, Math.min(MAX_OFFSET_MS, sum));
+    }
+
     private LyricsOffsetStore() {
     }
 

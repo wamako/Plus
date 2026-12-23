@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlusExternalLyricsLookupResponseV1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "outcome"
+  ],
+  "if": {
+    "properties": {
+      "outcome": {
+        "const": "HIT"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "recording",
+      "format",
+      "content",
+      "versionId"
+    ]
+  },
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "HIT",
+        "MISS",
+        "AMBIGUOUS",
+        "MISMATCH",
+        "INVALID",
+        "UNSUPPORTED",
+        "DENIED",
+        "RESTRICTED",
+        "QUOTA",
+        "RATE_LIMITED",
+        "TRANSIENT"
+      ]
+    },
+    "providerName": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "versionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_:.~-]{1,128}$"
+    },
+    "recording": {
+      "type": "object",
+      "required": [
+        "title",
+        "artist",
+        "album",
+        "durationMs"
+      ],
+      "properties": {
+        "spotifyTrackId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{22}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1
+        },
+        "album": {
+          "type": "string",
+          "minLength": 1
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "ttml",
+        "lrc",
+        "eslrc",
+        "yrc",
+        "richsync",
+        "plain"
+      ]
+    },
+    "content": {
+      "type": "string"
+    },
+    "originalLanguage": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 16
+    },
+    "timingPrecision": {
+      "type": "string",
+      "enum": [
+        "word",
+        "line",
+        "plain"
+      ]
+    },
+    "translations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "language",
+          "format",
+          "content"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 16
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "lrc"
+            ]
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "romanization": {
+      "type": "object",
+      "required": [
+        "format",
+        "content"
+      ],
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": [
+            "lrc"
+          ]
+        },
+        "content": {
+          "type": "string"
+        }
+      }
+    },
+    "attributionUrl": {
+      "type": "string",
+      "format": "uri"
+    },
+    "cacheTtlSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400
+    },
+    "alternatives": { "$ref": "#/properties/candidates" },
+    "candidates": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": [
+          "versionId",
+          "recording"
+        ],
+        "properties": {
+          "versionId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:.~-]{1,128}$"
+          },
+          "recording": {
+            "$ref": "#/properties/recording"
+          },
+          "format": {
+            "type": "string"
+          },
+          "timingPrecision": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

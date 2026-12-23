@@ -1,0 +1,11 @@
+{
+  "versionId": "synth-track2-line-v1",
+  "spotifyTrackId": "1111111111111111111111",
+  "title": "Dual Version Fixture",
+  "artist": "Synthetic Duo",
+  "album": "Fixture Album",
+  "durationMs": 200000,
+  "format": "lrc",
+  "lyricsFile": "track2_v1.lrc",
+  "timingPrecision": "line"
+}

@@ -288,7 +288,7 @@ public final class LocalLyricsAlignment {
             edit.remove(entries.get(i)).remove("savedAt:" + entries.get(i));
         }
         edit.putString(trackId, content).putLong("savedAt:" + trackId, savedAtMs).apply();
-        appPrefs.edit().putString("lyrics_provider_" + trackId, WordTimedLyrics.LOCAL).apply();
+        LyricsVersions.choose(appPrefs, trackId, WordTimedLyrics.LOCAL).apply();
         return null;
     }
 

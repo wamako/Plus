@@ -72,10 +72,16 @@ public final class StorageBackupHelper {
         return SETTINGS_SCRIPT_ID.equals(scriptId) && key != null && key.startsWith(BACKUP_KEY_PREFIX);
     }
 
+    public static boolean localProviderKey(String store, String key) {
+        return "SpotifyPlus".equals(store) && key.startsWith("lyrics_external_");
+    }
+
     public static boolean isAllowedBackupPrefName(String name, Set<String> extraExtensionIds) {
         if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
             return false;
         }
+        // Local lyric copies and external provider auth tokens stay outside exports.
+        if ("SpotifyPlusImportedLyrics".equals(name) || "SpotifyPlusExternalLyricsAuth".equals(name)) return false;
         if ("SpotifyPlus".equals(name)
                 || "SpotifyPlusGlass".equals(name)
                 || "SpotifyPlusLayout".equals(name)
@@ -516,7 +522,7 @@ public final class StorageBackupHelper {
             List<String> keys = new ArrayList<>(all.keySet());
             Collections.sort(keys);
             for (String key : keys) {
-                entries.put(key, serializePrefValue(all.get(key)));
+                if (!localProviderKey(name, key)) entries.put(key, serializePrefValue(all.get(key)));
             }
             sharedPrefs.put(name, entries);
         }
@@ -614,6 +620,7 @@ public final class StorageBackupHelper {
                 Iterator<String> keys = entries.keys();
                 while (keys.hasNext()) {
                     String k = keys.next();
+                    if (localProviderKey(prefName, k)) continue;
                     applyPrefEntry(editor, k, entries.get(k));
                     restoredKeys++;
                 }

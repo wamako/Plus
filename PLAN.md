@@ -130,7 +130,33 @@ Complete this investigation at the start of Phase 5, before adding providers (it
 
 ### Phase 5 follow-up pass — additional lyric sources
 
-After validating the current Phase 5 candidate on the phone:
+**[Checkpoint 6 handoff](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6-handoff) complete offline. [Phone acceptance](docs/ROADMAP_ACCEPTANCE.md#phase-5-phone-acceptance-matrix) remains pending.** [Checkpoint 5](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-5--combined-offline-verification) verified the debug module and retained API-2 outputs. The [adopted sequence](docs/PHASE5_SOURCE_RESEARCH.md#adopted-checkpoint-4-sequence) through 4.8A covers shared Now Playing and extension timing, manual comparison and corrections, source offsets, local LRC/ESLRC/YRC/TTML import, vocal enrichment and provider health.
+
+Original remains the default lookup with opt-in LRCLIB and LyricsPlus. Spotify_lyric and BetterLyrics informed the design. AMLL metadata and NetEase-style YRC are supported in local files only. Online AMLL, NetEase, QQ Music and Kugou lack sufficient rights or recording evidence. Musixmatch and LyricFind remain deferred. PaxSenix, Megalobiz and BiniLyrics add access, authorization or duplication concerns. No new online route or floating overlay was added. Start the next separately authorized device pass with the reported two-view timing discrepancy.
+
+**[Checkpoint 6A feasibility review](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6a--musixmatch-and-lyricfind-feasibility) is ready for review.** Musixmatch documents a Spotify-ID lookup, RichSync and translated subtitles. Verify plan access, credentials, display rights, territory checks, reporting and retention before any implementation. LyricFind still requires an authorized partner schema. Both unofficial access paths are excluded. The existing phone matrix is unchanged.
+
+**[Checkpoint 6B access and pricing](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6b--authorized-musixmatch-access-and-costs) is ready for review.** Grow is the first reported timed tier, with no confirmed RichSync or translation entitlement. Verify pricing, both daily quotas, permission for synchronized playback, territory handling, credentials and view reporting in writing before implementation. No purchase, provider activation or unofficial fallback.
+
+**[Checkpoint 6C offline RichSync](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6c--offline-richsync) is ready for review.** Synthetic responses exercise recording identity, fragment timing and synchronized translations. All 105 focused JVM tests passed. The converter is unregistered. Live access and phone acceptance remain pending.
+
+**[Checkpoint 6D response review](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6d--richsync-response-review) is ready for review.** Corrected fractional timing and nested subtitles. Strvm returns raw JSON and uses a different translation method. All 111 focused offline tests passed. No live provider or phone acceptance.
+
+**[Checkpoint 6E offline lookup](docs/PHASE5_SOURCE_RESEARCH.md#checkpoint-6e--offline-lookup) is partial.** Synthetic lookup and cancellation checks passed. Musixmatch remains unavailable in the app pending an authorized access and display path.
+
+**[Checkpoint 6F independent review](docs/CHECKPOINT_6F_HANDOFF.md) passed focused offline checks.** The initial 6F HTTPS provider was credential-free. Both views share source selection and endpoint-specific version corrections. 151 JVM, 7 Node and 5 Python tests passed. Live service and handset acceptance remain pending. Stop before 6G.
+
+**[Checkpoint 6G independent review](docs/CHECKPOINT_6G_HANDOFF.md) passed offline.** 30 Python and 28 JVM tests passed. The local service supports six formats. Container execution, HTTPS deployment and phone acceptance remain pending. The 6H review follows.
+
+**[Checkpoint 6H independent review](docs/CHECKPOINT_6H_HANDOFF.md) passed offline.** Managed authentication covers health, lookup and version selection. The Java client and Python server passed loopback checks for rotation, revocation and throttling. Real Android Keystore, Docker, HTTPS and phone acceptance remain pending. The 6I review follows.
+
+**[Checkpoint 6I independent review](docs/CHECKPOINT_6I_HANDOFF.md) passed offline.** The production registry supports the local library, optional authorized AMLL files and an optional LRCLIB adapter tested with synthetic responses. Manual comparisons preserve the primary hit. Provider authorization, real HTTPS, deployment and phone acceptance remain open. Stop before 6J.
+
+**[Checkpoint 6J independent review](docs/CHECKPOINT_6J_HANDOFF.md) passed offline.** The combined runner passed 259 tests without skips. Two isolated API-2 builds matched all 386 checkout files using retained inputs. Fixed external translation selection and early denial delivery. Stop before 6K pending review of the host, authorized data and validation plan. Deployment, TLS and phone acceptance remain open.
+
+**[Checkpoint 6K independent review](docs/CHECKPOINT_6K_HANDOFF.md) passed offline.** 267 tests passed and both rebuilds matched 386 files. Managed startup requires an active key. The proxy defaults to denial. Stop before 6L pending container and trusted HTTPS checks. Live providers and phone testing remain unverified.
+
+The original investigation scope remains:
 
 1. Evaluate AMLL TTML lookup by Spotify track ID, including coverage, recording identity, word timing, duet and background-vocal handling, attribution, and caching.
 2. Review Spotify_lyric's confidence matching, manual correction, and per-source offsets. Add appropriate controls while preserving existing per-track offsets and edits.

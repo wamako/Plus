@@ -3,6 +3,11 @@ package com.lenerd46.spotifyplus.hooks;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.lenerd46.spotifyplus.SpotifyTrack;
+import com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsOffsetStore;
+import com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsOffsetStore.Owner;
+import com.lenerd46.spotifyplus.hooks.WordTimedLyrics.Outcome;
+import static com.lenerd46.spotifyplus.hooks.WordTimedLyrics.LRCLIB;
+import static com.lenerd46.spotifyplus.hooks.WordTimedLyrics.LYRICS_PLUS;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -51,6 +56,132 @@ public class Phase5LyricsTest {
         assertTrue(WordTimedLyrics.canSync(lines));
         assertEquals("Example", lines.getAsJsonArray("Content").get(0).getAsJsonObject().get("Text").getAsString());
         assertEquals("Syllable", words.get("Type").getAsString());
+    }
+
+    private static JsonObject mergeRow(String target, String donor) {
+        var result = json("{\"EndTime\":12,\"Content\":[" + target + "]}");
+        var source = json("{\"Source\":\"Fixture\",\"Content\":[" + donor + "]}");
+        var before = source.deepCopy();
+        WordTimedLyrics.enrich(result, source);
+        assertEquals(before, source);
+        return result.getAsJsonArray("Content").get(0).getAsJsonObject();
+    }
+
+    @Test public void skippedChorusAndSharedCandidatesCannotShiftOrReuseDonors() {
+        var target = json("""
+                {"Content":[{"Text":"A","StartTime":1},{"Text":"A","StartTime":1.4},
+                 {"Text":"A","StartTime":4},{"Text":"A","StartTime":7},{"Text":"A","StartTime":9}]}
+                """);
+        var donor = json("""
+                {"LyricOffset":0.25,"Content":[
+                  {"Text":"a","StartTime":8.25,"RomanizedText":"Last"},
+                  {"Text":"A","StartTime":1,"RomanizedText":"Ambiguous"},
+                  {"Text":"A","StartTime":3.75,"RomanizedText":"Middle"}]}
+                """);
+        var rows = WordTimedLyrics.enrich(target, donor).getAsJsonArray("Content");
+        for (int i : List.of(0, 1, 3)) assertFalse(rows.get(i).getAsJsonObject().has("RomanizedText"));
+        assertEquals("Middle", rows.get(2).getAsJsonObject().get("RomanizedText").getAsString());
+        assertEquals("Last", rows.get(4).getAsJsonObject().get("RomanizedText").getAsString());
+        assertEquals(8.25, donor.getAsJsonArray("Content").get(0).getAsJsonObject().get("StartTime").getAsDouble(), 0);
+    }
+
+    @Test public void timedAndPlainAuxiliariesCannotBeSplicedAcrossProviders() {
+        var row = mergeRow("""
+                {"StartTime":1,"Text":"A","TranslationLanguage":"fr",
+                 "Translation":[{"StartTime":1,"EndTime":2,"Text":"Old"}],"RomanizedText":"Keep"}
+                """, """
+                {"StartTime":1,"Text":"A","TranslationLanguage":"de","TranslatedText":"New",
+                 "Pronunciation":[{"StartTime":1,"EndTime":2,"Text":"Other"}]}
+                """);
+        assertEquals("fr", row.get("TranslationLanguage").getAsString());
+        assertFalse(row.has("TranslatedText"));
+        assertFalse(row.has("Pronunciation"));
+        assertEquals("Keep", row.get("RomanizedText").getAsString());
+    }
+
+    @Test public void conflictingDonorFieldsAreRejectedIndependently() {
+        String target = "{\"Text\":\"A\",\"StartTime\":1}";
+        var row = mergeRow(target, """
+                {"Lead":{"StartTime":1,"Text":"A","TranslatedText":"First","TranslationLanguage":"fr",
+                         "RomanizedText":"Read","RomanizationLanguage":"ja-Latn"},
+                 "TranslatedText":"Second","TranslationLanguage":"de"}
+                """);
+        assertFalse(row.has("TranslatedText"));
+        assertEquals("Read", row.get("RomanizedText").getAsString());
+        assertEquals("ja-Latn", row.get("RomanizationLanguage").getAsString());
+        var other = mergeRow(target, """
+                {"Lead":{"StartTime":1,"Text":"A","RomanizedText":"One"},
+                 "RomanizedText":"Two","TranslationLanguage":"und","TranslatedText":"Unknown"}
+                """);
+        assertFalse(other.has("RomanizedText"));
+        assertFalse(other.has("TranslatedText"));
+    }
+
+    @Test public void duetAndBackingRespectExistingRolesAndOccurrenceBounds() {
+        String target = "{\"Lead\":{\"Text\":\"A (Echo)\",\"StartTime\":1,\"EndTime\":2}}";
+        String donor = """
+                {"Text":"A (Echo)","StartTime":1,"OppositeAligned":true,
+                 "Background":[{"StartTime":1,"EndTime":2,"Syllables":[{"Text":"Back","StartTime":1,"EndTime":2}]}]}
+                """;
+        var valid = mergeRow(target, donor);
+        assertTrue(valid.get("OppositeAligned").getAsBoolean());
+        assertTrue(valid.has("Background"));
+        for (String bad : List.of(donor.replace("Back\"", "Echo\""),
+                donor.replace(":1,\"EndTime\":2", ":6,\"EndTime\":7"),
+                donor.replace("\"Syllables\"", "\"TranslatedText\":\"Untagged\",\"Syllables\""))) {
+            assertFalse(mergeRow(target, bad).has("Background"));
+        }
+        var fixed = mergeRow(target.replace("{\"Lead\"", "{\"OppositeAligned\":false,\"Lead\""), donor);
+        assertFalse(fixed.get("OppositeAligned").getAsBoolean());
+        assertFalse(fixed.has("Background"));
+    }
+
+    @Test public void auxiliaryClocksMustBelongToThisOccurrenceAndStayOrdered() {
+        String target = "{\"Text\":\"A\",\"StartTime\":1,\"EndTime\":2}";
+        String donor = """
+                {"StartTime":1,"EndTime":2,"Text":"A","TranslationLanguage":"en",
+                 "Translation":[{"StartTime":1,"EndTime":1.4,"Text":"X"},{"StartTime":1.5,"EndTime":2,"Text":"Y"}]}
+                """;
+        assertEquals(2, mergeRow(target, donor).getAsJsonArray("Translation").size());
+        for (String bad : List.of(donor.replace("1.5", "1.3"), donor.replace("1.5", "2.1"),
+                """
+                {"StartTime":1,"EndTime":2,"Text":"A","TranslationLanguage":"en",
+                 "Translation":[{"StartTime":6,"EndTime":7,"Text":"Later"}]}
+                """)) {
+            assertFalse(mergeRow(target, bad).has("Translation"));
+        }
+    }
+
+    @Test public void backingAndWordReadingsStayWithTheirOwnVoice() {
+        String target = """
+                {"Lead":{"StartTime":1,"EndTime":2,"Syllables":[{"Text":"A","RomanizedText":"Keep"}]}}
+                """;
+        String source = """
+                {"Text":"A","StartTime":1,"RomanizedText":"Other",
+                 "Background":[{"StartTime":1,"EndTime":2,
+                 "Syllables":[{"Text":"B","StartTime":1,"EndTime":2,"RomanizedText":"Backing"}]}]}
+                """;
+        var row = mergeRow(target, source);
+        assertFalse(row.getAsJsonObject("Lead").has("RomanizedText"));
+        assertTrue(row.getAsJsonArray("Background").toString().contains("Backing"));
+        assertEquals(row, mergeRow(row.toString(), source.replace("Backing", "Replacement")));
+    }
+
+    @Test public void identicalTimestampDuplicatesAreAmbiguousInEitherDirection() {
+        String row = "{\"Text\":\"Same\",\"StartTime\":1,\"RomanizedText\":\"Reading\"}";
+        String single = "{\"Text\":\"Same\",\"StartTime\":1}";
+        assertFalse(mergeRow(single, row + "," + row).has("RomanizedText"));
+        assertFalse(mergeRow(single + "," + single, row).has("RomanizedText"));
+    }
+
+    @Test public void existingDonorCreditCannotBeReplacedOrMisapplied() {
+        var target = json("""
+                {"EnrichmentSource":"First","Content":[{"Text":"A","StartTime":1}]}
+                """);
+        var donor = json("""
+                {"Source":"Second","Content":[{"Text":"A","StartTime":1,"RomanizedText":"Other"}]}
+                """);
+        assertEquals(target.deepCopy(), WordTimedLyrics.enrich(target, donor));
     }
 
     @Test public void repeatedLinesArePairedByTimeAndExtrasNeedOneThirdCoverage() {
@@ -695,7 +826,7 @@ public class Phase5LyricsTest {
         assertEquals(350, com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsOffsetStore.getOffsetMs(appPrefs, uri));
     }
 
-    private static final class MapSharedPreferences implements android.content.SharedPreferences {
+    static final class MapSharedPreferences implements android.content.SharedPreferences {
         private final java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
 
         @Override public java.util.Map<String, ?> getAll() { return new java.util.LinkedHashMap<>(data); }
@@ -735,6 +866,613 @@ public class Phase5LyricsTest {
         @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
     }
 
+    private static final String LRC = """
+            {"trackName":"Fixture","artistName":"Unit","albumName":"Set","duration":30,
+             "syncedLyrics":"[00:01.00]Alpha\\n[00:02.00]Beta"}
+            """;
+    private static final String WORDS = """
+            {"type":"Word","metadata":{"title":"Fixture","artist":"Unit","album":"Set",
+             "totalDuration":"0:30.000","source":"Test source"},
+             "lyrics":[{"time":1000,"duration":500,"text":"Alpha",
+             "syllabus":[{"text":"Alpha","time":1000,"duration":500}]}]}
+            """;
+
+    // Intercept before DNS. Tests exercise real HTTP classification, conversion and cache policy.
+    private static final class SecondaryFixture {
+        final SpotifyTrack track = new SpotifyTrack("Fixture", "Unit", "Set", "", 0, "", 0, "", 30_000, false);
+        long now;
+        int calls;
+        int code = 200;
+        String retry;
+        String body = LRC;
+        final WordTimedLyrics.SecondaryLookup lookup = new WordTimedLyrics.SecondaryLookup(() -> now);
+        final okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            calls++;
+            if (code == 0) throw new IOException("synthetic offline");
+            var reply = new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code).message("fixture").body(okhttp3.ResponseBody.create(body, okhttp3.MediaType.get("application/json")));
+            if (retry != null) reply.header("Retry-After", retry);
+            return reply.build();
+        }).build();
+
+        WordTimedLyrics.Attempt fetch(String source) {
+            return lookup.fetch(track, 30_000, source, client);
+        }
+
+        void expect(String source, WordTimedLyrics.Outcome expected) {
+            var attempt = fetch(source);
+            assertEquals(expected, attempt.outcome());
+            assertEquals(expected == WordTimedLyrics.Outcome.HIT, attempt.converted() != null);
+        }
+    }
+
+    @Test public void comparisonRanksOnlyVerifiedVersionsAndKeepsTiesExplicit() {
+        var f = new SecondaryFixture();
+        f.body = LRC.replace(":30,", ":32,");
+        var line = f.fetch(LRCLIB);
+        f.body = WORDS;
+        var word = f.fetch(LYRICS_PLUS);
+        var rows = LyricsVersions.rank("a", line.converted(), null, 30000, line, word);
+        assertEquals(3, rows.size());
+        assertTrue(rows.get(0).byId());
+        assertEquals(LYRICS_PLUS, rows.get(1).source());
+        assertTrue(rows.get(1).preview().contains("Word timing"));
+        assertTrue(rows.get(1).preview().contains("Test source"));
+        assertTrue(rows.get(2).preview().contains("+2000 ms"));
+        assertTrue(rows.get(2).preview().contains("Line timing"));
+        assertEquals(2, LyricsVersions.rank("a", null, null, 31000, line, word).size());
+        assertTrue(LyricsVersions.rank("a", null, null, 27999, line, word).isEmpty());
+        var variant = new SecondaryFixture();
+        variant.body = LRC.replace("Fixture", "Fixture (Live)");
+        assertTrue(LyricsVersions.rank("a", null, null, 30000, variant.fetch(LRCLIB), null).isEmpty());
+    }
+
+    @Test public void previewPreservesOccurrencesTimingAndRejectsUnsupportedLocalData() {
+        var local = """
+                {"Type":"Line","LyricOffset":0.25,"Content":[{"StartTime":1,"Text":"Alpha"},
+                {"StartTime":2,"Text":"Alpha"}]}
+                """;
+        var rows = LyricsVersions.rank("a", null, local, 30000, null, null);
+        String sample = rows.get(0).preview();
+        assertTrue(sample.contains("0:01.250  Alpha"));
+        assertTrue(sample.contains("0:02.250  Alpha"));
+        assertEquals(sample, rows.get(0).preview());
+        assertEquals(local, rows.get(0).raw());
+        for (String broken : List.of("{}", "{")) {
+            var bad = LyricsVersions.rank("a", null, broken, 30000, null, null);
+            assertFalse(LyricsVersions.apply(new MapSharedPreferences(), "a", bad.get(0), bad));
+        }
+    }
+
+    @Test public void correctionsAreReversibleAndLeaveDraftOffsetAndOtherTracksAlone() {
+        var prefs = new MapSharedPreferences();
+        prefs.edit().putString("lyrics_provider_a", LYRICS_PLUS).putBoolean("lyrics_lrclib_enabled", true)
+                .putInt("offset", -650).putString("draft", "fixture").apply();
+        var before = prefs.getAll();
+        var hit = new SecondaryFixture().fetch(LRCLIB);
+        var rows = LyricsVersions.rank("a", null, null, 30000, hit, null);
+        var row = rows.get(0);
+        assertTrue(row.preview().contains("Alpha"));
+        assertEquals(before, prefs.getAll());
+        assertFalse(LyricsVersions.apply(prefs, "b", row, rows));
+        assertTrue(LyricsVersions.apply(prefs, "a", row, rows));
+        assertEquals(LRCLIB, WordTimedLyrics.selectedSource(prefs, "a"));
+        assertEquals(WordTimedLyrics.PREFERRED, WordTimedLyrics.selectedSource(prefs, "b"));
+        var original = json(hit.converted());
+        assertNull(WordTimedLyrics.withOriginal(hit, LRCLIB, original).lyrics());
+        assertNotNull(WordTimedLyrics.withOriginal(hit, LRCLIB, original, true).lyrics());
+        LyricsVersions.mark(prefs, "a", true);
+        assertEquals(LyricsVersions.INSTRUMENTAL, WordTimedLyrics.selectedSource(prefs, "a"));
+        LyricsVersions.mark(prefs, "a", false);
+        assertEquals(LRCLIB, WordTimedLyrics.selectedSource(prefs, "a"));
+        LyricsVersions.undo(prefs, "a");
+        assertEquals(before, prefs.getAll());
+        assertTrue(LyricsVersions.apply(prefs, "a", row, rows));
+        LyricsVersions.mark(prefs, "a", true);
+        LyricsVersions.choose(prefs, "a", WordTimedLyrics.LOCAL).apply();
+        assertEquals(WordTimedLyrics.LOCAL, WordTimedLyrics.selectedSource(prefs, "a"));
+        assertEquals("", LyricsVersions.pinned(prefs, "a"));
+    }
+
+    @Test public void checkHonorsConsentExpiryAndTrackCancellation() {
+        var prefs = new MapSharedPreferences();
+        var f = new SecondaryFixture();
+        var rec = new WordTimedLyrics.Recording("a", f.track, 30000);
+        try (var session = LyricsSession.open("compare:test", "a")) {
+            WordTimedLyrics.checkEnabled(prefs, rec, session, f.lookup, f.client);
+            assertEquals(0, f.calls);
+            prefs.edit().putBoolean("lyrics_lrclib_enabled", true).apply();
+            for (int i = 0; i < 2; i++)
+                assertEquals("", WordTimedLyrics.checkEnabled(prefs, rec, session, f.lookup, f.client));
+            assertEquals(1, f.calls);
+            var rows = LyricsVersions.rank("a", null, null, 30000, f.lookup.cached(rec, LRCLIB), null);
+            prefs.edit().putBoolean("lyrics_lrclib_enabled", false).apply();
+            assertFalse(LyricsVersions.apply(prefs, "a", rows.get(0), rows));
+            prefs.edit().putBoolean("lyrics_lrclib_enabled", true).apply();
+            f.now = 3_600_000;
+            var expired = LyricsVersions.rank("a", null, null, 30000, f.lookup.cached(rec, LRCLIB), null);
+            assertFalse(LyricsVersions.apply(prefs, "a", rows.get(0), expired));
+            WordTimedLyrics.trackLeft("spotify:track:a");
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> WordTimedLyrics.checkEnabled(prefs, rec, session, f.lookup, f.client));
+            assertEquals(1, f.calls);
+        }
+    }
+
+    @Test public void comparisonKeepsFailureReasonsSeparateAndSkipsMarkedTracks() {
+        var prefs = new MapSharedPreferences();
+        prefs.edit().putBoolean("lyrics_lrclib_enabled", true).apply();
+        for (var outcome : List.of(Outcome.MISS, Outcome.TRANSIENT, Outcome.RATE_LIMITED, Outcome.MISMATCH)) {
+            var f = new SecondaryFixture();
+            f.code = switch (outcome) {
+                case MISS -> 404;
+                case TRANSIENT -> 500;
+                case RATE_LIMITED -> 429;
+                default -> 200;
+            };
+            f.body = LRC.replace("Set", "Set Remaster");
+            var rec = new WordTimedLyrics.Recording("a", f.track, 30000);
+            try (var session = LyricsSession.open("compare:failure", "a")) {
+                LyricsVersions.mark(prefs, "a", true);
+                assertThrows(java.util.concurrent.CancellationException.class,
+                        () -> WordTimedLyrics.checkEnabled(prefs, rec, session, f.lookup, f.client));
+                assertEquals(0, f.calls);
+                LyricsVersions.mark(prefs, "a", false);
+                assertEquals(outcome.status(LRCLIB),
+                        WordTimedLyrics.checkEnabled(prefs, rec, session, f.lookup, f.client));
+                assertTrue(LyricsVersions.rank("a", null, null, 30000, f.lookup.cached(rec, LRCLIB), null).isEmpty());
+                assertEquals("", LyricsVersions.pinned(prefs, "a"));
+            }
+        }
+    }
+
+    @Test public void sourceDeltasPreserveLegacyTrackOffsetsPinsAndIndependentReset() {
+        String id = "abcdefghijklmnopqrstuv", uri = "spotify:track:" + id;
+        var prefs = new MapSharedPreferences();
+        prefs.edit().putInt("lyrics_offset_" + uri, -650).putString("lyrics_correction_v1_" + id, LRCLIB)
+                .putString("draft", "fixture").apply();
+        var before = prefs.getAll();
+        for (Owner owner : Owner.values()) assertEquals(-650, LyricsOffsetStore.effectiveMs(prefs, uri, owner));
+        assertEquals(before, prefs.getAll());
+        LyricsOffsetStore.setSourceDelta(prefs, "https://open.spotify.com/track/" + id + "?a=b", Owner.LRCLIB, 250);
+        LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LOCAL, -50);
+        assertEquals(java.util.Map.of("original", -650, "local", -700, "imported", -650, "lrclib", -400, "lyricsplus", -650, "external", -650),
+                WordTimedLyrics.liveOffsets(prefs, uri));
+        assertEquals(-400, LyricsOffsetStore.effectiveMs(prefs, uri, Owner.LRCLIB));
+        assertEquals(-700, LyricsOffsetStore.effectiveMs(prefs, uri, Owner.LOCAL));
+        assertEquals(-650, LyricsOffsetStore.effectiveMs(prefs, uri, Owner.ORIGINAL));
+        assertEquals(0, LyricsOffsetStore.effectiveMs(prefs, "spotify:track:" + "b".repeat(22), Owner.LRCLIB));
+        assertEquals(LRCLIB, WordTimedLyrics.selectedSource(prefs, id));
+        LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LRCLIB, 0);
+        assertFalse(prefs.contains("lyrics_source_delta_v1_lrclib_" + id));
+        assertEquals(-700, LyricsOffsetStore.effectiveMs(prefs, uri, Owner.LOCAL));
+        LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LOCAL, 0);
+        assertEquals(before, prefs.getAll());
+    }
+
+    @Test public void combinedClockAndSeekClampWithoutFlatteningComponents() {
+        var prefs = new MapSharedPreferences();
+        String uri = "spotify:track:abcdefghijklmnopqrstuv";
+        var clock = new LyricsPlaybackClock(0);
+        for (int sign : new int[]{1, -1}) {
+            LyricsOffsetStore.setOffsetMs(prefs, uri, sign * 9900);
+            LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LYRICS_PLUS, sign * 250);
+            int effective = LyricsOffsetStore.effectiveMs(prefs, uri, Owner.LYRICS_PLUS);
+            assertEquals(sign * 10000, effective);
+            assertEquals(15, clock.seconds(1000, LyricsPlaybackClock.seekTarget(15, effective), false, effective), 0.001);
+            LyricsOffsetStore.setOffsetMs(prefs, uri, 0);
+            assertEquals(sign * 250, LyricsOffsetStore.effectiveMs(prefs, uri, Owner.LYRICS_PLUS));
+        }
+        LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LRCLIB, Integer.MAX_VALUE);
+        assertEquals(10000, LyricsOffsetStore.sourceDelta(prefs, uri, Owner.LRCLIB));
+        LyricsOffsetStore.setSourceDelta(prefs, "spotify:episode:abcdefghijklmnopqrstuv", Owner.LOCAL, 50);
+        assertEquals(0, LyricsOffsetStore.sourceDelta(prefs, uri, Owner.LOCAL));
+    }
+
+    @Test public void timingOwnerFollowsResolvedLyricsEvenWhenSourceLabelsDisagree() {
+        var f = new SecondaryFixture();
+        var original = json(f.fetch(LRCLIB).converted());
+        assertEquals(Owner.ORIGINAL, WordTimedLyrics.withOriginal(f.fetch(LRCLIB), LRCLIB, original).owner());
+        assertEquals(Owner.LRCLIB, WordTimedLyrics.withOriginal(f.fetch(LRCLIB), LRCLIB, original, true).owner());
+        f.body = WORDS;
+        var words = f.fetch(LYRICS_PLUS);
+        assertEquals(Owner.LYRICS_PLUS, WordTimedLyrics.withOriginal(words, LYRICS_PLUS, original).owner());
+        var prefs = new MapSharedPreferences();
+        assertEquals(Owner.ORIGINAL, WordTimedLyrics.select(f.track, 30000, original, LRCLIB, prefs, f.client).owner());
+        var donor = WordTimedLyrics.withOriginal(f.fetch(LRCLIB), LRCLIB, null);
+        var preferred = WordTimedLyrics.preferOriginalTiming(donor, json(words.converted()), true);
+        assertNotNull(preferred.lyrics());
+        assertEquals(Owner.ORIGINAL, preferred.owner());
+    }
+
+    @Test public void restoredIntegerOffsetsKeepSourceAndTrackKeysSeparate() throws Exception {
+        String uri = "spotify:track:abcdefghijklmnopqrstuv";
+        var prefs = new MapSharedPreferences();
+        LyricsOffsetStore.setOffsetMs(prefs, uri, -650);
+        LyricsOffsetStore.setSourceDelta(prefs, uri, Owner.LRCLIB, 250);
+        var restored = new MapSharedPreferences();
+        var edit = restored.edit();
+        for (var item : prefs.getAll().entrySet()) {
+            com.lenerd46.spotifyplus.api2.StorageBackupHelper.applyPrefEntry(edit, item.getKey(), item.getValue());
+        }
+        edit.apply();
+        assertEquals(prefs.getAll(), restored.getAll());
+        assertEquals(-400, LyricsOffsetStore.effectiveMs(restored, uri, Owner.LRCLIB));
+        assertEquals(-650, LyricsOffsetStore.effectiveMs(restored, uri, Owner.LOCAL));
+    }
+
+    @Test public void sharedPositionAppliesSavedAdjustmentOnceAcrossPausesSeeksAndResumes() {
+        var clock = new LyricsPlaybackClock(0);
+        var prefs = new MapSharedPreferences();
+        String uri = "spotify:track:abcdefghijklmnopqrstuv";
+        com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsOffsetStore.setOffsetMs(prefs, uri, -650);
+        int offset = com.lenerd46.spotifyplus.beautifullyrics.entities.LyricsOffsetStore.getOffsetMs(prefs, uri);
+        assertEquals(1650, LyricsPlaybackClock.seekTarget(1, offset));
+        assertEquals(900, LyricsPlaybackClock.seekTarget(1, 100));
+        assertEquals(0, LyricsPlaybackClock.seekTarget(0.25, 300));
+        assertEquals(13.35, clock.seconds(0, 14000, true, offset), 0.00001);
+        assertEquals(13.35, clock.seconds(100, 14000, false, offset), 0.00001);
+        assertEquals(13.35, clock.seconds(4000, -1, false, offset), 0.00001);
+        assertEquals(0.999, clock.seconds(4100, 1649, false, offset), 0.00001);
+        assertEquals(1, clock.seconds(4200, 1650, true, offset), 0.00001);
+        assertEquals(1.001, clock.seconds(4201, 1651, true, offset), 0.00001);
+        assertEquals(1.75, clock.seconds(4300, 1650, false, 100), 0.00001);
+        assertEquals(1.65, clock.seconds(4400, 1650, false, 0), 0.00001);
+        assertEquals(1.65, clock.seconds(4500, 1650, true, 0), 0.00001);
+        assertEquals(1.7, clock.seconds(4550, -1, true, 0), 0.00001);
+    }
+
+    @Test public void externalLookupUsesExplicitExtensionTargetWithoutChangingNativeLanguage() {
+        var prefs = new MapSharedPreferences();
+        prefs.edit().putString("lyrics_translation_language", "fr").apply();
+        assertEquals("es", WordTimedLyrics.externalLanguage(prefs, "ES"));
+        assertEquals("", WordTimedLyrics.externalLanguage(prefs, ""));
+        assertEquals("", WordTimedLyrics.externalLanguage(prefs, "invalid"));
+        assertEquals("fr", WordTimedLyrics.externalLanguage(prefs, null));
+    }
+
+    @Test public void bothViewsReuseOnlyTheVerifiedRecordingAndSelection() {
+        String id = "abcdefghijklmnopqrstuv";
+        var prefs = new MapSharedPreferences();
+        assertEquals(WordTimedLyrics.PREFERRED, WordTimedLyrics.selectedSource(prefs, id));
+        prefs.edit().putBoolean("lyrics_original_" + id, true).apply();
+        assertEquals(WordTimedLyrics.ORIGINAL, WordTimedLyrics.selectedSource(prefs, id));
+        prefs.edit().putString("lyrics_provider_" + id, LRCLIB).apply();
+        assertEquals(LRCLIB, WordTimedLyrics.selectedSource(prefs, id));
+        var selection = new WordTimedLyrics.Selection(id, LRCLIB, false, true, false);
+        var f = new SecondaryFixture();
+        var raw = json(f.fetch(LRCLIB).converted());
+        raw.addProperty("LyricOffset", 0.25);
+        var result = new WordTimedLyrics.Resolved(raw.toString(), "", false, 30000, Owner.ORIGINAL);
+        try (var session = LyricsSession.open("api:fixture", id)) {
+            WordTimedLyrics.remember(session, selection, result, 100);
+            var display = json(WordTimedLyrics.shared(selection, 101).lyrics());
+            WordTimedLyrics.applyDisplayOffset(display);
+            WordTimedLyrics.applyDisplayOffset(display);
+            assertEquals(1.25, display.getAsJsonArray("Content").get(0).getAsJsonObject().get("StartTime").getAsDouble(), 0);
+            assertEquals(Owner.ORIGINAL, WordTimedLyrics.shared(selection, 102).owner());
+            assertEquals(raw, json(WordTimedLyrics.shared(selection, 102).lyrics()));
+            assertNull(WordTimedLyrics.shared(selection, 120100));
+            assertNull(WordTimedLyrics.shared(new WordTimedLyrics.Selection("other", LRCLIB, false, true, false), 101));
+            assertNull(WordTimedLyrics.shared(new WordTimedLyrics.Selection(id, LRCLIB, false, false, false), 101));
+            assertNull(WordTimedLyrics.shared(new WordTimedLyrics.Selection(id, LRCLIB, true, true, false), 101));
+            assertNull(WordTimedLyrics.shared(new WordTimedLyrics.Selection(id, LYRICS_PLUS, false, true, true), 101));
+            WordTimedLyrics.trackLeft("spotify:track:" + id);
+            assertNull(WordTimedLyrics.shared(selection, 103));
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> WordTimedLyrics.remember(session, selection, result, 104));
+        }
+    }
+
+    @Test public void queuedCancellationAndRapidTrackChangesCannotPublishAnOldOccurrence() {
+        assertTrue(WordTimedLyrics.cancelExtensionLookup("queued"));
+        assertThrows(java.util.concurrent.CancellationException.class, () -> LyricsSession.open("api:queued", "A"));
+        try (var old = LyricsSession.open("api:old", "A"); var nativeView = LyricsSession.open("native:1", "A")) {
+            WordTimedLyrics.trackLeft("spotify:track:A");
+            try (var next = LyricsSession.open("api:second", "B"); var current = LyricsSession.open("api:new", "A")) {
+                WordTimedLyrics.trackLeft("spotify:track:B");
+                assertThrows(java.util.concurrent.CancellationException.class, old::check);
+                assertThrows(java.util.concurrent.CancellationException.class, next::check);
+                current.check();
+                nativeView.check();
+                LyricsSession.invalidate("A");
+                assertThrows(java.util.concurrent.CancellationException.class, nativeView::check);
+                assertThrows(java.util.concurrent.CancellationException.class, current::check);
+            }
+        }
+    }
+
+    @Test public void closingOneViewCancelsItsCallWithoutCachingOrCancellingOtherRequests() {
+        var f = new SecondaryFixture();
+        var owned = new java.util.concurrent.atomic.AtomicReference<okhttp3.Call>();
+        var client = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+            owned.set(chain.call());
+            WordTimedLyrics.cancelExtensionLookup("pending");
+            throw new IOException("cancelled fixture");
+        }).build();
+        try (var session = LyricsSession.open("api:pending", "A");
+             var other = LyricsSession.open("api:other", "A")) {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> f.lookup.fetch(f.track, 30000, LRCLIB, client, session));
+            assertTrue(owned.get().isCanceled());
+            var prefs = new MapSharedPreferences();
+            prefs.edit().putBoolean("lyrics_lrclib_enabled", true).apply();
+            assertTrue(f.lookup.health(prefs, null, null).contains("LRCLIB · No request yet"));
+            other.check();
+            f.expect(LRCLIB, Outcome.HIT);
+            assertEquals(1, f.calls);
+        }
+    }
+
+    @Test public void lyricsCancellationDoesNotQueueBehindTheLookup() {
+        var dispatch = new com.lenerd46.spotifyplus.api2.NativeApiDispatch(Runnable::run);
+        try {
+            assertNotSame(dispatch.executorFor("lyrics.wordTiming"), dispatch.executorFor("lyrics.cancelTiming"));
+        } finally {
+            dispatch.shutdownNow();
+        }
+    }
+
+    @Test public void healthIsPassiveRedactedAndSeparatesSessionFromTrackCache() {
+        var f = new SecondaryFixture();
+        var prefs = new MapSharedPreferences();
+        var track = new WordTimedLyrics.Recording("private-id", f.track, 30000);
+        assertTrue(f.lookup.health(prefs, track, null).contains("LRCLIB · Off"));
+        prefs.edit().putBoolean("lyrics_lrclib_enabled", true).apply();
+        assertTrue(f.lookup.health(prefs, track, null).contains("LRCLIB · No request yet"));
+        assertEquals(0, f.calls);
+        f.expect(LRCLIB, Outcome.HIT);
+        f.code = 503;
+        f.retry = "21";
+        assertEquals(Outcome.RATE_LIMITED, f.lookup.fetch(f.track, 31000, LRCLIB, f.client).outcome());
+        f.now = 1500;
+        f.expect(LRCLIB, Outcome.HIT);
+        String report = f.lookup.health(prefs, track, Outcome.TRANSIENT);
+        assertTrue(report.contains("Original lyrics · Temporary failure"));
+        assertTrue(report.contains("LRCLIB · Rate limited · Retry in 20 s · This track cached"));
+        assertTrue(report.contains("LyricsPlus · Off"));
+        for (String secret : List.of("Fixture", "Unit", "Set", "Alpha", "private-id", "https:", "30000"))
+            assertFalse(report.contains(secret));
+        assertEquals(2, f.calls);
+        f.now = 600000;
+        String after = f.lookup.health(prefs, track, null);
+        assertFalse(after.contains("Retry in"));
+        assertFalse(after.contains("cached"));
+        f.code = 404;
+        f.expect(LRCLIB, Outcome.MISS);
+        assertTrue(f.lookup.health(prefs, track, null).contains("Cached miss for this track"));
+        prefs.edit().putBoolean("lyrics_lrclib_enabled", false).apply();
+        assertFalse(f.lookup.health(prefs, track, null).contains("cached"));
+        assertEquals(3, f.calls);
+    }
+
+    @Test public void conflictingKeysAndControlCharactersFailClosedWithoutCaching() {
+        var f = new SecondaryFixture();
+        for (String body : List.of(LRC.replace("{", "{\"trackName\":\"Fixture (Live)\","),
+                LRC.replace("{", "{\"duration\":130,"), LRC.replace("Fixture", "Fixture\\n"),
+                LRC + "{}", LRC.replace("Fixture", "Fixture\\u0000"))) {
+            f.body = body;
+            f.expect(LRCLIB, Outcome.INVALID);
+        }
+        f.body = WORDS.replace("\"title\":", "\"title\":\"Other\",\"title\":");
+        f.expect(LYRICS_PLUS, Outcome.INVALID);
+        f.body = WORDS;
+        f.expect(LYRICS_PLUS, Outcome.HIT);
+        var bad = new SpotifyTrack("Fixture\n", "Unit", "Set", "", 0, "", 0, "", 30000, false);
+        assertEquals(Outcome.MISSING_IDENTITY, f.lookup.fetch(bad, 30000, LRCLIB, f.client).outcome());
+        assertEquals(7, f.calls);
+    }
+
+    @Test public void multiplePlausibleRecordingsAreNeverRankedOrCached() {
+        var f = new SecondaryFixture();
+        f.body = "[" + LRC + "," + LRC.replace(":30,", ":31,") + "]";
+        f.expect(LRCLIB, Outcome.AMBIGUOUS);
+        assertNull(f.lookup.cached(new WordTimedLyrics.Recording("a", f.track, 30000), LRCLIB));
+        for (String body : List.of("[" + LRC + "]", "[" + LRC + "," + LRC + "]",
+                "[" + LRC + "," + LRC.replace("Alpha", "Other") + "]",
+                "[" + LRC + ",{}]", "[" + LRC + "," + LRC.replace("Set", "Set Live") + "]")) {
+            f.body = body;
+            f.expect(LRCLIB, Outcome.INVALID);
+        }
+        f.body = LRC;
+        f.expect(LRCLIB, Outcome.HIT);
+        assertEquals(7, f.calls);
+    }
+
+    @Test public void secondaryRecordingEvidenceIsRequiredBeforeMatching() {
+        var f = new SecondaryFixture();
+        for (String field : List.of("trackName", "artistName", "albumName", "duration")) {
+            var record = json(LRC);
+            record.remove(field);
+            f.body = record.toString();
+            f.expect(LRCLIB, Outcome.INVALID);
+        }
+        for (String value : List.of(LRC.replace("Fixture", "Fixture (Live)"), LRC.replace("Set", "Set Remaster"),
+                LRC.replace("Unit", "Other"), LRC.replace(":30,", ":32.001,"))) {
+            f.body = value;
+            f.expect(LRCLIB, Outcome.MISMATCH);
+        }
+        f.body = LRC.replace(":30,", ":32,");
+        f.expect(LRCLIB, Outcome.HIT);
+        assertEquals(9, f.calls);
+    }
+
+    @Test public void secondaryInvalidResponsesNeverPoisonTheNextLookup() {
+        var f = new SecondaryFixture();
+        for (String bad : List.of("", "{", "[]", "{}", LRC.replace("\"duration\"", "duration"),
+                LRC + " ".repeat(256 * 1024), LRC.replace(":30,", ":\"30\","),
+                LRC.replace("00:01", "00:65"), LRC.replace("00:02", "00:01"))) {
+            f.body = bad;
+            f.expect(LRCLIB, Outcome.INVALID);
+        }
+        var plain = json(LRC);
+        plain.remove("syncedLyrics");
+        plain.addProperty("plainLyrics", "Synthetic");
+        f.body = plain.toString();
+        f.expect(LRCLIB, Outcome.UNSUPPORTED);
+        var lines = json(LRC);
+        lines.addProperty("lyricsfile", "lines: [");
+        f.body = lines.toString();
+        var result = json(f.fetch(LRCLIB).converted());
+        assertEquals("Line", result.get("Type").getAsString());
+        assertEquals(LRCLIB, result.get("Source").getAsString());
+        assertFalse(result.toString().contains("Syllables"));
+    }
+
+    @Test public void lrclibUsesSharedEnhancedParserAfterRecordingValidation() {
+        var f = new SecondaryFixture();
+        var data = json(LRC);
+        data.addProperty("syncedLyrics", "[00:01]Alpha<00:01.4> Beta<00:01.3>");
+        f.body = data.toString();
+        f.expect(LRCLIB, Outcome.INVALID);
+        data.addProperty("syncedLyrics", "[00:01]Alpha <00:01.4>Beta<00:02>");
+        f.body = data.toString();
+        var hit = f.fetch(LRCLIB);
+        assertEquals(Outcome.HIT, hit.outcome());
+        var model = json(hit.converted());
+        assertEquals(LRCLIB, WordTimedLyrics.string(model, "Source"));
+        assertEquals("Syllable", WordTimedLyrics.string(model, "Type"));
+        assertEquals(2, f.calls);
+    }
+
+    @Test public void secondaryWordsDistinguishUnsupportedInvalidAndWrongRecording() {
+        var f = new SecondaryFixture();
+        f.body = WORDS.replace("Word", "Other");
+        f.expect(LYRICS_PLUS, Outcome.UNSUPPORTED);
+        for (String bad : List.of(WORDS.replace("totalDuration", "missing"), WORDS.replace("0:30", "0:65"),
+                WORDS.replace("\"duration\":500", "\"duration\":0"), WORDS.replace("syllabus", "missing"))) {
+            f.body = bad;
+            f.expect(LYRICS_PLUS, Outcome.INVALID);
+        }
+        f.body = WORDS.replace("0:30.000", "0:27.999");
+        f.expect(LYRICS_PLUS, Outcome.MISMATCH);
+        f.body = WORDS.replace("0:30.000", "0:28.000");
+        var result = json(f.fetch(LYRICS_PLUS).converted());
+        assertEquals("Syllable", result.get("Type").getAsString());
+        assertEquals("Test source", result.get("UpstreamSource").getAsString());
+    }
+
+    @Test public void secondaryCachesOnlyConfirmedHitsAndMissesBySourceUntilExpiry() {
+        var f = new SecondaryFixture();
+        f.code = 404;
+        f.expect(LRCLIB, Outcome.MISS);
+        f.code = 200;
+        f.now = 119_999;
+        f.expect(LRCLIB, Outcome.MISS);
+        assertEquals(1, f.calls);
+        f.body = WORDS;
+        f.expect(LYRICS_PLUS, Outcome.HIT);
+        f.now++;
+        f.body = LRC;
+        f.expect(LRCLIB, Outcome.HIT);
+        f.code = 503;
+        f.now = 719_999;
+        f.expect(LRCLIB, Outcome.HIT);
+        assertEquals(3, f.calls);
+        f.now++;
+        f.expect(LRCLIB, Outcome.TRANSIENT);
+        assertEquals(4, f.calls);
+    }
+
+    @Test public void secondaryCacheDoesNotPersistDonorEnrichmentOrLineFallback() {
+        var f = new SecondaryFixture();
+        var donor = json("""
+                {"Type":"Line","Source":"Original lyrics","Content":[
+                  {"Type":"Vocal","StartTime":1,"EndTime":1.5,"Text":"Alpha","RomanizedText":"Donor only"}]}
+                """);
+        var fallback = WordTimedLyrics.withOriginal(f.fetch(LRCLIB), LRCLIB, donor);
+        assertNull(fallback.lyrics());
+        assertTrue(fallback.status().contains("Showing original"));
+        assertEquals("Line", json(WordTimedLyrics.withOriginal(f.fetch(LRCLIB), LRCLIB, null).lyrics())
+                .get("Type").getAsString());
+        f.body = WORDS;
+        var enriched = WordTimedLyrics.withOriginal(f.fetch(LYRICS_PLUS), LYRICS_PLUS, donor);
+        assertTrue(enriched.lyrics().contains("Donor only"));
+        var fresh = WordTimedLyrics.withOriginal(f.fetch(LYRICS_PLUS), LYRICS_PLUS, null);
+        assertFalse(fresh.lyrics().contains("Donor only"));
+        assertEquals(2, f.calls);
+    }
+
+    @Test public void secondaryFailureMessagesAreDistinctWithoutLeakingTheRequest() {
+        var messages = new java.util.HashSet<String>();
+        for (var outcome : Outcome.values()) {
+            if (outcome == Outcome.HIT) continue;
+            var result = WordTimedLyrics.withOriginal(new WordTimedLyrics.Attempt(outcome), LRCLIB, null);
+            assertNull(result.lyrics());
+            assertTrue(result.status().startsWith(LRCLIB) || result.status().startsWith("No matching " + LRCLIB));
+            assertFalse(result.status().contains("https:"));
+            assertTrue(messages.add(result.status()));
+        }
+    }
+
+    @Test public void secondaryFailuresStayDistinctAndRecoverWithoutNegativeCaching() {
+        var f = new SecondaryFixture();
+        for (int code : new int[]{0, 408, 500, 503}) {
+            f.code = code;
+            f.expect(LRCLIB, Outcome.TRANSIENT);
+        }
+        for (int code : new int[]{401, 403}) {
+            f.code = code;
+            f.expect(LRCLIB, Outcome.DENIED);
+        }
+        f.code = 302;
+        f.expect(LRCLIB, Outcome.PROTOCOL);
+        f.code = 200;
+        f.expect(LRCLIB, Outcome.HIT);
+        assertEquals(8, f.calls);
+    }
+
+    @Test public void secondaryBackoffIsBoundedAndProviderScoped() {
+        for (int code : new int[]{429, 503}) {
+            var f = new SecondaryFixture();
+            f.code = code;
+            f.retry = code == 429 ? "invalid" : "7200";
+            f.expect(LRCLIB, Outcome.RATE_LIMITED);
+            f.code = 200;
+            f.now = (code == 429 ? 60_000 : 3_600_000) - 1;
+            f.expect(LRCLIB, Outcome.RATE_LIMITED);
+            assertEquals(1, f.calls);
+            f.body = WORDS;
+            f.expect(LYRICS_PLUS, Outcome.HIT);
+            f.now++;
+            f.body = LRC;
+            f.expect(LRCLIB, Outcome.HIT);
+            assertEquals(3, f.calls);
+        }
+    }
+
+    @Test public void secondaryDefaultsAndIncompleteIdentitySkipTransport() {
+        var f = new SecondaryFixture();
+        var prefs = new MapSharedPreferences();
+        for (String choice : List.of(WordTimedLyrics.PREFERRED, WordTimedLyrics.ORIGINAL, LRCLIB, LYRICS_PLUS)) {
+            var result = WordTimedLyrics.select(f.track, 30_000, null, choice, prefs, f.client);
+            assertNull(result.lyrics());
+            assertEquals(choice.equals(LRCLIB) || choice.equals(LYRICS_PLUS), result.status().contains("is off"));
+        }
+        assertEquals(Outcome.MISSING_IDENTITY, f.lookup.fetch(f.track, 0, LRCLIB, f.client).outcome());
+        assertEquals(0, f.calls);
+    }
+
+    @Test public void originalHealthClassifiesFailuresWithoutExposingBodiesOrTriggeringRequests() {
+        var f = new SecondaryFixture();
+        var prefs = new MapSharedPreferences();
+        var request = new WordTimedLyrics.OriginalRequest("private-track", false);
+        var url = okhttp3.HttpUrl.get("https://fixture.invalid/lyrics");
+        String[] labels = {"Rate limited", "Access denied", "Unexpected response", "Invalid data", "Unsupported format"};
+        int[] codes = {429, 403, 400, 200, 200};
+        for (int i = 0; i < codes.length; i++) {
+            f.code = codes[i];
+            f.body = i == 4 ? "{\"Type\":\"Unknown\",\"secret\":\"PRIVATE\"}" : "{";
+            assertTrue(WordTimedLyrics.loadOriginal(request, url, f.client).retryable());
+            String report = WordTimedLyrics.providerHealth(prefs, null);
+            assertTrue(report.contains("Original lyrics · " + labels[i]));
+            assertFalse(report.contains("PRIVATE"));
+            assertFalse(report.contains("fixture.invalid"));
+            assertFalse(report.contains("private-track"));
+            assertEquals(i + 1, f.calls);
+        }
+    }
+
     @Test public void originalLyricsRetryUsesCacheOnlyForMatchingRequestAndRecovers() throws Exception {
         var request = new WordTimedLyrics.OriginalRequest("abcdefghijklmnopqrstuv", true);
         var other = new WordTimedLyrics.OriginalRequest(request.id(), false);
@@ -754,6 +1492,8 @@ public class Phase5LyricsTest {
             assertNull(WordTimedLyrics.loadOriginal(other, url, client).lyrics());
             var offline = WordTimedLyrics.loadOriginal(request, url, client);
             assertTrue(offline.cached());
+            assertTrue(WordTimedLyrics.providerHealth(new MapSharedPreferences(), null)
+                    .contains("Original lyrics · Temporary failure"));
             assertTrue(offline.lyrics().toString().contains("First"));
             var recovered = WordTimedLyrics.loadOriginal(request, url, client);
             assertFalse(recovered.cached());
@@ -761,6 +1501,8 @@ public class Phase5LyricsTest {
             var missing = WordTimedLyrics.loadOriginal(request, url, client);
             assertFalse(missing.retryable());
             assertNull(missing.lyrics());
+            assertTrue(WordTimedLyrics.providerHealth(new MapSharedPreferences(), null)
+                    .contains("Original lyrics · No match"));
         }
     }
 }

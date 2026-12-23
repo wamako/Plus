@@ -1,0 +1,10 @@
+{
+  "versionId": "fixture-yrc",
+  "title": "Fixture",
+  "artist": "Unit",
+  "album": "Set",
+  "durationMs": 30000,
+  "spotifyTrackId": "5555555555555555555555",
+  "format": "yrc",
+  "lyricsFile": "review.yrc"
+}

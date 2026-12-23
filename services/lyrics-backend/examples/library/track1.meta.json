@@ -1,0 +1,18 @@
+{
+  "versionId": "synth-track1-lrc-v1",
+  "spotifyTrackId": "0123456789abcdefABCDEF",
+  "title": "Synthetic Horizon",
+  "artist": "Unit Test Ensemble",
+  "album": "Synthetic Collection",
+  "durationMs": 180000,
+  "format": "lrc",
+  "lyricsFile": "track1.lrc",
+  "originalLanguage": "en",
+  "timingPrecision": "line",
+  "translations": [
+    { "language": "es", "format": "lrc", "file": "track1.es.lrc" }
+  ],
+  "romanization": { "format": "lrc", "file": "track1.rom.lrc" },
+  "attributionUrl": "https://lyrics.example.invalid/synth-track1",
+  "cacheTtlSeconds": 3600
+}

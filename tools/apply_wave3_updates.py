@@ -456,15 +456,16 @@ def patch_lyrics_provider_api(loader: Path) -> None:
                 alignLocalLyrics: (track, source) => runtime.requestApi('lyrics.alignLocal', {
                     uri: spotifyUri(track), durationMs: track.durationMs, source
                 }),
-                lookupWordTiming: (track, disableAi, source) =>""")
+                cancelWordTiming: requestId => runtime.requestApi('lyrics.cancelTiming', { requestId }),
+                lookupWordTiming: (track, disableAi, source, requestId, retry, translationTarget) =>""")
             text = replace_lyrics_anchor(text, "title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, original",
-                                         "id: track.id, title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, disableAi, source")
+                                         "id: track.id, title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, disableAi, source, requestId, retry, translationTarget")
             api.write_text(text, encoding="utf-8")
     runtime = loader / "host-runtime.js"
     if runtime.is_file():
         text = runtime.read_text(encoding="utf-8")
         if "'lyrics.providerChanged'" not in text:
-            text = replace_lyrics_anchor(text, "const spotifyEvents = new Set(['contextChanged'", "const spotifyEvents = new Set(['lyrics.providerChanged', 'contextChanged'")
+            text = replace_lyrics_anchor(text, "const spotifyEvents = new Set(['contextChanged'", "const spotifyEvents = new Set(['lyrics.providerChanged', 'lyrics.offsetChanged', 'contextChanged'")
             runtime.write_text(text, encoding="utf-8")
 
 
@@ -479,34 +480,120 @@ def patch_phase5_lyrics_controls(bundle: Path) -> None:
     () => import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.highContrast") === true
   );
   const [providerLyrics, setProviderLyrics]""")
+    # Only the scrolling lyrics clock is adjusted. Player controls retain raw progress.
+    text = swap(text, 'var LyricsView = ({\n  lyrics,', 'var LyricsView = ({\n  lyrics,\n  trackOffsetMs = 0,')
+    text = swap(text, 'import_Animated5.usePlaybackClock)({\n    unit: "ms"',
+                'import_Animated5.usePlaybackClock)({\n    unit: "ms", offset: trackOffsetMs')
+    text = swap(text, 'lyrics_view_default, { lyrics: translated.lyrics,',
+                'lyrics_view_default, { lyrics: translated.lyrics, trackOffsetMs: timingOffset?.uri === track?.uri ? timingOffset?.byOwner?.[providerLyrics?.timingOwner] ?? timingOffset?.ms ?? 0 : 0,')
+    text = swap(text, 'SyncedLyricsView, { lyrics, playbackMs, ...props }',
+                'SyncedLyricsView, { lyrics, playbackMs, trackOffsetMs, ...props }')
+    text = swap(text, 'var ScrollingLyrics = ({\n  lyrics,\n  playbackMs,',
+                'var ScrollingLyrics = ({\n  lyrics,\n  playbackMs,\n  trackOffsetMs,')
+    text = swap(text, 'import_spotifyplus4.SpotifyPlus.Player.seek(startMs);',
+                'import_spotifyplus4.SpotifyPlus.Player.seek(Math.max(0, Math.round(startMs) - trackOffsetMs));')
+    text = swap(text, '\n  }, [dragging, momentum, seekRequest, onSeekInteraction]);',
+                '\n  }, [dragging, momentum, seekRequest, onSeekInteraction, trackOffsetMs]);')
+    revision = '  const [songRevision, setSongRevision] = (0, import_react29.useState)(0);'
+    text = swap(text, revision, revision + """
+  const [timingOffset, setTimingOffset] = (0, import_react29.useState)(null);
+  const offsetRevision = (0, import_react29.useRef)(0);
+  const pendingTiming = (0, import_react29.useRef)(null);
+  const retryTiming = (0, import_react29.useRef)(false);
+  const retryLyrics = (0, import_react29.useCallback)(() => {
+    retryTiming.current = true;
+    pendingTiming.current?.();
+    setSongRevision(value => value + 1);
+  }, []);""")
+    text = swap(text, '      expectedTrackUri.current = event.uri ?? void 0;',
+                """      pendingTiming.current?.();
+      retryTiming.current = false;
+      expectedTrackUri.current = event.uri ?? void 0;""")
+    text = swap(text, """  const disableAi = displaySettings.disableAi;
+  (0, import_react29.useEffect)(() => {
+    let cancelled = false;
+    const controller = createAbortController();""", """  const disableAi = displaySettings.disableAi;
+  (0, import_react29.useEffect)(() => {
+    let cancelled = false;
+    const controller = createAbortController();
+    const requestId = Date.now().toString(36) + "_" + Math.random().toString(36).slice(2);
+    let inFlight = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      controller.abort();
+      if (inFlight) void import_spotifyplus11.SpotifyPlus.cancelWordTiming(requestId).catch(() => {});
+    };
+    pendingTiming.current = cancel;""")
+    text = swap(text, """    loadLyrics();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };""", """    loadLyrics();
+    return () => {
+      if (pendingTiming.current === cancel) pendingTiming.current = null;
+      cancel();
+    };""")
     text = swap(text, "      setProviderLyrics(void 0);", "      setProviderStatus(\"\");\n      setProviderLyrics(void 0);")
     start = text.index('        const response = await fetch(`https://spotifyplus-api.devon-shoutz.workers.dev/api/lyrics/${current3.id}')
     end = text.index('        const interludeDuration', start)
-    text = text[:start] + """        const result = await import_spotifyplus11.SpotifyPlus.lookupWordTiming(current3, disableAi,
-          import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + current3.id)).catch(() => null);
-        if (cancelled) return;
+    text = text[:start] + """        const offsetVersion = offsetRevision.current;
+        const retry = retryTiming.current;
+        retryTiming.current = false;
+        inFlight = true;
+        const result = await import_spotifyplus11.SpotifyPlus.lookupWordTiming(current3, disableAi,
+          import_spotifyplus11.SpotifyPlus.Platform.Storage.get("lyrics.source:" + current3.id), requestId, retry, target).catch(() => null);
+        inFlight = false;
+        if (cancelled || import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri !== current3.uri) return;
+        if (offsetVersion === offsetRevision.current) setTimingOffset({ uri: current3.uri, ms: result?.offsetMs ?? 0 });
         if (result?.status) setProviderStatus(result.status);
         let raw = result?.lyrics;
+        if (!raw && result?.status) throw new Error(result.status);
         if (!raw) throw new Error(!result || result.retryable
           ? "Lyrics could not load. Check your connection."
           : "Lyrics are unavailable for this song.");
 """ + text[end:]
     text = swap(text, "if (providerLyrics && loadedLyrics) setGenerationSource(providerLyrics.trackId, loadedLyrics);",
-                "if (providerLyrics?.sourceTiming === \"Line\") setGenerationSource(providerLyrics.trackId, providerLyrics.raw);")
+                "if (providerLyrics?.sourceTiming === \"Line\" && providerLyrics.timingOwner !== \"imported\" && providerLyrics.timingOwner !== \"external\") setGenerationSource(providerLyrics.trackId, providerLyrics.raw); else sources.clear();")
     text = swap(text, "        if (lineOnlyLyrics && raw.Type", "        const sourceTiming = raw.Type;\n        if (lineOnlyLyrics && raw.Type")
     text = swap(text, "              OppositeAligned: group.OppositeAligned,\n              Text: group.Lead", """              OppositeAligned: group.OppositeAligned,
               TranslatedText: group.Lead.TranslatedText, TranslationLanguage: group.Lead.TranslationLanguage,
               RomanizedText: group.Lead.RomanizedText,
               Text: group.Lead""")
-    text = swap(text, "          trackId: current3.id,\n          raw,", "          trackId: current3.id,\n          raw,\n          sourceTiming,")
+    text = swap(text, "          trackId: current3.id,\n          raw,", "          trackId: current3.id,\n          raw,\n          sourceTiming,\n          timingOwner: result?.timingOwner,\n          translationTarget: target,")
+    text = swap(text, "  }, [providerLyrics, loadedLyrics]);", """  }, [providerLyrics, loadedLyrics]);
+  (0, import_react29.useEffect)(() => {
+    if ((providerLyrics?.timingOwner === "imported" || providerLyrics?.timingOwner === "external") && providerLyrics.translationTarget !== target &&
+        providerLyrics.trackId === import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.id) {
+      pendingTiming.current?.();
+      setSongRevision(value => value + 1);
+    }
+  }, [providerLyrics, target]);""")
     text = swap(text, "  }, [songRevision, updateLiked, disableAi, lineOnlyLyrics]);", """  }, [songRevision, updateLiked, disableAi, lineOnlyLyrics]);
   (0, import_react29.useEffect)(() => {
     const events = import_spotifyplus11.SpotifyPlus.Events;
     const refresh = uri => {
-      if (import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri === uri) setSongRevision(value => value + 1);
+      if (uri !== "*" && import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri !== uri) return;
+      pendingTiming.current?.();
+      setSongRevision(value => value + 1);
+    };
+    const adjust = change => {
+      if (!change || change.uri !== import_spotifyplus11.SpotifyPlus.Player.getCurrentTrack()?.uri ||
+          !Number.isInteger(change.offsetMs) || Math.abs(change.offsetMs) > 10000) return;
+      offsetRevision.current++;
+      const byOwner = {};
+      for (const key of ["original", "lrclib", "lyricsplus", "local", "imported", "external"]) {
+        const ms = change.byOwner?.[key];
+        if (Number.isInteger(ms) && Math.abs(ms) <= 10000) byOwner[key] = ms;
+      }
+      setTimingOffset({ uri: change.uri, ms: change.offsetMs, byOwner });
     };
     events.on("lyrics.providerChanged", refresh);
-    return () => events.off("lyrics.providerChanged", refresh);
+    events.on("lyrics.offsetChanged", adjust);
+    return () => {
+      events.off("lyrics.providerChanged", refresh);
+      events.off("lyrics.offsetChanged", adjust);
+    };
   }, []);""")
     start = text.index("function startGeneration(trackId) {")
     end = text.index("\n}", start) + 2
@@ -545,7 +632,7 @@ def patch_phase5_lyrics_controls(bundle: Path) -> None:
                 providerLyrics?.raw?.EnrichmentSource && (0, import_jsx_runtime13.jsx)(import_react30.Text, {
                   style: { color: "#FFFFFF" }, children: "Enrichment source · " + providerLyrics.raw.EnrichmentSource
                 }),
-                autoGenerate2 && providerLyrics?.sourceTiming === "Line" && !lineOnlyLyrics &&
+                autoGenerate2 && providerLyrics?.sourceTiming === "Line" && providerLyrics.timingOwner !== "imported" && providerLyrics.timingOwner !== "external" && !lineOnlyLyrics &&
                   (0, import_jsx_runtime13.jsx)(import_react30.Text, { style: { color: "#FFFFFF" }, children: "Spotify audio input unavailable. Choose a local WAV or use Split Lyrics." }),
                 ...[
                   ["Choose lyrics source", async () => {
@@ -554,7 +641,7 @@ def patch_phase5_lyrics_controls(bundle: Path) -> None:
                     } catch (_) { import_spotifyplus11.SpotifyPlus.toast("Could not open lyrics sources"); }
                   }],
                   ["Reload lyrics", retryLyrics],
-                  ...(providerLyrics?.sourceTiming === "Line" ? [["Align local WAV file", () => startGeneration(track.id)]] : []),
+                  ...(providerLyrics?.sourceTiming === "Line" && providerLyrics.timingOwner !== "imported" && providerLyrics.timingOwner !== "external" ? [["Align local WAV file", () => startGeneration(track.id)]] : []),
                   [lineOnlyLyrics ? "Use available word timing" : "Show line timing only", () => {
                     import_spotifyplus11.SpotifyPlus.Platform.Storage.set("lyrics.lineOnly", !lineOnlyLyrics);
                     setLineOnlyLyrics(!lineOnlyLyrics);
@@ -580,8 +667,6 @@ def patch_phase5_lyrics_controls(bundle: Path) -> None:
     text = swap(text, '        position: "relative"\n      }, children: [\n        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_react30.View, { style: {\n          flex: 1,\n          flexDirection: landscape',
                 '        position: "relative",\n        backgroundColor: highContrast ? "#0A0A0A" : void 0\n      }, children: [\n        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_react30.View, { style: {\n          flex: 1,\n          flexDirection: landscape')
     text = swap(text, "    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(AnimatedBackground, { imageUrl: track?.album.image, style: {", "    !highContrast && !reducedMotion && (0, import_jsx_runtime13.jsx)(AnimatedBackground, { imageUrl: track?.album.image, style: {")
-    text = swap(text, "  const [songRevision, setSongRevision] = (0, import_react29.useState)(0);", """  const [songRevision, setSongRevision] = (0, import_react29.useState)(0);
-  const retryLyrics = (0, import_react29.useCallback)(() => setSongRevision(value => value + 1), []);""")
     text = swap(text, """}, children: error === "fetch failed" ? "Lyrics could not load. Check your connection and tap to retry." : error ?? "Lyrics unavailable" }),
               onPress: () => setSongRevision((value) => value + 1),
               accessibilityLabel: "Retry loading lyrics" })""", """}, children: error ?? "Lyrics unavailable" }),
@@ -590,12 +675,19 @@ def patch_phase5_lyrics_controls(bundle: Path) -> None:
                 "  metadata.RomanizedText ??= localRomanization(metadata.Text, information.language);")
     text = swap(text, "async function addTranslations(lyrics, target, signal) {\n  signal.throwIfAborted();\n  const result = cloneLyrics(lyrics);\n  const rows = leadRows(result).filter((row) => row.text.trim());\n  const uniqueLines = [...new Set(rows.map((row) => row.text.trim()))];\n",
                 "async function addTranslations(lyrics, target, signal) {\n  signal.throwIfAborted();\n  const result = cloneLyrics(lyrics);\n  const rows = leadRows(result).filter((row) => row.text.trim());\n")
+    # User-selected files can supply tagged translations but must never reach remote translation.
+    text = swap(text, "useTranslation(lyrics, target);", 'useTranslation(lyrics, target, (providerLyrics?.timingOwner === "imported" || providerLyrics?.timingOwner === "external"));')
+    text = swap(text, "function useTranslation(source, target) {", "function useTranslation(source, target, localOnly) {")
+    text = swap(text, "void addTranslations(source, target, controller.signal)", "void addTranslations(source, target, controller.signal, localOnly)")
+    text = swap(text, "}, [source, target, translation]);", "}, [source, target, translation, localOnly]);")
+    text = swap(text, "async function addTranslations(lyrics, target, signal) {", "async function addTranslations(lyrics, target, signal, localOnly) {")
     text = swap(text, "  const results = await translateNative(uniqueLines, normalizedTarget, signal);", """  const hasProviderTranslation = row => (row.metadata.TranslatedText?.trim() || row.metadata.Translation?.length) &&
     row.metadata.TranslationLanguage && sameLanguage(row.metadata.TranslationLanguage, normalizedTarget);
-  const uniqueLines = [...new Set(rows.filter(row => !hasProviderTranslation(row)).map(row => row.text.trim()))];
+  const uniqueLines = localOnly ? [] : [...new Set(rows.filter(row => !hasProviderTranslation(row)).map(row => row.text.trim()))];
   const results = uniqueLines.length ? await translateNative(uniqueLines, normalizedTarget, signal) : [];""")
     text = swap(text, "  if (uniqueLines.length && !translations.size) {", "  if (uniqueLines.length && !translations.size && !rows.some(hasProviderTranslation)) {")
     text = swap(text, "    const translated = translations.get(row.text.trim());\n    if (!translated) return;", """    const provider = hasProviderTranslation(row);
+    if (localOnly && provider) return;
     if (provider && row.metadata.Translation?.length && !("Text" in row.metadata)) return;
     const translated = provider && row.metadata.TranslatedText ? { text: row.metadata.TranslatedText } : translations.get(row.text.trim());
     if (!translated) {
@@ -710,8 +802,8 @@ def patch_lyrics_accessible_actions(bundle: Path) -> None:
     text = text.replace("[songRevision, updateLiked, disableAi]);", "[songRevision, updateLiked, disableAi, lineOnlyLyrics]);", 1)
     text = text.replace("\n    if (!autoGenerate2 || !trackId ||", "\n    if (lineOnlyLyrics || !autoGenerate2 || !trackId ||", 1)
     text = text.replace("[autoGenerate2, track?.id, loadedLyrics]);", "[autoGenerate2, track?.id, loadedLyrics, lineOnlyLyrics]);", 1)
-    text = text.replace("generationLyrics ? transformGeneration(generationLyrics) : loadedLyrics", "generationLyrics && !lineOnlyLyrics ? transformGeneration(generationLyrics) : loadedLyrics", 1)
-    text = text.replace("[generationLyrics, loadedLyrics, transformGeneration]", "[generationLyrics, loadedLyrics, transformGeneration, lineOnlyLyrics]", 1)
+    text = text.replace("generationLyrics ? transformGeneration(generationLyrics) : loadedLyrics", 'generationLyrics && providerLyrics?.timingOwner !== "external" && !lineOnlyLyrics ? transformGeneration(generationLyrics) : loadedLyrics', 1)
+    text = text.replace("[generationLyrics, loadedLyrics, transformGeneration]", "[generationLyrics, loadedLyrics, transformGeneration, lineOnlyLyrics, providerLyrics]", 1)
     anchor = """songActionsUri === track?.uri ? (0, import_jsx_runtime13.jsx)(ChromeButton, {
             name: "heart", label: liked ? "Unlike song" : "Like song", filled: liked,
             onPress: () => { setSongActionsUri(null); void toggleLike(); }

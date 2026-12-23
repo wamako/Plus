@@ -20,6 +20,7 @@ public class LineVocals implements SyncableVocals {
     public GradientTextView lyricText;
 
     public final double startTime;
+    private final double endTime;
     public final double duration;
 
     private boolean active;
@@ -58,7 +59,8 @@ public class LineVocals implements SyncableVocals {
         this.secondary = secondary;
 
         this.startTime = vocal.startTime;
-        this.duration = vocal.endTime - vocal.startTime;
+        this.endTime = vocal.endTime;
+        this.duration = Math.max(0.001d, endTime - startTime);
 
         glowSpline = getSpline(glowRange);
         glowSpring = new Spring(0.0, 0.5, 1.0);
@@ -153,7 +155,7 @@ public class LineVocals implements SyncableVocals {
         double timeScale = Math.max(0, Math.min((double) relativeTime / (double) this.duration, 1.0));
 
         boolean pastStart = relativeTime >= 0;
-        boolean beforeEnd = relativeTime <= this.duration;
+        boolean beforeEnd = songTimestamp < endTime;
         boolean isActive = pastStart && beforeEnd;
 
         LyricState stateNow = isActive ? LyricState.ACTIVE : pastStart ? LyricState.SUNG : LyricState.IDLE;

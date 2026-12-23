@@ -7,6 +7,14 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public class StorageBackupHelperTest {
+    @Test public void externalAuthenticationIsLocalOnly() {
+        String store = "SpotifyPlusExternalLyricsAuth";
+        assertFalse(StorageBackupHelper.isAllowedBackupPrefName(store, Set.of(store)));
+        assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_external_auth_mode"));
+        assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_external_endpoint"));
+        assertFalse(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_lrclib_enabled"));
+    }
+
     @Test
     public void suiteKeysShareStoreAcrossWamakoExtensionsOnly() {
         assertEquals(

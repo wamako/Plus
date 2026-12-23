@@ -506,6 +506,7 @@ public class ExternalLyricsProviderTest {
         assertEquals(0, server.getRequestCount());
         server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
         assertEquals(Status.TRANSIENT, provider.lookup(prefs, syntheticTrack(), 180000, "fr", new LyricsSession()).status());
+        provider.clearCache();
         assertEquals(Status.HIT, reply(HIT).status());
     }
 

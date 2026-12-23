@@ -96,6 +96,7 @@ public class ExternalLyricsCredentialStoreTest {
     @Test
     public void authenticatedHealthCheckAttachesBearerHeaderAndAnonymousOmitsIt() throws Exception {
         OkHttpClient client = ExternalLyricsProvider.defaultClient().newBuilder()
+                .dns(okhttp3.Dns.SYSTEM)
                 .connectTimeout(1, TimeUnit.SECONDS)
                 .readTimeout(1, TimeUnit.SECONDS)
                 .callTimeout(2, TimeUnit.SECONDS)

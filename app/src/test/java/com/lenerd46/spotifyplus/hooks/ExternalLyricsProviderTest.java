@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -502,7 +503,7 @@ public class ExternalLyricsProviderTest {
         var episode = new SpotifyTrack("A", "B", "C", "spotify:episode:" + ID, 0, "", 0, "", 180000, false);
         assertEquals(Status.MISSING_IDENTITY, provider.lookup(prefs, episode, 180000, "", new LyricsSession()).status());
         assertEquals(0, server.getRequestCount());
-        server.enqueue(new MockResponse().setBody(HIT).setBodyDelay(1500, TimeUnit.MILLISECONDS));
+        server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
         assertEquals(Status.TRANSIENT, provider.lookup(prefs, syntheticTrack(), 180000, "fr", new LyricsSession()).status());
         assertEquals(Status.HIT, reply(HIT).status());
     }

@@ -1,5 +1,7 @@
 # Spotify Plus project checkpoint
 
+> **Historical checkpoint (superseded as of 2026-12-23):** This file preserves the R25/pre-9.2 history. For current status on `main` (`9a06a4b`, Phases 0–6 implemented with Checkpoint 6L and Phase 6 device QA partial), see [../PLAN.md](../PLAN.md) and [ROADMAP_ACCEPTANCE.md](ROADMAP_ACCEPTANCE.md).
+
 ## Current candidate: R25 / suite 0.1.12 / Shuffle+ 0.1.14
 
 See [upstream comparison and API fix](API2_R25_UPSTREAM.md). Public API version now

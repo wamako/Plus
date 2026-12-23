@@ -2,6 +2,8 @@
 
 Target checkout: scratch/spotify-920-work.
 
+> **Repository status (2026-12-23, main @ 9a06a4b):** Phases 0–2A (`1–10`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 lyrics hosting (`20–23`, Checkpoint 6L **partial** — anonymous Worker flows passed on S24 Ultra, managed bearer-token auth matrix still open; Item `24` Genius meaning unbuilt), and Phase 6 (`28–29` + unified settings/Liquid Glass, partial S24 Ultra QA) are implemented on `main`. Phase 2B (`11–15`) is deferred by owner. Phase 7 (`30–33`) and Item `35` research gates are not started. Commits `781ade9`–`9a06a4b` stabilized `ExternalLyricsProviderTest` and `ExternalLyricsCredentialStoreTest` for `.github/workflows/lyrics-backend.yml`.
+
 ## 1. **Architecture Overview**
 
 This plan extends the existing Spotify Plus architecture without replacing Spotify playback: Android hooks and API-2 expose host capabilities; the local extension suite implements library, queue, discovery, and playlist workflows; Beautiful Lyrics owns lyric display and existing sync/translation features. tools/prepare_api2.py reconstructs the packaged runtime, so persistent API-2 changes belong in its source or retained patch inputs, not only in generated assets.
@@ -42,6 +44,7 @@ All paths are relative to the target checkout. No deletions are planned. New fil
 - Parse and validate segments first. Add UI, polling, or automatic seeking only if the current host exposes episode identity, playback state, position, seek, and cancellation safely. Otherwise record the blocker and ship no automatic behavior.
 
 **Phase 5 lyrics, Phase 6 appearance, Phase 7 services**
+- Shipped Phase 5 paths (`149a122`): `app/src/main/java/com/lenerd46/spotifyplus/hooks/` (`ExternalLyricsProvider.java`, `ExternalLyricsCredentialStore.java`, `ImportedLyrics.java`, `LyricsFilePicker.java`, `LyricsPlaybackClock.java`, `LyricsSession.java`, `LyricsSourceDialog.java`, `LyricsVersions.java`, `RichSyncLyrics.java`, `TimedLyricsParser.java`, `TtmlLyrics.java`, `WordTimedLyrics.java`), `.github/workflows/lyrics-backend.yml`, and tests under `app/src/test/java/com/lenerd46/spotifyplus/hooks/` (the proposed `beautifullyrics/providers/` directory was not created).
 - New: app/src/main/java/com/lenerd46/spotifyplus/beautifullyrics/providers/LyricsProviderCoordinator.java; LyricsProviderHealth.java; GeniusMeaningClient.java; app/src/test/java/com/lenerd46/spotifyplus/beautifullyrics/providers/LyricsProviderCoordinatorTest.java; GeniusMeaningClientTest.java; extensions/local-suite/shared/service-sync.mjs; release-watchlist.mjs; extensions/local-suite/tests/roadmap-services.test.mjs; app/src/main/java/com/lenerd46/spotifyplus/api2/ServiceCredentialStore.java; app/src/test/java/com/lenerd46/spotifyplus/api2/ServiceCredentialStoreTest.java; app/src/test/java/com/lenerd46/spotifyplus/features/AppearanceProfilesTest.java.
 - Modify: app/src/main/java/com/lenerd46/spotifyplus/hooks/BeautifulLyricsHook.java; app/src/main/java/com/lenerd46/spotifyplus/beautifullyrics/entities/LyricsPhase3Settings.java; LyricsOffsetStore.java; app/src/main/java/com/lenerd46/spotifyplus/hooks/LastFmHook.java; app/src/main/java/com/lenerd46/spotifyplus/features/GlassStyle.java; GlassBackdrop.java; app/src/main/res/values/strings.xml; extensions/local-suite/shared/phase3-panel.tsx; extensions/local-suite/apps/listening-stats/index.tsx.
 - If implementation proves another lyric model, permission, service hook, or migration file is required, add its exact path here before editing. Do not bypass API-2 packaging or preference backup contracts.
@@ -79,41 +82,41 @@ Additive, versioned contracts; use existing Track normalization, API-2 types, na
 
 Each item is an independent review slice with its focused tests green before moving on. Keep unfinished controls hidden.
 
-1. Record current diff, build/version identity, backups, device acceptance, and rollback steps in docs/ROADMAP_ACCEPTANCE.md; preserve in-progress edits.
-2. Reconcile readme.md and compatibility notes with actual Spotify 9.2 build/diagnostics; mark partial and unvalidated hooks accurately.
-3. Run existing extension, Python, native unit, and packaging checks to establish baseline; record results.
-4. Use scrcpy/device to reproduce Marketplace search/detail/update/back/settings/enable/disable/quarantine/rollback. Fix only reproduced issues in retained API-2 sources/patches; add fixture tests.
-5. Implement pure DiagnosticDigest redaction/compaction and strict UTF-8 byte bound; test secrets, repeated lines, noise/failure retention, malformed and multibyte input.
-6. Add preview/share export beside backup controls; distinguish diagnostic report from restorable backup; verify cancel and share failure.
-7. Harden extension capability/integrity disclosure, update acknowledgement on expanded capabilities, legacy warnings, listener disposal, quarantine, and rollback.
-8. Add Liked Songs stage timings and cold/warm phone baseline without changing fetch behavior.
-9. Add complete account-scoped snapshots, validation, cancellation, account invalidation, and atomic replacement.
-10. Add Quick Load/Full Analysis, lazy metadata, bounded adaptive concurrency/cache, virtualized results, progress and timing.
-11. Add bookmark folders/tags/notes/search/dedup/resume and versioned import/export; migrate old bookmarks without data loss.
-12. Add named queue snapshots, occurrence identity, diff/preview, guarded restore, readback and partial/unknown status.
-13. Add JSON/CSV/M3U8 transfer with parser/size limits, manual match correction, confidence display and preview.
-14. Add playlist audit for unavailable/duplicate items, repeated artist/album runs, stale entries and recording variants; unknown stays unknown.
-15. Add duplicate-aware merge preview with separate source/target duplicate counts and fresh-only/all choices. Add batch-like planner only after like mutation/readback capability is established.
-16. Preserve user-verified Shuffle+ ordering; show planned/skipped/observed order, readback and guarded undo.
-17. Add deterministic local taste/radio using history, likes, playlists, genres, recency and popularity; show “why this track” and artist caps.
-18. Add six local collections (unplayed saves, rediscoveries, highly rated, frequently skipped, bookmarks, long-unheard favorites); add opt-in explicit/version filters and user-managed artist exclusions.
-19. Implement SponsorBlock pure parser, prefix and ID validation, categories, duration checks, segment display/manual skip/undo. Automatic skip stays gated by explicit opt-in and phone evidence; no music video mapping until separately verified.
-20. Add lyric source list, per-track manual switch, provider status/retry; preserve Spotify default and existing offsets.
-21. Add LRCLIB fallback with attribution, caching, rate-limit policy, transient/missing distinction and provider diagnostics.
-22. Add translation/romanization/backing-vocal/duet enrichment only with same-song and text alignment; preserve repeated chorus pairing and provenance; never synthesize word timings.
-23. Add lyric accessibility (contrast, font/spacing, reduced animation, line-only), timing correction import/export, optional haptics and meaning links.
-24. Add Genius story/community annotations as opt-in; conservative matching/manual correction/attribution. Add line long-press only if view lifecycle and lyric-line mapping pass device validation.
-25. Add on-demand cached native credits and artist navigation; distinguish unavailable from empty.
-26. Add cancellable producer/writer scan over selected cached playlists with progress and incomplete-coverage notice.
-27. Add ISRC-assisted external links/manual per-track overrides and recording variants; never silently change a selected recording.
-28. Add glass Performance/Balanced/Quality presets, independent overrides, AMOLED/contrast/reduced transparency/motion, preview/reset.
-29. Add Plus-owned density/layout choices for phone/landscape/tablet without replacing Spotify navigation.
-30. Add local stats recaps/taste summary with export/delete controls; private local profile by default.
-31. Add optional ListenBrainz beside Last.fm with secure token, qualified scrobbles, bounded offline retry, import preview/dedup, opt-out and deletion.
-32. Add artist/album watchlists with manual refresh; schedule only if metadata source contract/rate limits are verified.
-33. Research Friend Activity/“Added By”/similar-track operations. Prototype only after current-version auth/header/shape tests and device validation; disabled by default, with local features unaffected.
-34. Run full package/emulator/device acceptance and record evidence per feature, not as a single app-wide compatibility claim.
-35. Keep two research spikes out of production controls until proven: Spotify-only timer fade with volume restore/output-route behavior; stable audio-session access for EQ/DSP/per-device profiles.
+1. **[Built]** Record current diff, build/version identity, backups, device acceptance, and rollback steps in docs/ROADMAP_ACCEPTANCE.md; preserve in-progress edits.
+2. **[Built]** Reconcile readme.md and compatibility notes with actual Spotify 9.2 build/diagnostics; mark partial and unvalidated hooks accurately.
+3. **[Built]** Run existing extension, Python, native unit, and packaging checks to establish baseline; record results.
+4. **[Deferred — device repro open]** Use scrcpy/device to reproduce Marketplace search/detail/update/back/settings/enable/disable/quarantine/rollback. Fix only reproduced issues in retained API-2 sources/patches; add fixture tests.
+5. **[Built]** Implement pure DiagnosticDigest redaction/compaction and strict UTF-8 byte bound; test secrets, repeated lines, noise/failure retention, malformed and multibyte input.
+6. **[Built]** Add preview/share export beside backup controls; distinguish diagnostic report from restorable backup; verify cancel and share failure.
+7. **[Built]** Harden extension capability/integrity disclosure, update acknowledgement on expanded capabilities, legacy warnings, listener disposal, quarantine, and rollback.
+8. **[Built]** Add Liked Songs stage timings and cold/warm phone baseline without changing fetch behavior.
+9. **[Built]** Add complete account-scoped snapshots, validation, cancellation, account invalidation, and atomic replacement.
+10. **[Built]** Add Quick Load/Full Analysis, lazy metadata, bounded adaptive concurrency/cache, virtualized results, progress and timing.
+11. **[Deferred — Phase 2B]** Add bookmark folders/tags/notes/search/dedup/resume and versioned import/export; migrate old bookmarks without data loss.
+12. **[Deferred — Phase 2B]** Add named queue snapshots, occurrence identity, diff/preview, guarded restore, readback and partial/unknown status.
+13. **[Deferred — Phase 2B]** Add JSON/CSV/M3U8 transfer with parser/size limits, manual match correction, confidence display and preview.
+14. **[Deferred — Phase 2B]** Add playlist audit for unavailable/duplicate items, repeated artist/album runs, stale entries and recording variants; unknown stays unknown.
+15. **[Deferred — Phase 2B]** Add duplicate-aware merge preview with separate source/target duplicate counts and fresh-only/all choices. Add batch-like planner only after like mutation/readback capability is established.
+16. **[Built — Phase 3]** Preserve user-verified Shuffle+ ordering; show planned/skipped/observed order, readback and guarded undo.
+17. **[Built — Phase 3]** Add deterministic local taste/radio using history, likes, playlists, genres, recency and popularity; show “why this track” and artist caps.
+18. **[Built — Phase 3]** Add six local collections (unplayed saves, rediscoveries, highly rated, frequently skipped, bookmarks, long-unheard favorites); add opt-in explicit/version filters and user-managed artist exclusions.
+19. **[Built — auto-skip gated on 9.2 seek]** Implement SponsorBlock pure parser, prefix and ID validation, categories, duration checks, segment display/manual skip/undo. Automatic skip stays gated by explicit opt-in and phone evidence; no music video mapping until separately verified.
+20. **[Built — Phase 5; 6L auth matrix open]** Add lyric source list, per-track manual switch, provider status/retry; preserve Spotify default and existing offsets.
+21. **[Built — Phase 5; 6L auth matrix open]** Add LRCLIB fallback with attribution, caching, rate-limit policy, transient/missing distinction and provider diagnostics.
+22. **[Built — Phase 5]** Add translation/romanization/backing-vocal/duet enrichment only with same-song and text alignment; preserve repeated chorus pairing and provenance; never synthesize word timings.
+23. **[Built — Phase 5]** Add lyric accessibility (contrast, font/spacing, reduced animation, line-only), timing correction import/export, optional haptics and meaning links.
+24. **[Not started]** Add Genius story/community annotations as opt-in; conservative matching/manual correction/attribution. Add line long-press only if view lifecycle and lyric-line mapping pass device validation.
+25. **[Built — live empty/429 edge cases open]** Add on-demand cached native credits and artist navigation; distinguish unavailable from empty.
+26. **[Built — Phase 4]** Add cancellable producer/writer scan over selected cached playlists with progress and incomplete-coverage notice.
+27. **[Built — conservative matching]** Add ISRC-assisted external links/manual per-track overrides and recording variants; never silently change a selected recording.
+28. **[Built — Phase 6]** Add glass Performance/Balanced/Quality presets, independent overrides, AMOLED/contrast/reduced transparency/motion, preview/reset.
+29. **[Built — partial S24 Ultra QA]** Add Plus-owned density/layout choices for phone/landscape/tablet without replacing Spotify navigation.
+30. **[Not started — Phase 7]** Add local stats recaps/taste summary with export/delete controls; private local profile by default.
+31. **[Not started — Phase 7]** Add optional ListenBrainz beside Last.fm with secure token, qualified scrobbles, bounded offline retry, import preview/dedup, opt-out and deletion.
+32. **[Not started — Phase 7]** Add artist/album watchlists with manual refresh; schedule only if metadata source contract/rate limits are verified.
+33. **[Research gate — not started]** Research Friend Activity/“Added By”/similar-track operations. Prototype only after current-version auth/header/shape tests and device validation; disabled by default, with local features unaffected.
+34. **[In progress — partial device matrix]** Run full package/emulator/device acceptance and record evidence per feature, not as a single app-wide compatibility claim.
+35. **[Research gate — out of production]** Keep two research spikes out of production controls until proven: Spotify-only timer fade with volume restore/output-route behavior; stable audio-session access for EQ/DSP/per-device profiles.
 
 ### Phase 5 priority — Beautiful Lyrics word timing
 
@@ -155,6 +158,8 @@ Original remains the default lookup with opt-in LRCLIB and LyricsPlus. Spotify_l
 **[Checkpoint 6J independent review](docs/CHECKPOINT_6J_HANDOFF.md) passed offline.** The combined runner passed 259 tests without skips. Two isolated API-2 builds matched all 386 checkout files using retained inputs. Fixed external translation selection and early denial delivery. Stop before 6K pending review of the host, authorized data and validation plan. Deployment, TLS and phone acceptance remain open.
 
 **[Checkpoint 6K independent review](docs/CHECKPOINT_6K_HANDOFF.md) passed offline.** 267 tests passed and both rebuilds matched 386 files. Managed startup requires an active key. The proxy defaults to denial. Stop before 6L pending container and trusted HTTPS checks. Live providers and phone testing remain unverified.
+
+**[Checkpoint 6L phone testing & acceptance](docs/CHECKPOINT_6L_HANDOFF.md) is partial.** Anonymous Worker lookup/health, Compare & correct, local import, per-source offsets, sheet switching, lifecycle, and rapid track switching passed on S24 Ultra; managed bearer-token auth, rotation/revocation, anonymous-route denial, Worker access policy, and log redaction remain open.
 
 The original investigation scope remains:
 
@@ -204,21 +209,24 @@ Defaults: Quick Load on; external providers and Friend Activity off until enable
 
 ---
 
-# Phase 3 Implementation Plan & APK Signing Diagnosis
+# Phase 3 Reference Plan (Completed) & APK Signing Diagnosis
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Per owner instructions for this session, do **not** create commits, alter branches, or install APKs on a device.
 
-**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (branch `main`; feature work is on `origin/main`, with subsequent documentation clarifications currently local until explicitly pushed; verify `git status` and `git log` before new work).
+**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (`main` @ `9a06a4b`, 2026-12-23; verify `git status` and `git log` before new work).
 
-**Current project status (2026-12-21):** Item 29 layout choices and the subsequent native unified settings/Liquid Glass feature-sheet integration are implemented and committed. S24 Ultra acceptance is partial but recorded: native settings, Bookmarks, Sleep Timer, Song Credits, SponsorBlock and representative extension sheets passed the exercised checks with preferences and paused playback preserved. Song Credits is known to close on rotation; landscape content after reopening remains deferred. TalkBack and the remaining matrix checks are intentionally deferred. See the latest entries in [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md) and the detailed evidence under `scratch/phase6-item29-device/` and `scratch/unified-settings-device/`.
+**Current project status (2026-12-23):** Phases 0–2A (`1–10`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 lyrics hosting (`20–23`, Checkpoint 6L partial), and Phase 6 (`28–29` + unified settings/Liquid Glass, partial S24 Ultra QA) are implemented on `main` (`9a06a4b`). S24 Ultra acceptance is partial but recorded: native settings, Bookmarks, Sleep Timer, Song Credits, SponsorBlock, representative extension sheets, and anonymous Worker lyrics flows passed the exercised checks. Song Credits is known to close on rotation; landscape content after reopening, TalkBack, managed bearer-token auth matrix, and remaining device matrix checks remain open/deferred. See [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md) and [docs/CHECKPOINT_6L_HANDOFF.md](docs/CHECKPOINT_6L_HANDOFF.md).
 
 **Phase Scope & Deferral Record:**
-- **Phase 0, Phase 1, and Phase 2A** (checklist items `1–10`): Present on `main` (see [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md)); Marketplace, Connect discovery, and live Spotify `9.2.0.2053` seek interaction remain explicitly deferred/unverified.
-- **Phase 2B** (checklist items `11–15`: bookmark folders/tags/notes/migration beyond `BookmarksStore`, named queue snapshots `queue-snapshots.mjs`, JSON/CSV/M3U8 collection transfer `collection-transfer.mjs`, playlist audit `playlist-audit.mjs`, duplicate-aware playlist merge `playlist-merge.mjs`, and batch-like planning): **Explicitly DEFERRED by owner.** Zero Phase 2B files or behaviors are implemented in this phase.
-- **Phase 3** (checklist items `16–19`): **Active implementation target.** Covers Shuffle+ order preservation, planned/skipped/observed readback and guarded queue undo (`16`); deterministic local taste/radio with "why this track" and artist caps (`17`); six local collections with opt-in explicit/version filters and user-managed artist exclusions (`18`); and the Experimental podcast SponsorBlock parser, validation, bounded cache, visible segment display, manual skip, undo suppression, and gated automatic skip (`19`).
-- **Phases 4–7 & Research Gates** (checklist items `20–35`): Phase 4 Items 25–27 are implemented, committed and pushed, with the remaining live edge cases called out in [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md). Phase 5 lyrics work and Phase 6 Items 28–29 have recorded implementation/acceptance evidence; Phase 6 remains open pending the deferred device matrix. Remaining items and research gates stay planned or deferred.
+- **Phase 0, Phase 1, and Phase 2A** (checklist items `1–10`): Implemented on `main` (see [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md)); Marketplace device repro (`4`), Connect discovery, and live Spotify `9.2.0.2053` seek interaction remain explicitly deferred/unverified.
+- **Phase 2B** (checklist items `11–15`: bookmark folders/tags/notes/migration beyond `BookmarksStore`, named queue snapshots `queue-snapshots.mjs`, JSON/CSV/M3U8 collection transfer `collection-transfer.mjs`, playlist audit `playlist-audit.mjs`, duplicate-aware playlist merge `playlist-merge.mjs`, and batch-like planning): **Explicitly DEFERRED by owner.**
+- **Phase 3** (checklist items `16–19`): **Implemented on `main`.** Covers Shuffle+ order preservation, planned/skipped/observed readback and guarded queue undo (`16`); deterministic local taste/radio with "why this track" and artist caps (`17`); six local collections with opt-in explicit/version filters and user-managed artist exclusions (`18`); and the Experimental podcast SponsorBlock parser, validation, bounded cache, visible segment display, manual skip, undo suppression, and gated automatic skip (`19`).
+- **Phase 4** (checklist items `25–27`): **Implemented on `main`**, with live empty/429 edge cases (`25`) and conservative matching (`27`) noted in [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md).
+- **Phase 5** (checklist items `20–24`): Items `20–23` **implemented on `main`** with Checkpoint 6L **partial** (anonymous Worker flows passed on S24 Ultra; managed bearer-token auth matrix still open). Item `24` (Genius meaning) is **not started**.
+- **Phase 6** (checklist items `28–29`): **Implemented on `main`** with unified settings/Liquid Glass; partial S24 Ultra QA recorded.
+- **Phase 7 & Research Gates** (checklist items `30–33`, `35`): **Not started.**
 
-**Goal:** Deliver Phase 3 (Shuffle+ order readback & guarded queue undo, deterministic local taste/radio & six local collections with opt-in filters/exclusions, and Experimental podcast SponsorBlock segment inspection & manual skip/undo) with full offline test coverage while diagnosing the `app-debug.apk` signing certificate mismatch prior to device testing.
+**Historical Phase 3 Goal (retained for reference):** Deliver Phase 3 (Shuffle+ order readback & guarded queue undo, deterministic local taste/radio & six local collections with opt-in filters/exclusions, and Experimental podcast SponsorBlock segment inspection & manual skip/undo) with full offline test coverage while diagnosing the `app-debug.apk` signing certificate mismatch prior to device testing.
 
 **Architecture:** Keep Shuffle+'s verified R25 native playback/queue protocol (`ShuffleEngine` / `ShufflePlusBridge`) untouched on the wire while adding occurrence-aware planned/skipped/observed readback and CAS-guarded queue undo in `extensions/local-suite/shared/shuffle.mjs`. Build a pure, deterministic local discovery engine (`extensions/local-suite/shared/local-discovery.mjs`) backed by shared `@suite/*` storage (`StatsBridge`, `RatingsStore`, `BookmarksStore`, `SmartSkipStore`, `playlist-index.mjs`, and `DiscoveryPrefsStore`) with zero social/private endpoint dependencies. Implement podcast SponsorBlock as a pure Java parser/validator/tracker (`PodcastSponsorSegments.java`) paired with an opt-in native `FeatureSheets` controller (`PodcastSponsorSkip.java`) whose preferences live in `spotifyplus_sponsorblock` (compatible with `StorageBackupHelper`) and whose automatic seeking stays strictly gated off until Spotify `9.2.0.2053` live seek is verified on device.
 

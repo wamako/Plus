@@ -1,5 +1,7 @@
 # Fix Plan Task List
 
+> **Historical task list (superseded as of 2026-12-23):** This checklist tracks an earlier Phase 2 metadata pass. See [../PLAN.md](../PLAN.md) and [../docs/ROADMAP_ACCEPTANCE.md](../docs/ROADMAP_ACCEPTANCE.md) for current `main` (`9a06a4b`) status.
+
 ## Phase 1 — explicitly deferred
 
 Seek-hook and Connect checks remain deferred per the user's earlier decision. Do not run device checks or modify those paths as part of this metadata fix.

@@ -504,7 +504,7 @@ public class ExternalLyricsProviderTest {
         var episode = new SpotifyTrack("A", "B", "C", "spotify:episode:" + ID, 0, "", 0, "", 180000, false);
         assertEquals(Status.MISSING_IDENTITY, provider.lookup(prefs, episode, 180000, "", new LyricsSession()).status());
         assertEquals(0, server.getRequestCount());
-        server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START));
+        server.enqueue(new MockResponse().setResponseCode(503));
         assertEquals(Status.TRANSIENT, provider.lookup(prefs, syntheticTrack(), 180000, "fr", new LyricsSession()).status());
         provider.clearCache();
         assertEquals(Status.HIT, reply(HIT).status());

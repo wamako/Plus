@@ -18,12 +18,21 @@ import java.lang.ref.WeakReference;
 public final class FrostedSurfaceDrawable extends GradientDrawable implements Drawable.Callback {
     public enum Surface { TRACK, LIST, CONTROL, STRIP }
 
+    private static final int[] STATE_PRESSED = { android.R.attr.state_pressed };
+    private static final int[] STATE_FOCUSED = { android.R.attr.state_focused };
+
     private final AnimatedThemeBackground source;
     private final WeakReference<View> target;
     private final Surface surface;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
     private final Path clip = new Path();
+    private int lastClipLeft = Integer.MIN_VALUE;
+    private int lastClipTop = Integer.MIN_VALUE;
+    private int lastClipRight = Integer.MIN_VALUE;
+    private int lastClipBottom = Integer.MIN_VALUE;
+    private float lastClipRadius = -1f;
+    private boolean drawingOriginal;
     private Drawable original;
     private int opacity = 255;
 
@@ -54,14 +63,29 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
 
     @Override public void draw(Canvas canvas) {
         View owner = target.get();
-        if (owner == null || getBounds().isEmpty()) return;
-        rect.set(getBounds());
+        Rect bounds = getBounds();
+        if (owner == null || bounds.isEmpty()) return;
+        rect.set(bounds);
         float radius = radius(owner);
-        clip.reset();
-        clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
         int saved = canvas.save();
-        canvas.clipPath(clip);
+        if (radius > 0f) {
+            if (bounds.left != lastClipLeft || bounds.top != lastClipTop
+                    || bounds.right != lastClipRight || bounds.bottom != lastClipBottom
+                    || radius != lastClipRadius) {
+                lastClipLeft = bounds.left;
+                lastClipTop = bounds.top;
+                lastClipRight = bounds.right;
+                lastClipBottom = bounds.bottom;
+                lastClipRadius = radius;
+                clip.reset();
+                clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            }
+            canvas.clipPath(clip);
+        } else {
+            canvas.clipRect(rect);
+        }
         var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+        paint.setStyle(Paint.Style.FILL);
         paint.setAlpha(opacity);
         source.drawFrostedBackdrop(canvas, owner, rect, paint, isControl());
         int baseFill;
@@ -74,25 +98,35 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
                     : surface == Surface.TRACK ? AnimatedThemePalette.TRACK_GLASS : AnimatedThemePalette.CONTROL_GLASS;
         }
         paint.setColor(config.surface(baseFill));
-        paint.setAlpha(config.reducedTransparency()?255:Math.round((paint.getColor() >>> 24) * opacity / 255f));
-        canvas.drawRoundRect(rect, radius, radius, paint);
-        if (original != null && !config.reducedTransparency() && !config.highContrast() && config.preset()!=com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
-
-            int layer = canvas.saveLayerAlpha(rect, Math.round(opacity *
-                    (isControl() ? 0.86f : 0.35f)));
-            original.draw(canvas);
-            canvas.restoreToCount(layer);
+        paint.setAlpha(config.reducedTransparency() ? 255 : Math.round((paint.getColor() >>> 24) * opacity / 255f));
+        if (radius > 0f) canvas.drawRoundRect(rect, radius, radius, paint);
+        else canvas.drawRect(rect, paint);
+        boolean reducedMode = config.reducedTransparency() || config.highContrast()
+                || config.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE;
+        if (original != null && !reducedMode) {
+            int targetAlpha = Math.round(opacity * (isControl() ? 0.86f : 0.35f));
+            int prevAlpha = original.getAlpha();
+            drawingOriginal = true;
+            try {
+                original.setAlpha(targetAlpha);
+                original.draw(canvas);
+            } finally {
+                original.setAlpha(prevAlpha);
+                drawingOriginal = false;
+            }
         }
-        if ((config.reducedTransparency() || config.highContrast() ||
-                config.preset()==com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE)
-                && (android.util.StateSet.stateSetMatches(new int[]{android.R.attr.state_pressed},getState())
-                || android.util.StateSet.stateSetMatches(new int[]{android.R.attr.state_focused},getState()))) {
-            paint.setColor(0x22ffffff);
-            canvas.drawRoundRect(rect,radius,radius,paint);
+        if (reducedMode) {
+            int[] state = getState();
+            if (android.util.StateSet.stateSetMatches(STATE_PRESSED, state)
+                    || android.util.StateSet.stateSetMatches(STATE_FOCUSED, state)) {
+                paint.setColor(0x22ffffff);
+                if (radius > 0f) canvas.drawRoundRect(rect, radius, radius, paint);
+                else canvas.drawRect(rect, paint);
+            }
         }
         if (surface == Surface.CONTROL) {
-            paint.setColor(config.highContrast()?0xccffffff:0x28ffffff);
-            paint.setAlpha(Math.round((config.highContrast()?0xcc:0x28) * opacity / 255f));
+            paint.setColor(config.highContrast() ? 0xccffffff : 0x28ffffff);
+            paint.setAlpha(Math.round((config.highContrast() ? 0xcc : 0x28) * opacity / 255f));
             paint.setStyle(Paint.Style.STROKE);
             float stroke = owner.getResources().getDisplayMetrics().density;
             paint.setStrokeWidth(stroke);
@@ -159,7 +193,9 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
         if (original != null) original.setColorFilter(filter);
     }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    @Override public void invalidateDrawable(Drawable who) { invalidateSelf(); }
+    @Override public void invalidateDrawable(Drawable who) {
+        if (!drawingOriginal) invalidateSelf();
+    }
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { unscheduleSelf(what); }
     public void release() { setOriginal(null); }

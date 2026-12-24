@@ -386,6 +386,25 @@ public final class ThemePaletteGenerator {
         return diff > 180f ? 360f - diff : diff;
     }
 
+    /**
+     * Ensures active playing track row titles and equalizer icons remain crisply legible
+     * on colored Auto Theme backgrounds (e.g., vivid blue/purple covers where same-hue accents
+     * can read muted/low-contrast).
+     */
+    public static int activeTrackAccentColor(int accent, int background, int surface) {
+        int opaqueAccent = accent | 0xFF000000;
+        int opaqueBg = background | 0xFF000000;
+        int opaqueSurface = surface | 0xFF000000;
+        float[] bgHsl = rgbToHsl(opaqueBg);
+        float[] accentHsl = rgbToHsl(opaqueAccent);
+        boolean sameHueChromatic = bgHsl[1] >= 0.25f && hueDistance(bgHsl[0], accentHsl[0]) < 45f;
+        double minBg = sameHueChromatic ? 8.0 : 7.0;
+        double minSurface = sameHueChromatic ? 6.0 : 5.5;
+        int result = ThemeContrast.ensure(opaqueAccent, opaqueBg, WHITE, minBg);
+        result = ThemeContrast.ensure(result, opaqueSurface, WHITE, minSurface);
+        return result;
+    }
+
     private static int channel(float value) {
         return Math.max(0, Math.min(255, Math.round(value)));
     }

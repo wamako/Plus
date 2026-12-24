@@ -245,6 +245,17 @@ public class ThemeHook extends SpotifyHook {
         if(appearance().highContrast()) return appearance().highContrastAccent(accent,effectiveBase());
         return appearance().amoled() ? ensureContrast(accent, effectiveBase(), Color.WHITE, 3.0) : usesAnimatedBackground() ? ensureContrast(accent, 0xFF666666, Color.WHITE, 3.0) : accent;
     }
+    /**
+     * Ensures active playing track row titles and equalizer icons remain crisply legible
+     * on colored Auto Theme backgrounds (e.g., vivid blue/purple covers where same-hue accents
+     * can read muted/low-contrast).
+     */
+    public static int activeTrackAccentColor(int accent, int background, int surface) {
+        return ThemePaletteGenerator.activeTrackAccentColor(accent, background, surface);
+    }
+    private static int activeTrackAccentColor() {
+        return activeTrackAccentColor(accentColor(), effectiveBase(), surfaceColor());
+    }
     private static int onAccentColor() { return appearance().highContrast()?0xff000000:usesAnimatedBackground() || appearance().amoled() ? bestTextColor(accentColor()) : themeColor(ON_ACCENT,0xff000000); }
     /** Shared palette for Plus-owned settings surfaces, using the active custom/automatic theme. */
     public static int[] settingsPalette() {
@@ -395,7 +406,15 @@ public class ThemeHook extends SpotifyHook {
     private static final Map<Object, NativeAccentBinding> nativeAccentIcons = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Activity, Integer> activityPaletteGenerations = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile int paletteGeneration;
+    private static volatile String lastAppliedPaletteSignature;
     private static int recreationGeneration;
+
+    private static String paletteSignature() {
+        return themeEnabled + "|" + animatedBackgroundEnabled + "|" + autoThemeStyle + "|"
+                + baseBackground() + "|" + surfaceColor() + "|" + tintedColor() + "|"
+                + textColor() + "|" + subduedColor() + "|" + accentColor() + "|" + onAccentColor() + "|"
+                + BACKGROUND_HIGHLIGHT + "|" + SURFACE_HIGHLIGHT + "|" + ACCENT_HIGHLIGHT;
+    }
 
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger artworkRequestGeneration = new AtomicInteger();
@@ -464,6 +483,13 @@ public class ThemeHook extends SpotifyHook {
             return;
         }
         applyUnifiedStateFields(state, activeColors);
+        String sig = paletteSignature();
+        if (sig.equals(lastAppliedPaletteSignature)) {
+            if (state.enabled && state.autoTheme && activeColors == null && !api2ThemeOwnerActive) {
+                refreshCurrentArtwork(true);
+            }
+            return;
+        }
         refreshAnimatedBackground();
         ThemeResourcesHook.setEnabled(paletteEnabled());
         onPaletteChanged(appearanceLoader);
@@ -483,6 +509,10 @@ public class ThemeHook extends SpotifyHook {
         themeEnabled = enabled;
         if (style != null) autoThemeStyle = style;
         applyLegacySlots(ThemePaletteGenerator.toLegacySlots(activeColors, autoThemeStyle));
+        String sig = paletteSignature();
+        if (sig.equals(lastAppliedPaletteSignature)) {
+            return;
+        }
         refreshAnimatedBackground();
         ThemeResourcesHook.setEnabled(paletteEnabled());
         onPaletteChanged(appearanceLoader);
@@ -1791,7 +1821,7 @@ public class ThemeHook extends SpotifyHook {
                             int attr = (Integer) param.args[attrIndex];
                             if (attr == textBase) param.setResult(textColor());
                             else if (attr == textSubdued) param.setResult(subduedColor());
-                            else if (attr == textAccent) param.setResult(accentColor());
+                            else if (attr == textAccent) param.setResult(activeTrackAccentColor());
                         }
                     });
                 }
@@ -1866,10 +1896,11 @@ public class ThemeHook extends SpotifyHook {
 
     private static ColorStateList trackTextColors(int normal, boolean accented) {
         int disabled = (normal & 0x00FFFFFF) | (Math.round(Color.alpha(normal) * 0.5f) << 24);
+        int active = accented ? activeTrackAccentColor() : normal;
         return new ColorStateList(new int[][]{
                 {-android.R.attr.state_enabled}, {android.R.attr.state_activated},
                 {android.R.attr.state_selected}, {}
-        }, new int[]{disabled, accented ? accentColor() : normal, accented ? accentColor() : normal, normal});
+        }, new int[]{disabled, active, active, normal});
     }
 
     private void hookBottomNavigationGradient() {
@@ -1897,6 +1928,7 @@ public class ThemeHook extends SpotifyHook {
     }
 
     public static void onPaletteChanged(ClassLoader classLoader) {
+        lastAppliedPaletteSignature = paletteSignature();
         synchronized (encoreCache) {
             encoreCache.clear();
         }
@@ -2042,6 +2074,7 @@ public class ThemeHook extends SpotifyHook {
             XposedBridge.hookMethod(View.class.getDeclaredConstructor(Context.class, AttributeSet.class, int.class, int.class), new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (!paletteEnabled()) return;
                     nativeViews.put((View) param.thisObject, currentNativePalette());
                 }
             });
@@ -2061,14 +2094,16 @@ public class ThemeHook extends SpotifyHook {
         NativePaletteRefresh refresh = new NativePaletteRefresh();
         int updated = 0;
         for (Map.Entry<View, PaletteColors> entry : views.entrySet()) {
+            View view = entry.getKey();
+            if (view == null || !view.isAttachedToWindow()) continue;
             try {
-                GlassStyle.refreshSavedPalette(entry.getKey(),refresh,entry.getValue(),next);
-                animatedBackground.refreshSavedPalette(entry.getKey(),refresh,entry.getValue(),next);
-                refresh.refresh(entry.getKey(), entry.getValue(), next);
-                nativeViews.put(entry.getKey(), next);
+                GlassStyle.refreshSavedPalette(view, refresh, entry.getValue(), next);
+                animatedBackground.refreshSavedPalette(view, refresh, entry.getValue(), next);
+                refresh.refresh(view, entry.getValue(), next);
+                nativeViews.put(view, next);
                 updated++;
             } catch (Throwable throwable) {
-                XposedBridge.log("[SpotifyPlus] Native palette refresh failed for " + entry.getKey().getClass().getName());
+                XposedBridge.log("[SpotifyPlus] Native palette refresh failed for " + view.getClass().getName());
                 XposedBridge.log(throwable);
             }
         }
@@ -2100,9 +2135,7 @@ public class ThemeHook extends SpotifyHook {
             if (activity.isDestroyed()) continue;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activity.getTheme().rebase();
             if (activity.getWindow() != null) {
-                View decor = activity.getWindow().getDecorView();
-                decor.requestLayout();
-                decor.invalidate();
+                activity.getWindow().getDecorView().invalidate();
             }
         }
         XposedBridge.log("[SpotifyPlus] Live palette " + paletteGeneration + ": refreshed " + updated + " native views across " + activities.size() + " activities");
@@ -2237,6 +2270,7 @@ public class ThemeHook extends SpotifyHook {
         Integer cachedColor = artworkColorCache.get(downloadUrl);
 
         if (cachedColor != null && !animatedBackgroundEnabled) {
+            if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation == artworkRequestGeneration.get()) {
                     lastExtractedSeed = cachedColor;
@@ -2293,6 +2327,7 @@ public class ThemeHook extends SpotifyHook {
 
             final int result = selectedColor;
 
+            if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation != artworkRequestGeneration.get()) {
                     return;

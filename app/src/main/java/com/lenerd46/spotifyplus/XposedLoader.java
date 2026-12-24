@@ -53,11 +53,17 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
         StartupDiagnostics.initialize("Spotify user hook", () -> SpotifyUserHook.init(lpparam.classLoader));
         StartupDiagnostics.initialize("Now-playing heart hook", () -> new NowPlayingHeartHook().init(lpparam, bridge));
 
+        final java.util.concurrent.atomic.AtomicBoolean deferredHooksScheduled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Runnable[] deferredHooksAction = new Runnable[1];
         StartupDiagnostics.initialize("Activity resume hook", () -> XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 Activity activity = (Activity) param.thisObject;
                 References.currentActivity = activity;
+                Runnable deferred = deferredHooksAction[0];
+                if (deferred != null && deferredHooksScheduled.compareAndSet(false, true)) {
+                    new Handler(Looper.getMainLooper()).post(deferred);
+                }
             }
         }));
 
@@ -148,7 +154,6 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                 Context context = (Context) param.args[0];
                 StartupDiagnostics.initialize("Lyrics credentials", () ->
                         com.lenerd46.spotifyplus.hooks.ExternalLyricsProvider.initializeCredentials(context));
-                StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context));
 
                 StartupDiagnostics.initialize("Runtime cache directory", () -> {
                     File outDir = new File(context.getCodeCacheDir(), "spotifyplus-libs");
@@ -156,33 +161,34 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                         throw new IllegalStateException("Failed to create cache directory");
                 });
 
-//                extractLibraries(modulePath, outDir);
-//                loadNativeLibraries(outDir);
-
                 StartupDiagnostics.initialize("Settings overlay", () -> SpotifyBottomSheet.initialize(bridge, lpparam.classLoader));
-                // new ScriptManager().init(context, lpparam.classLoader);
-                StartupDiagnostics.initialize("Extension settings", () -> ScriptManager.getInstance().init(context, lpparam.classLoader));
-                StartupDiagnostics.initialize("Beautiful Lyrics", () -> new BeautifulLyricsHook().init(lpparam, bridge));
-                StartupDiagnostics.initialize("Lyrics gradient", () -> new NowPlayingLyricsGradientHook().init(lpparam, bridge));
-                StartupDiagnostics.initialize("Now-playing view", () -> new NowPlayingViewHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Spotify Plus settings", () -> new RemoveCreateButtonHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Network hooks", () -> new NetworkHook(context).init(lpparam, bridge));
-                StartupDiagnostics.initialize("Last.fm", () -> new LastFmHook().init(lpparam, bridge));
-                StartupDiagnostics.initialize("Context menu", () -> new ContextMenu_AddButton().init(lpparam, bridge));
-//                new HomePageHook().init(lpparam, bridge);
-                StartupDiagnostics.initialize("Animated artwork", () -> new AnimatedAlbumArtwork().init(lpparam, bridge));
-//                new TestingHook().init(lpparam, bridge);
-                StartupDiagnostics.initialize("Context menu compatibility", () -> new NewContextMenuHook().init(lpparam, bridge));
-                StartupDiagnostics.initialize("Sleep timer", () -> new SleepTimerHook(context).init(lpparam, bridge));
-                StartupDiagnostics.initialize("Private session", () -> new PrivateSessionHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Theme", () -> new ThemeHook((Application) param.thisObject).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Glass styling", () -> new GlassStyleHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Extension host", () -> com.lenerd46.spotifyplus.api2.Api2Runtime.initialize(context, lpparam.classLoader, bridge, modulePath));
-                StartupDiagnostics.initialize("Playback history", () -> new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Share link sanitizer", () -> com.lenerd46.spotifyplus.hooks.ShareLinkSanitizerHook.install(lpparam));
-                // new ThemeTest().init(lpparam, bridge);
-                // new LikedSongHook().init(lpparam, bridge);
-                // new KaraokeHook().init(lpparam, bridge);
+
+                // Defer non-initial-frame hooks until after the first Activity resume frame
+                // so cold start paints Home immediately without sacrificing hook attachment.
+                deferredHooksAction[0] = () -> {
+                    new Thread(() -> StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context)), "SpotifyPlus-CacheCleanup").start();
+                    SharedPreferences prefs = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
+                    String scriptDir = prefs.getString("scripts_directory", null);
+                    if (scriptDir != null && !scriptDir.isBlank()) {
+                        StartupDiagnostics.initialize("Extension settings", () -> ScriptManager.getInstance().init(context, lpparam.classLoader));
+                    }
+                    StartupDiagnostics.initialize("Beautiful Lyrics", () -> new BeautifulLyricsHook().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Lyrics gradient", () -> new NowPlayingLyricsGradientHook().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Now-playing view", () -> new NowPlayingViewHook(context).init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Last.fm", () -> new LastFmHook().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Context menu", () -> new ContextMenu_AddButton().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Animated artwork", () -> new AnimatedAlbumArtwork().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Context menu compatibility", () -> new NewContextMenuHook().init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Sleep timer", () -> new SleepTimerHook(context).init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Private session", () -> new PrivateSessionHook(context).init(lpparam, bridge));
+                    StartupDiagnostics.initialize("Playback history", () -> new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge));
+                };
             }
         }));
     }

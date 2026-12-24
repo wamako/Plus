@@ -64,9 +64,16 @@ public final class FrostedSurfaceDrawable extends GradientDrawable implements Dr
         var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
         paint.setAlpha(opacity);
         source.drawFrostedBackdrop(canvas, owner, rect, paint, isControl());
-        paint.setColor(surface == Surface.LIST ? AnimatedThemePalette.LIST_GLASS
-                : surface == Surface.TRACK ? AnimatedThemePalette.TRACK_GLASS : AnimatedThemePalette.CONTROL_GLASS);
-        paint.setColor(config.surface(paint.getColor()));
+        int baseFill;
+        if (com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive()) {
+            int activeRgb = com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface() & 0x00FFFFFF;
+            int surfaceAlpha = surface == Surface.LIST ? 0x2E : surface == Surface.TRACK ? 0x44 : 0xB8;
+            baseFill = (surfaceAlpha << 24) | activeRgb;
+        } else {
+            baseFill = surface == Surface.LIST ? AnimatedThemePalette.LIST_GLASS
+                    : surface == Surface.TRACK ? AnimatedThemePalette.TRACK_GLASS : AnimatedThemePalette.CONTROL_GLASS;
+        }
+        paint.setColor(config.surface(baseFill));
         paint.setAlpha(config.reducedTransparency()?255:Math.round((paint.getColor() >>> 24) * opacity / 255f));
         canvas.drawRoundRect(rect, radius, radius, paint);
         if (original != null && !config.reducedTransparency() && !config.highContrast() && config.preset()!=com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {

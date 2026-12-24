@@ -1,5 +1,7 @@
 package com.lenerd46.spotifyplus.theme;
 
+import com.lenerd46.spotifyplus.features.AppearanceProfiles;
+
 public final class AnimatedThemePalette {
     public static final int SCRIM = 0x33000000;
     public static final int TEXT = 0xFFFFFFFF;
@@ -15,6 +17,86 @@ public final class AnimatedThemePalette {
 
     public static int scrimAlphaFor(int color) {
         return ThemeContrast.scrimAlpha(color, SCRIM >>> 24, 1.05 / .195);
+    }
+
+    /**
+     * Computes a style-aware translucent jewel surface from an active {@link ThemePaletteGenerator}
+     * slot so animated-background cards/bars preserve full Dark / Neutral / Light stepping.
+     */
+    public static int tintedSurface(int opaqueSlot, ThemePaletteGenerator.Style style, boolean reducedTransparency) {
+        int rgb = opaqueSlot & 0x00FFFFFF;
+        if (reducedTransparency) return 0xFF000000 | rgb;
+        ThemePaletteGenerator.Style resolved = style == null ? ThemePaletteGenerator.Style.NEUTRAL : style;
+        int alpha = switch (resolved) {
+            case DARK -> 0xDC;
+            case LIGHT -> 0xE2;
+            default -> 0xD4;
+        };
+        return (alpha << 24) | rgb;
+    }
+
+    /** Style-aware translucent navigation bar / bottom fade tint matching the active palette. */
+    public static int tintedNavigation(int opaqueBackground, ThemePaletteGenerator.Style style, boolean reducedTransparency) {
+        int rgb = opaqueBackground & 0x00FFFFFF;
+        if (reducedTransparency) return 0xFF000000 | rgb;
+        int alpha = style == ThemePaletteGenerator.Style.DARK ? 0xF2 : 0xE6;
+        return (alpha << 24) | rgb;
+    }
+
+    /**
+     * Computes the style-aware tinted veil painted over {@code LyricsBackgroundView} so the animated
+     * artwork shimmers smoothly underneath while the Home canvas hits each style's target luminance band:
+     * Dark (near-AMOLED obsidian), Neutral (balanced deep jewel), Light (vivid lifted mid-tone).
+     */
+    public static int backdropOverlay(
+            int themeBackground,
+            ThemePaletteGenerator.Style style,
+            double sampledMaxLuminance,
+            AppearanceProfiles.ResolvedAppearanceConfig config
+    ) {
+        int bg = themeBackground | 0xFF000000;
+        if (config != null && config.amoled()) return 0xFF000000;
+        if (config != null && config.reducedTransparency()) return bg;
+        if (config != null && config.highContrast()) {
+            int safe = bg;
+            if (ThemeContrast.ratio(0xFFFFFFFF, safe) < 7.0) {
+                int scrim = ThemeContrast.scrimAlpha(safe, 0, 7.0);
+                safe = ThemeContrast.blend(safe, 0xFF000000, scrim / 255f) | 0xFF000000;
+            }
+            return (0xEC << 24) | (safe & 0x00FFFFFF);
+        }
+
+        ThemePaletteGenerator.Style resolved = style == null ? ThemePaletteGenerator.Style.NEUTRAL : style;
+        double bgLum = ThemeContrast.luminance(bg);
+        double minAlpha;
+        double maxAlpha;
+        double maxCompositedLum;
+        switch (resolved) {
+            case DARK -> {
+                minAlpha = 0.88;
+                maxAlpha = 0.97;
+                maxCompositedLum = 0.022;
+            }
+            case LIGHT -> {
+                minAlpha = 0.84;
+                maxAlpha = 0.94;
+                maxCompositedLum = 0.152;
+            }
+            default -> {
+                minAlpha = 0.76;
+                maxAlpha = 0.94;
+                maxCompositedLum = 0.072;
+            }
+        }
+
+        double alpha = minAlpha;
+        double sample = Math.max(0.0, Math.min(1.0, sampledMaxLuminance));
+        if (sample > maxCompositedLum && sample > bgLum + 1e-4) {
+            double needed = (sample - maxCompositedLum) / (sample - bgLum);
+            alpha = Math.max(alpha, Math.min(maxAlpha, needed));
+        }
+        int outAlpha = Math.max(0, Math.min(255, (int) Math.round(alpha * 255.0)));
+        return (outAlpha << 24) | (bg & 0x00FFFFFF);
     }
 
     private AnimatedThemePalette() {}

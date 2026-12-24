@@ -8,6 +8,7 @@ import com.lenerd46.spotifyplus.features.LayoutPreferences;
 import com.lenerd46.spotifyplus.features.LayoutProfiles;
 import com.lenerd46.spotifyplus.hooks.RemoveCreateButtonHook;
 import org.json.JSONObject;
+import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,6 +57,8 @@ public final class UnifiedSettingsBridge {
                 case "@unified/layout" -> new JSONObject(LayoutProfiles.write(LayoutPreferences.load(activity)))
                         .put("editable", LayoutPreferences.editable(activity)).toString();
                 case "@unified/appearance" -> new JSONObject(appearanceValues(activity)).toString();
+                case "@unified/theme" -> com.lenerd46.spotifyplus.theme.UnifiedThemeStore.toApi2Json(
+                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.loadAndMigrate(activity)).toString();
                 case "@unified/result" -> lastResult;
                 default -> null;
             };
@@ -112,6 +115,16 @@ public final class UnifiedSettingsBridge {
                     ok = RemoveCreateButtonHook.openNativeSettings(activity,page);
                     message = ok ? "Opening native settings" : "Native settings unavailable";
                 }
+                case "@unified/theme" -> {
+                    JSONObject payload = request.optJSONObject("config");
+                    if (payload == null) throw new IllegalArgumentException("Missing theme configuration");
+                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State next =
+                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromApi2Json(payload);
+                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.save(activity, next);
+                    com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(next, null);
+                    ok = true;
+                    message = "Theme saved";
+                }
                 default -> { }
             }
         } catch (Exception error) { message = error.getMessage() == null ? "Settings operation failed" : error.getMessage(); }
@@ -124,14 +137,14 @@ public final class UnifiedSettingsBridge {
         int[] base = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
         int background = base[0];
         int surface = base[1];
-        int pressed = config.surface(0xff2a4136);
-        int border = ThemeContrast.ensure(0xff40534a,surface,0xffffffff,3);
-        int text = ThemeContrast.ensure(base[2],surface,0xffffffff,config.highContrast()?7:4.5);
-        int secondary = ThemeContrast.ensure(0xffbfcac5,surface,0xffffffff,config.highContrast()?7:4.5);
         int accent = base[3];
-        return new JSONObject().put("background",hex(background)).put("surface",hex(surface))
-                .put("pressed",hex(pressed)).put("border",hex(border)).put("text",hex(text))
-                .put("secondary",hex(secondary)).put("accent",hex(accent));
+        int pressed = ThemeContrast.blend(surface, 0xffffffff, 0.08f) | 0xff000000;
+        int border = GlassThemeTint.subtleBorder(surface, accent, config.highContrast());
+        int text = ThemeContrast.ensure(base[2], surface, 0xffffffff, config.highContrast() ? 7 : 4.5);
+        int secondary = ThemeContrast.ensure(com.lenerd46.spotifyplus.hooks.ThemeHook.activeSubduedText(), surface, 0xffffffff, config.highContrast() ? 7 : 4.5);
+        return new JSONObject().put("background", hex(background)).put("surface", hex(surface))
+                .put("pressed", hex(pressed)).put("border", hex(border)).put("text", hex(text))
+                .put("secondary", hex(secondary)).put("accent", hex(accent));
     }
 
     private static String hex(int color) {

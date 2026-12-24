@@ -52,7 +52,7 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
         if (resources == null || !enabled) return;
 
         replace(resources, "dark_base_background_base", background);
-        replace(resources, "dark_base_background_highlight", blend(background, Color.BLACK, 0.06f));
+        replace(resources, "dark_base_background_highlight", readableSurface(blend(background, surface, 0.50f)));
         replace(resources, "dark_base_background_press", blend(background, Color.BLACK, 0.12f));
 
         replace(resources, "dark_base_background_elevated_base", surface);
@@ -75,9 +75,22 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
         replace(resources, "encore_row_subtitle", textSubdued);
 
         replace(resources, "gray_7", background);
+        replace(resources, "gray_10", blend(background, surface, 0.45f));
+        replace(resources, "gray_12", blend(background, surface, 0.70f));
         replace(resources, "gray_15", surface);
+        replace(resources, "gray_16", surface);
+        replace(resources, "gray_18", readableSurface(blend(surface, accent, 0.06f)));
         replace(resources, "gray_20", tinted);
+        replace(resources, "gray_25", readableSurface(blend(tinted, accent, 0.08f)));
         replace(resources, "gray_70", textSubdued);
+
+        replace(resources, "dark_appframe_background_base", surface);
+        replace(resources, "dark_appframe_background_highlight", readableSurface(blend(surface, accent, 0.08f)));
+        replace(resources, "dark_appframe_background_press", blend(surface, Color.BLACK, 0.14f));
+        replace(resources, "dark_mutedaccent_background_base", surface);
+        replace(resources, "bottom_navigation_background", surface);
+        replace(resources, "now_playing_bar_background", surface);
+        replace(resources, "mini_player_background", surface);
 
         replace(resources, "default_card_background_color", surface);
         replace(resources, "merch_card_background", surface);
@@ -178,10 +191,15 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
     }
 
     private static int readableSurface(int color) {
-        var config=com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
-        if(!config.highContrast()) return color;
-        return com.lenerd46.spotifyplus.theme.ThemeContrast.blend(color|0xff000000,0xff000000,
-                com.lenerd46.spotifyplus.theme.ThemeContrast.scrimAlpha(color,0,7)/255f);
+        var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+        double minContrast = config.highContrast() ? 7.0 : 4.5;
+        int opaque = color | 0xff000000;
+        if (com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(0xffffffff, opaque) >= minContrast) {
+            return color;
+        }
+        int scrim = com.lenerd46.spotifyplus.theme.ThemeContrast.scrimAlpha(opaque, 0, minContrast);
+        int darkened = com.lenerd46.spotifyplus.theme.ThemeContrast.blend(opaque, 0xff000000, scrim / 255f);
+        return (color & 0xff000000) | (darkened & 0x00ffffff);
     }
     private static int readableAccent(int color,int background) {
         return com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().highContrastAccent(color,background);

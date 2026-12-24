@@ -17,6 +17,7 @@ public final class GlassStyle {
     private static boolean frameCaptureUsed;
     private static final Map<View,Saved> changed=new WeakHashMap<>();
     private static final Map<Integer,String> resourceNameCache=new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean themeListenerRegistered = new java.util.concurrent.atomic.AtomicBoolean();
     private static final class Saved {
         final int marginLeft,marginRight,marginBottom;int appliedLeft,appliedRight,appliedBottom;boolean marginsAdjusted;android.content.res.ColorStateList tint;
         final Drawable original;Surface decoration; final int left,top,right,bottom;
@@ -24,7 +25,12 @@ public final class GlassStyle {
 
     }
     private GlassStyle(){}
-    public static void initialize(Context context){AppearanceController.initialize(context);}
+    public static void initialize(Context context){
+        AppearanceController.initialize(context);
+        if (themeListenerRegistered.compareAndSet(false, true)) {
+            com.lenerd46.spotifyplus.hooks.ThemeHook.addPaletteListener(GlassStyle::refreshForTheme);
+        }
+    }
     public static boolean wantsGlass(View view, boolean shared) {
         return AppearanceController.getActiveConfig().wantsGlass(category(view), shared);
     }
@@ -76,12 +82,17 @@ public final class GlassStyle {
                 m.leftMargin=leftMargin;m.rightMargin=rightMargin;m.bottomMargin=bottom;view.setLayoutParams(m);}
         }
         view.setBackgroundTintList(null);
-        if(view.getBackground() instanceof Surface surface && surface.config.equals(config))return;
-        float radius=FeatureSheets.dp(view.getContext(),category.equals("headers") || "plus:card".equals(view.getTag()) ? 20 : 40);
+        int paletteGen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
+        if(view.getBackground() instanceof Surface surface && surface.config.equals(config)) {
+            surface.updateTheme(paletteGen);
+            return;
+        }
+        float radius=FeatureSheets.dp(view.getContext(),category.equals("headers") || category.equals("cards") ? 20 : 40);
+        boolean cardSurface = "cards".equals(category);
         int left=view.getPaddingLeft(),top=view.getPaddingTop(),right=view.getPaddingRight(),bottom=view.getPaddingBottom();
         if (old.decoration!=null) old.decoration.release();
         else if (view.getBackground() instanceof Surface previous) previous.release();
-        old.decoration=new Surface(view,radius,config);
+        old.decoration=new Surface(view,radius,config,cardSurface);
         view.setBackground(old.decoration);
         view.setPadding(left,top,right,bottom);
     }
@@ -114,7 +125,9 @@ public final class GlassStyle {
             if(modified) view.setLayoutParams(margins);
         }
     }
-    private static boolean isNavigation(String resource){return resource.contains("bottom_navigation")||resource.equals("navigation_bar")||resource.equals("bottom_nav");}
+    private static boolean isNavigation(String resource){
+        return resource.contains("bottom_navigation")||resource.equals("navigation_bar")||resource.equals("navigation_bar_container")||resource.equals("bottom_nav");
+    }
     private static final class Observer implements Runnable, ViewTreeObserver.OnWindowFocusChangeListener {
         final View root;
         boolean running;
@@ -172,6 +185,19 @@ public final class GlassStyle {
         GlassBackdrop.trimBuffers();
     }
 
+    public static void refreshForTheme() {
+        Activity a = References.currentActivity;
+        if (a == null || a.isDestroyed()) return;
+        a.runOnUiThread(() -> {
+            int gen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
+            for (Saved saved : new ArrayList<>(changed.values())) {
+                if (saved != null && saved.decoration != null) {
+                    saved.decoration.updateTheme(gen);
+                }
+            }
+        });
+    }
+
     public static void refresh() {
         Activity a = References.currentActivity;
         if (a == null || a.isDestroyed()) return;
@@ -197,10 +223,15 @@ public final class GlassStyle {
     private static final class Surface extends Drawable {
         final WeakReference<View> owner; Bitmap backdrop;long captured;boolean capturing,pending;
         final AppearanceProfiles.ResolvedAppearanceConfig config;
+        final boolean cardSurface;
         private Runnable captureTask;
         private int backdropScrim;
         private int backdropBase;
-        private final int flatScrim;
+        private int flatScrim;
+        private int flatBase;
+        private int lastBrightestBackdrop = 0xFF1A2226;
+        private int themeGen = Integer.MIN_VALUE;
+        private com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved resolvedTint;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float radius;final int intensity;int alpha=255;
         final RectF drawRect=new RectF();
         final Path clipPath=new Path();
@@ -208,12 +239,38 @@ public final class GlassStyle {
         LinearGradient fillShader,strokeShader;
         Surface(View view,float radius,int intensity) {
             this(view, radius, AppearanceProfiles.resolve(Collections.singletonMap("intensity",intensity),
-                    AppearanceProfiles.SystemAccessibilityState.DEFAULT));
+                    AppearanceProfiles.SystemAccessibilityState.DEFAULT), false);
         }
-        Surface(View view,float radius,AppearanceProfiles.ResolvedAppearanceConfig config) {
+        Surface(View view,float radius,AppearanceProfiles.ResolvedAppearanceConfig config, boolean cardSurface) {
             owner=new WeakReference<>(view); this.radius=radius; this.config=config; this.intensity=config.intensity();
-            flatScrim=config.readableGlassScrim(0xffffffff,config.flatGlassBase());
-            backdropBase=config.flatGlassBase();backdropScrim=flatScrim;
+            this.cardSurface = cardSurface;
+            updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
+        }
+        void updateTheme(int generation) {
+            if (themeGen == generation && resolvedTint != null) return;
+            themeGen = generation;
+            boolean themeActive = com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive();
+            int surf = com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface();
+            int hi = com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight();
+            int acc = com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent();
+            if (cardSurface) {
+                resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolveCard(config, themeActive, surf, hi, acc);
+                flatBase = resolvedTint.baseColor();
+                flatScrim = resolvedTint.scrimAlpha();
+                backdropBase = flatBase;
+                backdropScrim = flatScrim;
+            } else {
+                com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved flat =
+                        com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, 0xFF202020);
+                flatBase = flat.baseColor();
+                flatScrim = flat.scrimAlpha();
+                resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, lastBrightestBackdrop);
+                backdropBase = resolvedTint.baseColor();
+                backdropScrim = resolvedTint.scrimAlpha();
+            }
+            fillShader = null;
+            strokeShader = null;
+            invalidateSelf();
         }
         void release() {
             View view = owner.get();
@@ -232,7 +289,7 @@ public final class GlassStyle {
         }
         public void draw(Canvas c){
             View v=owner.get();
-            if (!getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
+            if (!cardSurface && !getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
                     && v.getRootView()!=v
                     && v.isAttachedToWindow() && v.hasWindowFocus() && v.isShown() && !pending && !capturing
                     && !GlassBackdrop.isCapturing() && android.os.SystemClock.uptimeMillis()-captured >= config.captureIntervalMs()) {
@@ -257,23 +314,23 @@ public final class GlassStyle {
                 drawRect.set(b.left+.7f,b.top+.7f,b.right-.7f,b.bottom-.7f);
                 clipPath.reset();
                 clipPath.addRoundRect(drawRect,radius,radius,Path.Direction.CW);
-                int tint=config.tintAlpha();
-                if (config.highContrast() || config.amoled()) tint=0;
-                int[] tints = config.preset()==AppearanceProfiles.Preset.PERFORMANCE
-                        ? new int[]{Color.argb(tint,196,181,253),Color.argb(tint,196,181,253)}
-                        : new int[]{Color.argb(tint,196,181,253),Color.argb(tint/2,228,246,250),Color.argb(tint,124,230,171)};
-                fillShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,tints,null,Shader.TileMode.CLAMP);
-                strokeShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,new int[]{config.strokeAlpha()<<24|0xffffff, (config.highContrast()?config.strokeAlpha():0x15)<<24|0xffffff, (config.highContrast()?config.strokeAlpha():0x55)<<24|0xffffff},null,Shader.TileMode.CLAMP);
+                com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved currentTint = resolvedTint;
+                if (currentTint == null) {
+                    updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
+                    currentTint = resolvedTint;
+                }
+                fillShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,currentTint.sheenColors(),null,Shader.TileMode.CLAMP);
+                strokeShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,currentTint.strokeColors(),null,Shader.TileMode.CLAMP);
             }
             paint.setStyle(Paint.Style.FILL);paint.setShader(null);
             int save=c.save();c.clipPath(clipPath);
-            if(backdrop!=null && !backdrop.isRecycled() && !GlassBackdrop.isCapturing() && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()){cached.get(this);paint.setAlpha(alpha);paint.setFilterBitmap(true);c.drawBitmap(backdrop,null,drawRect,paint);}
-            boolean flat = backdrop == null || backdrop.isRecycled() || GlassBackdrop.isCapturing() || !config.captureEnabled() || !AppearanceController.getActiveConfig().captureEnabled();
-            paint.setColor(flat?config.flatGlassBase():backdropBase);
+            if(!cardSurface && backdrop!=null && !backdrop.isRecycled() && !GlassBackdrop.isCapturing() && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()){cached.get(this);paint.setAlpha(alpha);paint.setFilterBitmap(true);c.drawBitmap(backdrop,null,drawRect,paint);}
+            boolean flat = cardSurface || backdrop == null || backdrop.isRecycled() || GlassBackdrop.isCapturing() || !config.captureEnabled() || !AppearanceController.getActiveConfig().captureEnabled();
+            paint.setColor(flat?flatBase:backdropBase);
             int scrim = flat ? flatScrim : backdropScrim;
             paint.setAlpha(config.reducedTransparency()?255:alpha*scrim/255);c.drawRoundRect(drawRect,radius,radius,paint);c.restoreToCount(save);
             paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,radius,radius,paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
         }
         private void capture(View view){
             if(capturing||GlassBackdrop.isCapturing()||view==view.getRootView()||!AppearanceController.getActiveConfig().captureEnabled()||!view.isAttachedToWindow()||!view.hasWindowFocus()||!view.isShown()||view.getBackground()!=this||view.getWidth()==0||view.getHeight()==0)return;
@@ -290,15 +347,29 @@ public final class GlassStyle {
                 backdrop=image;
                 // Bound the luminance of a bright captured background before overlaying white controls.
                 int brightest=GlassBackdrop.brightestBackdrop(image);
-                backdropBase=config.flatGlassBase();
-                // Keep the legacy Balanced gray tint where it satisfies the selected contrast budget.
-                if (config.preset()==AppearanceProfiles.Preset.BALANCED && !config.amoled() && !config.highContrast()) {
-                    int legacy=0xffa8adb5;
-                    int rendered=com.lenerd46.spotifyplus.theme.ThemeContrast.over(config.glassTintForContrast(),
-                            com.lenerd46.spotifyplus.theme.ThemeContrast.over((config.scrimAlpha()<<24)|(legacy&0xffffff),brightest));
-                    if (com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(0xffffffff,rendered)>=4.5) backdropBase=legacy;
+                lastBrightestBackdrop = brightest;
+                boolean themeActive = com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive();
+                if (themeActive) {
+                    resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(
+                            config, true,
+                            com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
+                            com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
+                            com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(),
+                            brightest
+                    );
+                    backdropBase = resolvedTint.baseColor();
+                    backdropScrim = resolvedTint.scrimAlpha();
+                } else {
+                    backdropBase=config.flatGlassBase();
+                    // Keep the legacy Balanced gray tint where it satisfies the selected contrast budget.
+                    if (config.preset()==AppearanceProfiles.Preset.BALANCED && !config.amoled() && !config.highContrast()) {
+                        int legacy=0xffa8adb5;
+                        int rendered=com.lenerd46.spotifyplus.theme.ThemeContrast.over(config.glassTintForContrast(),
+                                com.lenerd46.spotifyplus.theme.ThemeContrast.over((config.scrimAlpha()<<24)|(legacy&0xffffff),brightest));
+                        if (com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(0xffffffff,rendered)>=4.5) backdropBase=legacy;
+                    }
+                    backdropScrim=config.readableGlassScrim(brightest,backdropBase);
                 }
-                backdropScrim=config.readableGlassScrim(brightest,backdropBase);
                 cached.put(this, true);
                 while (cached.size() > config.maxSurfaces()) {
                     Surface evicted=cached.keySet().iterator().next();

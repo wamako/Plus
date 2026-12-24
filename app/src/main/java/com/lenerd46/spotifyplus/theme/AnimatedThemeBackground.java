@@ -78,12 +78,37 @@ public final class AnimatedThemeBackground {
         if (glass != null) glass.invalidateSelf();
         for (HeaderBackground header : headers.values()) header.animated.invalidateSelf();
         for (SurfaceBackground surface : surfaces.values()) surface.animated.invalidateSelf();
-        if (navigation != null) navigation.setBackgroundColor(config().surface(0xb30a0e16));
+        if (navigation != null) navigation.setBackgroundColor(AnimatedThemePalette.tintedNavigation(ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), next.reducedTransparency()));
+    }
+
+    /** Immediately updates the animated canvas veil, fallback gradient, and frosted chrome for a new style/palette. */
+    public void refreshTheme() {
+        if (activity == null || view == null) return;
+        var next = config();
+        brightnessSampleTime = 0;
+        dimming.setColor(AnimatedThemePalette.backdropOverlay(
+                ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
+        if (artwork == null) {
+            Bitmap fallback = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+            fallback.setPixels(new int[]{ThemeHook.BACKGROUND, ThemeHook.ACCENT,
+                    ThemeHook.SURFACE, ThemeHook.BACKGROUND_HIGHLIGHT}, 0, 2, 0, 0, 2, 2);
+            view.updateImage(fallback);
+            fallback.recycle();
+        }
+        view.invalidate();
+        if (glass != null) glass.invalidateSelf();
+        for (HeaderBackground header : headers.values()) header.animated.invalidateSelf();
+        for (SurfaceBackground surface : surfaces.values()) surface.animated.invalidateSelf();
+        if (navigation != null) {
+            navigation.setBackgroundColor(AnimatedThemePalette.tintedNavigation(
+                    ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), next.reducedTransparency()));
+        }
     }
 
     private LyricsBackgroundView view;
     private Bitmap artwork;
     private final ColorDrawable dimming = new ColorDrawable(AnimatedThemePalette.SCRIM);
+    private double lastSampledMaxLum = 0.25;
     private Bitmap brightnessSample;
     private Canvas brightnessCanvas;
     private final int[] brightnessPixels = new int[16 * 32];
@@ -251,14 +276,14 @@ public final class AnimatedThemeBackground {
     }
 
     private static int initialDimming(com.lenerd46.spotifyplus.features.AppearanceProfiles.ResolvedAppearanceConfig config) {
-        if(config.reducedTransparency()) return 0xff000000;
-        return ThemeContrast.scrimAlpha(0xffffffff,config.highContrast()?196:51,config.highContrast()?7:4.5)<<24;
+        return AnimatedThemePalette.backdropOverlay(ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), 0.28, config);
     }
 
     private void updateDimming() {
         if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
         long now = android.os.SystemClock.uptimeMillis();
-        if (!config().captureSafe() || !config().backgroundMotion() || config().reducedTransparency() || config().preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE || now - brightnessSampleTime < config().brightnessInterval()) return;
+        var activeConfig = config();
+        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.reducedTransparency() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE || now - brightnessSampleTime < activeConfig.brightnessInterval()) return;
         try {
             brightnessSampleTime = now;
             if (brightnessSample == null) {
@@ -272,15 +297,26 @@ public final class AnimatedThemeBackground {
             view.getChildAt(0).draw(brightnessCanvas);
             brightnessCanvas.restoreToCount(saved);
             brightnessSample.getPixels(brightnessPixels, 0, 16, 0, 0, 16, 32);
-            int needed = config().highContrast() ? 196 : AnimatedThemePalette.SCRIM >>> 24;
-            for (int pixel : brightnessPixels) needed = Math.max(needed, ThemeContrast.scrimAlpha(pixel, needed, config().highContrast()?7:1.05/.195));
-            int current = dimming.getColor() >>> 24;
-
-            int next = needed >= current ? needed : Math.max(needed, current - 8);
-            if (next != current) dimming.setColor(next << 24);
+            double maxLum = 0.0;
+            for (int pixel : brightnessPixels) {
+                double lum = ThemeContrast.luminance(pixel | 0xFF000000);
+                if (lum > maxLum) maxLum = lum;
+            }
+            lastSampledMaxLum = maxLum;
+            int targetColor = AnimatedThemePalette.backdropOverlay(
+                    ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), maxLum, activeConfig);
+            int currentColor = dimming.getColor();
+            if ((currentColor & 0x00FFFFFF) != (targetColor & 0x00FFFFFF)) {
+                dimming.setColor(targetColor);
+            } else {
+                int currentAlpha = currentColor >>> 24;
+                int targetAlpha = targetColor >>> 24;
+                int nextAlpha = targetAlpha >= currentAlpha ? targetAlpha : Math.max(targetAlpha, currentAlpha - 8);
+                if (nextAlpha != currentAlpha) dimming.setColor((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
+            }
         } catch (RuntimeException | OutOfMemoryError error) {
             releaseBackdrops();
-            dimming.setColor(initialDimming(config()));
+            dimming.setColor(initialDimming(activeConfig));
             com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
         }
     }
@@ -322,7 +358,7 @@ public final class AnimatedThemeBackground {
             if (navigation != null) {
                 com.lenerd46.spotifyplus.features.GlassStyle.restore(navigation);
                 navigationOriginal = navigation.getBackground();
-                navigation.setBackgroundColor(config().surface(0xB30A0E16));
+                navigation.setBackgroundColor(AnimatedThemePalette.tintedNavigation(ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), config().reducedTransparency()));
             }
         }
         if (navigation != null) tintNavigation(navigation);

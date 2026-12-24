@@ -35,17 +35,26 @@ public final class NativeSettingsChildHost {
         header.addView(new View(activity), new LinearLayout.LayoutParams(edge, 1));
         Runnable recolor = () -> {
             int[] palette = ThemeHook.settingsPalette();
+            int bg = palette[0];
             GlassStyle.restore(header);
-            header.setBackgroundColor(palette[1]);
-            GlassStyle.apply(header);
-            heading.setTextColor(GlassStyle.wantsGlass(header, false) ? Color.WHITE : ThemeContrast.ensure(palette[2], palette[1], Color.WHITE,
-                    AppearanceController.getActiveConfig().highContrast() ? 7 : 4.5));
-            back.setTextColor(heading.getCurrentTextColor());
+            header.setBackgroundColor(bg);
+            int color = ThemeContrast.ensure(palette[2], bg, Color.WHITE,
+                    AppearanceController.getActiveConfig().highContrast() ? 7 : 4.5);
+            heading.setTextColor(color);
+            back.setTextColor(color);
         };
         recolor.run();
         header.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) { AppearanceController.addListener(recolor); }
-            public void onViewDetachedFromWindow(View v) { AppearanceController.removeListener(recolor); GlassStyle.detach(v); }
+            public void onViewAttachedToWindow(View v) {
+                AppearanceController.addListener(recolor);
+                ThemeHook.addPaletteListener(recolor);
+                recolor.run();
+            }
+            public void onViewDetachedFromWindow(View v) {
+                AppearanceController.removeListener(recolor);
+                ThemeHook.removePaletteListener(recolor);
+                GlassStyle.detach(v);
+            }
         });
         return header;
     }
@@ -66,6 +75,7 @@ public final class NativeSettingsChildHost {
         Runnable dismiss = () -> {
             close.run();
             if (shell.getParent() == decor) decor.removeView(shell);
+            ThemeHook.forceRefreshMountedViews();
         };
         LinearLayout header = header(activity, title, dismiss);
         shell.addView(header, new LinearLayout.LayoutParams(-1, -2));
@@ -74,15 +84,22 @@ public final class NativeSettingsChildHost {
         shell.setOnApplyWindowInsetsListener((v, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 var safe = insets.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-                shell.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            } else shell.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                shell.setPadding(safe.left, 0, safe.right, safe.bottom);
+                header.setPadding(0, safe.top, 0, 0);
+            } else {
+                shell.setPadding(insets.getSystemWindowInsetLeft(), 0, insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                header.setPadding(0, insets.getSystemWindowInsetTop(), 0, 0);
+            }
             return insets;
         });
         // The renderer owns its native child; removing that child returns to the native menu.
         body.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
             public void onChildViewAdded(View parent, View child) {}
             public void onChildViewRemoved(View parent, View child) {
-                if (body.getChildCount() == 0 && shell.getParent() == decor) decor.removeView(shell);
+                if (body.getChildCount() == 0 && shell.getParent() == decor) {
+                    decor.removeView(shell);
+                    ThemeHook.forceRefreshMountedViews();
+                }
             }
         });
         Runnable update = () -> {
@@ -93,12 +110,14 @@ public final class NativeSettingsChildHost {
         decor.addView(shell, new ViewGroup.LayoutParams(-1, -1));
         shell.requestApplyInsets();
         AppearanceController.addListener(update);
+        ThemeHook.addPaletteListener(update);
         // Standalone extensions may handle Back inside their own pages.
         Runnable unregisterBack = settings && android.os.Build.VERSION.SDK_INT >= 33 ? registerBack(activity, dismiss) : () -> {};
         shell.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
             public void onViewDetachedFromWindow(View v) {
                 AppearanceController.removeListener(update);
+                ThemeHook.removePaletteListener(update);
                 unregisterBack.run();
             }
         });

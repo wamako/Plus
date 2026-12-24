@@ -104,7 +104,7 @@ public final class GlassBackdrop {
         bitmap.getPixels(pixels,0,width,0,0,width,height);
         int red=0,green=0,blue=0;
         for (int i=0;i<width*height;i++) {
-            int color=ThemeContrast.over(pixels[i],0xffffffff);
+            int color=ThemeContrast.over(pixels[i],0xff121212);
             red=Math.max(red,(color>>>16)&255);
             green=Math.max(green,(color>>>8)&255);
             blue=Math.max(blue,color&255);

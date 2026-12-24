@@ -736,14 +736,25 @@ public final class WordTimedLyrics {
         return lyrics != null && "Line".equals(string(lyrics, "Type")) && !vocalLines(lyrics).isEmpty();
     }
 
+    private static volatile GeniusDialogSession extensionGeniusSession;
+
+    static boolean shouldHandleExtensionGeniusLongPress(android.content.SharedPreferences prefs, String lineText) {
+        return GeniusMeaningClient.isLineLongPressEnabled(prefs)
+                && lineText != null
+                && !lineText.trim().isEmpty();
+    }
+
     public static Object extensionOptions(String operation, org.json.JSONObject request,
                                           java.util.function.BooleanSupplier trackCurrent) {
         String uri = request.optString("uri"), title = request.optString("title"), artist = request.optString("artist");
+        String lineText = request.optString("lineText", "").trim();
+        boolean longPress = request.optBoolean("longPress", false);
         String id = uri.startsWith("spotify:track:") ? uri.substring("spotify:track:".length()) : "";
         var activity = com.lenerd.spotifyplus.module.SpotifyHook.currentActivity;
-        if (activity == null || activity.isFinishing() || !id.matches("[A-Za-z0-9]{22}")) return false;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || !id.matches("[A-Za-z0-9]{22}")) return false;
         activity.runOnUiThread(() -> {
-            if (com.lenerd.spotifyplus.module.SpotifyHook.currentActivity != activity || activity.isFinishing()
+            if (com.lenerd.spotifyplus.module.SpotifyHook.currentActivity != activity
+                    || activity.isFinishing() || activity.isDestroyed()
                     || !trackCurrent.getAsBoolean()) return;
             Runnable changed = () -> providerChanged(uri);
             if (operation.equals("lyrics.chooseSource")) {
@@ -756,9 +767,25 @@ public final class WordTimedLyrics {
                             object(JsonParser.parseString(source.toString())), trackCurrent, changed);
                 }
             } else if (validIdentity(title) && validIdentity(artist)) {
+                if (longPress) {
+                    android.content.SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", android.content.Context.MODE_PRIVATE);
+                    if (!shouldHandleExtensionGeniusLongPress(prefs, lineText)) return;
+                    android.view.Window win = activity.getWindow();
+                    android.view.View decor = win == null ? null : win.getDecorView();
+                    if (decor == null || !decor.isAttachedToWindow()) return;
+                    decor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                }
+                GeniusDialogSession previous = extensionGeniusSession;
+                if (previous != null) previous.close();
                 var track = new SpotifyTrack(title, artist, "", "", 0, uri, 0, "", 0, false);
-                GeniusLyrics.show(activity, track, () -> com.lenerd.spotifyplus.module.SpotifyHook.currentActivity == activity
-                        && trackCurrent.getAsBoolean());
+                extensionGeniusSession = GeniusLyrics.show(
+                        activity,
+                        track,
+                        () -> com.lenerd.spotifyplus.module.SpotifyHook.currentActivity == activity
+                                && !activity.isFinishing()
+                                && !activity.isDestroyed()
+                                && trackCurrent.getAsBoolean(),
+                        lineText.isEmpty() ? null : lineText);
             }
         });
         return true;

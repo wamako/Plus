@@ -1312,9 +1312,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
             lineStack.addView(translation);
 
             lyricsContainer.addView(lineStack);
-            attachLongPressShare(lineStack, line.text);
-            attachLongPressShare(text, line.text);
-            attachLongPressShare(translation, line.text);
+            attachLongPressShare(lineStack, lineStack, line.text);
+            attachLongPressShare(text, lineStack, line.text);
+            attachLongPressShare(translation, lineStack, line.text);
             translationBindings.add(TranslationBinding.forStatic(line.text, lineStack, text, translation));
         }
     }
@@ -1953,16 +1953,48 @@ public class BeautifulLyricsHook extends SpotifyHook {
         return LyricsPhase3Settings.isReducedMotion(target, prefs);
     }
 
-    private void attachLongPressShare(View view, String lineText) {
+    private boolean hasValidLyricLineMapping(View lineRoot) {
+        if (lineRoot == null || !lineRoot.isAttachedToWindow()) return false;
+        if (!lineRoots.isEmpty()) {
+            Integer idx = lineIndex.get(lineRoot);
+            return idx != null && idx >= 0 && idx < lineRoots.size() && lineRoots.get(idx) == lineRoot;
+        }
+        LinearLayout container = overlayLyricsContainer;
+        if (container == null) return false;
+        int idx = container.indexOfChild(lineRoot);
+        return idx >= 0 && idx < container.getChildCount();
+    }
+
+    private void attachLongPressShare(View view, View lineRoot, String lineText) {
         if (view == null || lineText == null || lineText.trim().isEmpty()) return;
         view.setLongClickable(true);
         int session = translationSession.get();
         SpotifyTrack track = activeLyricsTrack;
         view.setOnLongClickListener(v -> {
             Activity activity = overlayActivity;
-            if (activity == null || track == null || activity.isFinishing() || !view.isAttachedToWindow()
+            if (activity == null || track == null || dismissing || syncEditor != null
+                    || activity.isFinishing() || activity.isDestroyed() || !view.isAttachedToWindow()
                     || !isOverlaySessionActive(activity, track, session)) return false;
-            LyricShareHelper.showLineActionDialog(activity, lineText, activeLyricsTrack, activeLyricsAlbumArt, activeLyricsAccentColor);
+            SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
+            Runnable onGeniusMeaning = null;
+            if (GeniusMeaningClient.isLineLongPressEnabled(prefs) && hasValidLyricLineMapping(lineRoot)) {
+                String trackUri = track.uri;
+                onGeniusMeaning = () -> {
+                    Activity active = overlayActivity;
+                    if (active == null || active != activity || dismissing || syncEditor != null
+                            || active.isFinishing() || active.isDestroyed()
+                            || !isOverlaySessionActive(active, track, session)
+                            || !Objects.equals(currentTrackUri, trackUri)) return;
+                    closeGeniusSession();
+                    geniusSession = GeniusLyrics.show(
+                            active,
+                            track,
+                            () -> overlayActivity == active && !dismissing && Objects.equals(currentTrackUri, trackUri),
+                            lineText);
+                };
+            }
+            LyricShareHelper.showLineActionDialog(
+                    activity, lineText, activeLyricsTrack, activeLyricsAlbumArt, activeLyricsAccentColor, onGeniusMeaning);
             return true;
         });
     }
@@ -2259,7 +2291,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         retry.setText("Reload lyrics");
         root.addView(retry);
         Button meaning = new Button(activity);
-        meaning.setText("Song story and annotations · Genius");
+        meaning.setText("Song Meaning & Community Annotations · Genius");
         root.addView(meaning);
         Button align = new Button(activity);
         align.setText("Align local WAV file");
@@ -2662,10 +2694,10 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 translationContainer.setOnClickListener(seekClickListener);
                 if (romanizedSubLine != null) romanizedSubLine.setOnClickListener(seekClickListener);
                 String syllableLineText = LyricsTranslationMapper.reconstructLine(set.lead.syllables);
-                attachLongPressShare(topGroup, syllableLineText);
-                attachLongPressShare(vocalGroupContainer, syllableLineText);
-                attachLongPressShare(translationContainer, syllableLineText);
-                if (romanizedSubLine != null) attachLongPressShare(romanizedSubLine, syllableLineText);
+                attachLongPressShare(topGroup, topGroup, syllableLineText);
+                attachLongPressShare(vocalGroupContainer, topGroup, syllableLineText);
+                attachLongPressShare(translationContainer, topGroup, syllableLineText);
+                if (romanizedSubLine != null) attachLongPressShare(romanizedSubLine, topGroup, syllableLineText);
 
                 CopyOnWriteArrayList<SyncableVocals> syncedVocals = new CopyOnWriteArrayList<>(vocals);
                 vocalGroups.put(vocalGroupContainer, syncedVocals);
@@ -2877,9 +2909,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 };
                 vocalGroupContainer.setOnClickListener(seekClickListener);
                 translationContainer.setOnClickListener(seekClickListener);
-                attachLongPressShare(topGroup, vocal.text);
-                attachLongPressShare(vocalGroupContainer, vocal.text);
-                attachLongPressShare(translationContainer, vocal.text);
+                attachLongPressShare(topGroup, topGroup, vocal.text);
+                attachLongPressShare(vocalGroupContainer, topGroup, vocal.text);
+                attachLongPressShare(translationContainer, topGroup, vocal.text);
 
                 lines.add(topGroup);
             }

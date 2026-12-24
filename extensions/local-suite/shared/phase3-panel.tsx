@@ -5,6 +5,7 @@ import { clean } from "./model.mjs";
 import {
   Button,
   Choices,
+  Collapsible,
   Field,
   Label,
   PillGrid,
@@ -42,6 +43,14 @@ import { NowPlayingBadgeStore } from "./nowplaying-badges.mjs";
 import { DiscoveryPrefsStore, subscribeDiscoveryPrefs } from "./local-discovery.mjs";
 import { spotifyCodePreviewBars, spotifyCodeUrl } from "./spotify-code.mjs";
 import {
+  COMMUNITY_ANNOTATIONS_LABEL,
+  GENIUS_ATTRIBUTION,
+  buildGeniusSearchUrl,
+  getMeaning,
+  parseManualGeniusInput,
+  redactGeniusErrorText,
+} from "./genius-meaning.mjs";
+import {
   notifyPhase3Subscribers,
   subscribePhase3Updates,
   syncPhase3RuntimeTimers,
@@ -77,6 +86,7 @@ export function Phase3Panel({
   client,
   targetTrack,
   onExternalStateChange,
+  onResolveCurrentTrack,
   section = "all",
   hidePeekHeading = false,
 }: {
@@ -99,6 +109,7 @@ export function Phase3Panel({
     identitySource?: string;
   } | null;
   onExternalStateChange?: () => void;
+  onResolveCurrentTrack?: () => void;
   section?: "all" | "peek" | "filters";
   hidePeekHeading?: boolean;
 }) {
@@ -127,10 +138,13 @@ export function Phase3Panel({
   const [overrideUrlInput, setOverrideUrlInput] = useState("");
   const [overrideNoteInput, setOverrideNoteInput] = useState("");
   const [overrideMessage, setOverrideMessage] = useState("");
+  const [geniusResult, setGeniusResult] = useState<any>(null);
+  const [geniusManualInput, setGeniusManualInput] = useState("");
 
   const variantTask = useTask();
   const linksTask = useTask();
   const mbTask = useTask();
+  const geniusTask = useTask();
 
   useEffect(
     () =>
@@ -163,12 +177,15 @@ export function Phase3Panel({
     variantTask.cancel();
     linksTask.cancel();
     mbTask.cancel();
+    geniusTask.cancel();
     setVariantResult(null);
     setFullIdentity(null);
     setMbIsrcResult(null);
     setOverrideMessage("");
     setOverrideUrlInput("");
     setOverrideNoteInput("");
+    setGeniusResult(null);
+    setGeniusManualInput("");
     setUniversalLinks((prev) => (prev && prev.trackUri === targetUri ? prev : null));
   }, [targetUri]);
 
@@ -209,6 +226,9 @@ export function Phase3Panel({
   const bannedList = Object.entries(skipState.bannedArtists || {});
   const targetArtists = effectiveTrack ? extractTrackArtists(effectiveTrack) : [];
   const cleanTrackUrl = isTrackTarget ? spotifyTrackUrl(targetUri) : "";
+  const geniusFallbackUrl =
+    (geniusResult && geniusResult.trackUri === targetUri && (geniusResult.song?.url || geniusResult.fallbackUrl)) ||
+    (isTrackTarget && targetTrack ? buildGeniusSearchUrl(effectiveTrack || targetTrack) : "https://genius.com/");
   const codeUrl = isTrackTarget
     ? spotifyCodeUrl(targetUri, { bgHex: "181818", barColor: "white", size: 640 })
     : "";
@@ -932,6 +952,191 @@ export function Phase3Panel({
       ) : (
         <Label muted>Select or play a track to copy clean links, inspect ISRC variants, or manage overrides.</Label>
       )}
+
+      <Collapsible
+        title="Song Meaning & Community Annotations"
+        summary="Opt-in Genius"
+        defaultOpen={false}
+      >
+        <Label muted>
+          Opt-in Genius toggle and Client Access Token are configured in Spotify Plus Settings.
+        </Label>
+        {isTrackTarget && targetTrack ? (
+          <View>
+            <Field
+              label="Manual Genius Song ID or URL (optional)"
+              value={geniusManualInput}
+              onChange={setGeniusManualInput}
+            />
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+              <Button
+                title="Load song meaning"
+                disabled={geniusTask.busy}
+                onPress={() => {
+                  const reqUri = targetUri;
+                  const reqRev = targetRevRef.current;
+                  const manualRaw = geniusManualInput.trim();
+                  geniusTask.run(
+                    async (job, progress) => {
+                      progress("Loading Genius song meaning & community annotations…");
+                      const opts: Record<string, any> = {
+                        api: S,
+                        job,
+                      };
+                      if (manualRaw) {
+                        const parsed = parseManualGeniusInput(manualRaw);
+                        if (!parsed.valid) {
+                          return {
+                            trackUri: reqUri,
+                            ok: false,
+                            status: "invalid_manual_override",
+                            message: parsed.error,
+                            song: null,
+                            story: "",
+                            annotations: [],
+                            annotationsLabel: COMMUNITY_ANNOTATIONS_LABEL,
+                            attribution: GENIUS_ATTRIBUTION,
+                            fallbackUrl: buildGeniusSearchUrl(effectiveTrack || targetTrack),
+                            fromCache: false,
+                          };
+                        }
+                        if (parsed.songId) opts.manualSongId = parsed.songId;
+                        else if (parsed.url) opts.manualUrl = parsed.url;
+                      }
+                      try {
+                        const res = await getMeaning(effectiveTrack || targetTrack, opts);
+                        return { trackUri: reqUri, ...res };
+                      } catch (err: any) {
+                        const safeDetail = redactGeniusErrorText(err?.message || String(err || ""));
+                        return {
+                          trackUri: reqUri,
+                          ok: false,
+                          status: "error",
+                          message: safeDetail
+                            ? `Could not load Genius song meaning (${safeDetail}). Open on Genius instead.`
+                            : "Could not load Genius song meaning. Open on Genius instead.",
+                          song: null,
+                          story: "",
+                          annotations: [],
+                          annotationsLabel: COMMUNITY_ANNOTATIONS_LABEL,
+                          attribution: GENIUS_ATTRIBUTION,
+                          fallbackUrl: buildGeniusSearchUrl(effectiveTrack || targetTrack),
+                          fromCache: false,
+                        };
+                      }
+                    },
+                    (res) => {
+                      if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                      setGeniusResult(res);
+                    },
+                  );
+                }}
+              />
+              <Button
+                title="Open on Genius"
+                onPress={() => openExternalSafe(geniusFallbackUrl)}
+              />
+              {geniusManualInput ? (
+                <Button
+                  title="Clear override"
+                  onPress={() => setGeniusManualInput("")}
+                />
+              ) : null}
+            </View>
+            <Status task={geniusTask} />
+
+            {geniusResult && geniusResult.trackUri === targetUri ? (
+              <View
+                style={{
+                  padding: 10,
+                  backgroundColor: palette.card,
+                  borderRadius: 10,
+                  marginTop: 6,
+                }}
+              >
+                {geniusResult.ok ? (
+                  <View>
+                    <Label>
+                      {geniusResult.song?.title || effectiveTrack?.title || targetUri}
+                    </Label>
+                    <Label muted>
+                      {geniusResult.song?.primaryArtist || effectiveTrack?.artist || ""}
+                      {geniusResult.matchSource === "manual"
+                        ? " · Manual Genius override"
+                        : ` · Match confidence ${Math.round((geniusResult.confidence || 0) * 100)}%`}
+                      {geniusResult.fromCache ? " · Cached" : ""}
+                    </Label>
+                    <Label>Song Story</Label>
+                    <Label muted>
+                      {geniusResult.story
+                        ? geniusResult.story
+                        : "No song story available on Genius for this track."}
+                    </Label>
+                    <Label>
+                      {geniusResult.annotationsLabel || COMMUNITY_ANNOTATIONS_LABEL} (
+                      {geniusResult.annotations?.length || 0})
+                    </Label>
+                    {geniusResult.annotations?.length ? (
+                      <View>
+                        {geniusResult.annotations.map((ann: any) => (
+                          <View
+                            key={ann.id}
+                            style={{
+                              padding: 8,
+                              backgroundColor: "#242834",
+                              borderRadius: 8,
+                              marginBottom: 6,
+                            }}
+                          >
+                            {ann.fragment ? <Label>“{ann.fragment}”</Label> : null}
+                            <Label muted>{ann.body}</Label>
+                            <Label muted>
+                              {ann.label || COMMUNITY_ANNOTATIONS_LABEL}
+                              {typeof ann.votes === "number" ? ` · Votes: ${ann.votes}` : ""}
+                            </Label>
+                          </View>
+                        ))}
+                      </View>
+                    ) : (
+                      <Label muted>No community annotations available for this track.</Label>
+                    )}
+                    {geniusResult.message ? (
+                      <Label muted>{geniusResult.message}</Label>
+                    ) : null}
+                  </View>
+                ) : (
+                  <View>
+                    <Label muted>{geniusResult.message}</Label>
+                    {geniusResult.candidates?.length ? (
+                      <View style={{ marginTop: 4 }}>
+                        <Label muted>Candidate Genius IDs (paste above to override):</Label>
+                        {geniusResult.candidates.map((cand: any) => (
+                          <Label key={cand.id} muted>
+                            #{cand.id} · {cand.title} — {cand.primaryArtist}
+                          </Label>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+                <Label muted>{geniusResult.attribution || GENIUS_ATTRIBUTION}</Label>
+              </View>
+            ) : null}
+          </View>
+        ) : (
+          <View>
+            <Label muted>
+              Select or play a track to load Genius song meaning and community annotations.
+            </Label>
+            {onResolveCurrentTrack ? (
+              <Button
+                title="Use current track"
+                onPress={onResolveCurrentTrack}
+              />
+            ) : null}
+          </View>
+        )}
+      </Collapsible>
 
       <Label large>NowPlaying Badges &amp; Spotify Code</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>

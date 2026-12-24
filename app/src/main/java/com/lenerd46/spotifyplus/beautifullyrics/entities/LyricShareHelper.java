@@ -93,6 +93,17 @@ public final class LyricShareHelper {
             Bitmap albumArt,
             int accentArgb
     ) {
+        showLineActionDialog(activity, primaryLine, track, albumArt, accentArgb, null);
+    }
+
+    public static void showLineActionDialog(
+            Activity activity,
+            String primaryLine,
+            SpotifyTrack track,
+            Bitmap albumArt,
+            int accentArgb,
+            Runnable onGeniusMeaning
+    ) {
         if (activity == null || activity.isFinishing()) return;
         String cleanLine = primaryLine == null ? "" : primaryLine.trim();
         if (cleanLine.isEmpty()) return;
@@ -101,11 +112,18 @@ public final class LyricShareHelper {
         String artist = track != null && track.artist != null ? track.artist : "";
         String quoteWithAttr = formatQuoteText(Collections.singletonList(cleanLine), title, artist);
 
-        String[] items = new String[]{
-                "Copy lyric line",
-                "Copy lyric with song info",
-                "Share lyric quote card (PNG)"
-        };
+        String[] items = onGeniusMeaning != null
+                ? new String[]{
+                        "Copy lyric line",
+                        "Copy lyric with song info",
+                        "Share lyric quote card (PNG)",
+                        "Song meaning & annotations (Genius)"
+                }
+                : new String[]{
+                        "Copy lyric line",
+                        "Copy lyric with song info",
+                        "Share lyric quote card (PNG)"
+                };
 
         try {
             new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -117,6 +135,8 @@ public final class LyricShareHelper {
                             copyToClipboard(activity, quoteWithAttr, "Lyric quote copied");
                         } else if (which == 2) {
                             shareQuoteCardAsync(activity, cleanLine, title, artist, albumArt, accentArgb, track != null ? track.uri : null);
+                        } else if (which == 3 && onGeniusMeaning != null) {
+                            onGeniusMeaning.run();
                         }
                     })
                     .setNegativeButton("Cancel", null)

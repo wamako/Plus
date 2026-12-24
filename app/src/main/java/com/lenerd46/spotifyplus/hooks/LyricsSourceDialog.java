@@ -20,6 +20,7 @@ import static com.lenerd46.spotifyplus.hooks.WordTimedLyrics.*;
 /** Shared by the embedded view and the API-2 lyrics options action. */
 final class LyricsSourceDialog {
     private static final String FILE_MENU = "Manage lyric file…";
+    private static final String GENIUS_MENU = "Song meaning & annotations (Genius)…";
     private final Activity activity;
     private final String id;
     private final SharedPreferences prefs;
@@ -52,6 +53,7 @@ final class LyricsSourceDialog {
         if (prefs.getBoolean(ExternalLyricsProvider.PREF_ENABLED, false)) sources.add(EXTERNAL);
         if (LocalLyricsAlignment.saved(activity, id) != null) sources.add(LOCAL);
         if (ImportedLyrics.available(ImportedLyrics.files(activity), recording(id)) != null) sources.add(IMPORTED);
+        sources.add(GENIUS_MENU);
         sources.add(FILE_MENU);
         var dialog = new AlertDialog.Builder(activity).setTitle("Lyrics source for this track")
                 .setSingleChoiceItems(sources.toArray(new String[0]), sources.indexOf(selectedSource(prefs, id)),
@@ -65,6 +67,13 @@ final class LyricsSourceDialog {
     }
 
     private void choose(String source) {
+        if (GENIUS_MENU.equals(source)) {
+            var rec = recording(id);
+            if (rec != null && rec.track() != null) {
+                GeniusLyrics.show(activity, rec.track(), this::valid);
+            }
+            return;
+        }
         if (FILE_MENU.equals(source)) { manageFile(); return; }
         if (IMPORTED.equals(source)) {
             if (ImportedLyrics.available(ImportedLyrics.files(activity), recording(id)) == null || editing()) return;

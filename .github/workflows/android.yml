@@ -85,12 +85,12 @@ jobs:
         run: |
           python3 -m unittest discover -s tools -p 'test_*.py'
           # Clean Release proves it builds without Debug outputs or signing secrets.
-          bash ./gradlew clean assembleRelease
+          bash ./gradlew clean assembleRelease --stacktrace
           python3 tools/verify_module_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
           python3 tools/verify_api2_assets.py app/build/outputs/apk/release/app-release-unsigned.apk
           python3 tools/verify_variant_addon.py app/build/outputs/apk/release/app-release-unsigned.apk --variant release
           # Build both variants in the same tree, with parallel task scheduling.
-          bash ./gradlew --parallel testDebugUnitTest assembleDebug assembleRelease
+          bash ./gradlew --parallel testDebugUnitTest assembleDebug assembleRelease --stacktrace
 
       - name: Validate module DEX files
         run: |
@@ -157,7 +157,7 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          bash ./gradlew assembleRelease
+          bash ./gradlew assembleRelease --stacktrace
           python3 tools/verify_module_apk.py app/build/outputs/apk/release/app-release.apk
           python3 tools/verify_api2_assets.py app/build/outputs/apk/release/app-release.apk
           python3 tools/verify_variant_addon.py app/build/outputs/apk/release/app-release.apk --variant release
@@ -200,7 +200,7 @@ jobs:
         run: python3 tools/prepare_emulator_node.py
       - name: Build and verify the emulator-only x86_64 module
         run: |
-          bash ./gradlew -PspotifyplusNativeAbi=x86_64 assembleDebug assembleDebugAndroidTest
+          bash ./gradlew -PspotifyplusNativeAbi=x86_64 assembleDebug assembleDebugAndroidTest --stacktrace
           python3 tools/verify_module_apk.py app/build/outputs/apk/debug/app-debug.apk
           python3 tools/verify_api2_assets.py app/build/outputs/apk/debug/app-debug.apk --abi x86_64
       - name: Upload the explicitly labeled emulator module

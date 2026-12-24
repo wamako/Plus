@@ -837,9 +837,12 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     WordTimedLyrics.providerChanged(null);
                                 });
                                 MaterialSwitch genius = view.findViewById(R.id.switch_lyrics_genius);
-                                genius.setChecked(prefs.getBoolean("lyrics_genius_enabled", false));
-                                genius.setOnCheckedChangeListener((button, value) ->
-                                        prefs.edit().putBoolean("lyrics_genius_enabled", value).apply());
+                                genius.setChecked(prefs.getBoolean(GeniusMeaningClient.PREF_ENABLED, false));
+                                genius.setOnCheckedChangeListener((button, value) -> {
+                                    prefs.edit().putBoolean(GeniusMeaningClient.PREF_ENABLED, value).apply();
+                                    if (!value) GeniusMeaningClient.SHARED.clearCache();
+                                });
+                                installGeniusSettingsSection(activity, prefs, genius);
 
                                 MaterialSwitch externalSwitch = view.findViewById(R.id.switch_lyrics_external);
                                 TextInputEditText externalEndpoint = view.findViewById(R.id.input_external_endpoint);
@@ -2043,6 +2046,143 @@ public class RemoveCreateButtonHook extends SpotifyHook {
         }
 
         private float dp(float value) {return value * getResources().getDisplayMetrics().density;}
+    }
+
+    private void installGeniusSettingsSection(Activity activity, SharedPreferences prefs, MaterialSwitch geniusSwitch) {
+        if (activity == null || prefs == null || geniusSwitch == null) return;
+        ViewParent parent = geniusSwitch.getParent();
+        if (!(parent instanceof LinearLayout container)) return;
+        if (container.findViewWithTag("plus_genius_settings_section") != null) return;
+
+        Context ui = geniusSwitch.getContext();
+        float density = ui.getResources().getDisplayMetrics().density;
+        int dp4 = Math.round(4f * density);
+        int dp6 = Math.round(6f * density);
+        int dp8 = Math.round(8f * density);
+        int dp12 = Math.round(12f * density);
+
+        LinearLayout section = new LinearLayout(ui);
+        section.setTag("plus_genius_settings_section");
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setPadding(0, dp4, 0, dp12);
+
+        TextView disclosure = new TextView(ui);
+        disclosure.setText(References.getString(R.string.ui_lyrics_genius_disclosure));
+        disclosure.setTextColor(Color.WHITE);
+        disclosure.setAlpha(0.75f);
+        disclosure.setTextSize(12f);
+        disclosure.setPadding(0, 0, 0, dp8);
+        section.addView(disclosure, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        MaterialSwitch longPressSwitch = new MaterialSwitch(ui);
+        longPressSwitch.setSaveEnabled(false);
+        longPressSwitch.setText(References.getString(R.string.ui_lyrics_genius_long_press_enable));
+        longPressSwitch.setChecked(prefs.getBoolean(GeniusMeaningClient.PREF_LINE_LONG_PRESS_ENABLED, false));
+        longPressSwitch.setOnCheckedChangeListener((button, value) ->
+                prefs.edit().putBoolean(GeniusMeaningClient.PREF_LINE_LONG_PRESS_ENABLED, value).apply());
+        section.addView(longPressSwitch, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView longPressDesc = new TextView(ui);
+        longPressDesc.setText(References.getString(R.string.ui_lyrics_genius_long_press_desc));
+        longPressDesc.setTextColor(Color.WHITE);
+        longPressDesc.setAlpha(0.7f);
+        longPressDesc.setTextSize(12f);
+        longPressDesc.setPadding(0, 0, 0, dp8);
+        section.addView(longPressDesc, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        android.widget.EditText tokenInput = new android.widget.EditText(ui);
+        tokenInput.setHint(References.getString(R.string.ui_lyrics_genius_token_hint));
+        tokenInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tokenInput.setMaxLines(1);
+        tokenInput.setSingleLine(true);
+        tokenInput.setSaveEnabled(false);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            tokenInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        section.addView(tokenInput, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView tokenStatus = new TextView(ui);
+        tokenStatus.setTextColor(Color.WHITE);
+        tokenStatus.setAlpha(0.85f);
+        tokenStatus.setTextSize(12f);
+        tokenStatus.setPadding(0, dp4, 0, dp6);
+        section.addView(tokenStatus, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        ExternalLyricsCredentialStore.SHARED.ensurePrivateDirectory(activity);
+        SharedPreferences authPrefs = ExternalLyricsCredentialStore.authPrefs(activity);
+        Runnable refreshTokenStatus = () -> {
+            boolean hasToken = ExternalLyricsCredentialStore.SHARED.hasGeniusToken(authPrefs);
+            tokenStatus.setText(References.getString(hasToken
+                    ? R.string.ui_lyrics_genius_token_configured
+                    : R.string.ui_lyrics_genius_token_not_configured));
+        };
+        refreshTokenStatus.run();
+
+        LinearLayout buttons = new LinearLayout(ui);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+
+        android.widget.Button saveBtn = new android.widget.Button(ui);
+        saveBtn.setText(References.getString(R.string.ui_lyrics_genius_save_token));
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        buttons.addView(saveBtn, saveLp);
+
+        android.widget.Button clearBtn = new android.widget.Button(ui);
+        clearBtn.setText(References.getString(R.string.ui_lyrics_genius_clear_reset));
+        LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        clearLp.setMarginStart(dp6);
+        buttons.addView(clearBtn, clearLp);
+
+        section.addView(buttons, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        saveBtn.setOnClickListener(ignored -> {
+            String raw = String.valueOf(tokenInput.getText()).trim();
+            if (raw.isEmpty() || !ExternalLyricsCredentialStore.validToken(raw)) {
+                tokenStatus.setText(References.getString(R.string.ui_lyrics_genius_token_invalid));
+                return;
+            }
+            ExternalLyricsCredentialStore.SHARED.ensurePrivateDirectory(activity);
+            boolean saved = ExternalLyricsCredentialStore.SHARED.saveGeniusToken(authPrefs, raw);
+            tokenInput.setText("");
+            if (saved) {
+                GeniusMeaningClient.SHARED.resetSessionState();
+                tokenStatus.setText(References.getString(R.string.ui_lyrics_genius_token_saved));
+            } else {
+                tokenStatus.setText(References.getString(R.string.ui_lyrics_genius_token_unavailable));
+            }
+        });
+
+        clearBtn.setOnClickListener(ignored -> {
+            ExternalLyricsCredentialStore.SHARED.clearGeniusToken(authPrefs);
+            tokenInput.setText("");
+            geniusSwitch.setChecked(false);
+            longPressSwitch.setChecked(false);
+            prefs.edit()
+                    .putBoolean(GeniusMeaningClient.PREF_ENABLED, false)
+                    .putBoolean(GeniusMeaningClient.PREF_LINE_LONG_PRESS_ENABLED, false)
+                    .apply();
+            GeniusMeaningClient.SHARED.resetSessionState();
+            tokenStatus.setText(References.getString(R.string.ui_lyrics_genius_token_cleared));
+        });
+
+        section.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) {
+                tokenInput.setText("");
+            }
+        });
+
+        int idx = container.indexOfChild(geniusSwitch);
+        if (idx >= 0) {
+            container.addView(section, idx + 1);
+        } else {
+            container.addView(section);
+        }
     }
 
     private void saveCurrentTheme(SharedPreferences prefs) {

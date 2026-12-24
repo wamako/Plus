@@ -10,7 +10,8 @@ public final class DiagnosticDigest {
     public static final int DEFAULT_MAX_UTF8_BYTES = 190 * 1024;
 
     private static final Pattern BEARER = Pattern.compile("(?i)(\\bauthorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+|\\bbearer\\s+[A-Za-z0-9._~+/-]+=*");
-    private static final Pattern SECRET = Pattern.compile("(?i)\\b(access[_-]?token|refresh[_-]?token|client[_-]?token|token|cookie|set-cookie|password|secret)\\b(\\s*[:=]\\s*)(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;}]+)");
+    private static final Pattern GENIUS_SECRET = Pattern.compile("(?i)([\"']?\\b(?:genius[_-]?(?:client[_-]?)?(?:access[_-]?)?token(?:[_-]?iv[_-]?v\\d+)?|client[_-]?access[_-]?token|clientAccessToken|accessToken|geniusToken)\\b[\"']?)(\\s*[:=]\\s*)(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;}\"&]+)");
+    private static final Pattern SECRET = Pattern.compile("(?i)([\"']?\\b(?:access[_-]?token|refresh[_-]?token|client[_-]?token|token|cookie|set-cookie|password|secret)\\b[\"']?)(\\s*[:=]\\s*)(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;}\"&]+)");
     private static final Pattern EMAIL = Pattern.compile("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b");
     private static final Pattern ACCOUNT = Pattern.compile("(?i)(\\baccount(?:[_ -]?id)?\\s*[:=]\\s*)[A-Za-z0-9._:-]+|spotify:user:[A-Za-z0-9]+");
     private static final Pattern ROUTINE_POLL = Pattern.compile("(?i).*(?:state|queue).*(?:poll|refresh).*");
@@ -36,6 +37,7 @@ public final class DiagnosticDigest {
     public static String redact(String input) {
         if (input == null || input.isEmpty()) return "";
         String result = BEARER.matcher(input).replaceAll("$1[REDACTED]");
+        result = GENIUS_SECRET.matcher(result).replaceAll("$1$2[REDACTED]");
         result = SECRET.matcher(result).replaceAll("$1$2[REDACTED]");
         result = EMAIL.matcher(result).replaceAll("[REDACTED_EMAIL]");
         result = ACCOUNT.matcher(result).replaceAll("$1[REDACTED]");

@@ -73,7 +73,11 @@ public final class StorageBackupHelper {
     }
 
     public static boolean localProviderKey(String store, String key) {
-        return "SpotifyPlus".equals(store) && key.startsWith("lyrics_external_");
+        if (!"SpotifyPlus".equals(store) || key == null) return false;
+        return key.startsWith("lyrics_external_")
+                || key.startsWith("lyrics_genius_token")
+                || key.startsWith("genius_token")
+                || "genius_client_access_token".equals(key);
     }
 
     public static boolean isAllowedBackupPrefName(String name, Set<String> extraExtensionIds) {

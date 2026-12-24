@@ -19,16 +19,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
 public final class Api2Runtime {
-    private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
+    private static final String LYRICS_SEED_REV = "83238365a1-phase5-item24-genius-longpress";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase2b-nav-0.3.3";
+    private static final String SUITE_SEED_REV = "phase5-item24-genius-0.3.4b";
+    public static final String GENIUS_BRIDGE_STATUS_KEY = "@genius/status";
+    public static final String GENIUS_BRIDGE_CONFIG_KEY = "@genius/config";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();
     private static volatile ClassLoader hookLoader;
     private static volatile DexKitBridge hookDex;
     private static volatile String hookDataDir;
-    private static final Handler main=new Handler(Looper.getMainLooper());
+    private static volatile Handler main;
+    private static Handler mainHandler(){
+        Handler h=main;
+        if(h==null){h=new Handler(Looper.getMainLooper());main=h;}
+        return h;
+    }
     private static String token="";
     private static volatile String moduleIdentity="";
     private static volatile String stage="initializing", failure="";
@@ -68,6 +75,7 @@ public final class Api2Runtime {
             // All extension preferences, write journals and file storage route
             // through this handler. Register it before the Node host can start.
             new StorageHook().init(loader,dex);
+            new GeniusBridgeStorageHook().init(loader,dex);
             new SystemHook().init(loader,dex);
             new AndroidBackHook().init(loader,dex);
             new ServicesHook().init(loader,dex);new PlayerHook().init(loader,dex);
@@ -144,7 +152,7 @@ public final class Api2Runtime {
             stage="native libraries";
             ScriptManager manager=new ScriptManager(activity);
             stage="extension host";
-            manager.start();if(enabled){started=true;main.post(Api2Runtime::refresh);}
+            manager.start();if(enabled){started=true;mainHandler().post(Api2Runtime::refresh);}
         }catch(Throwable e){starting.set(false);startFailed(e);}
     }
     public static void showFailure(){
@@ -246,12 +254,112 @@ public final class Api2Runtime {
                 try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
             }
         }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not refresh extension player state",e);}
-        main.postDelayed(Api2Runtime::refresh,500);
+        mainHandler().postDelayed(Api2Runtime::refresh,500);
     }
     public static void onPlayerState(Object state){
         try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
         if(!enabled)return;
         Utils.playerState=state;
         if(started){try{SpotifyServices.onPlayerState(state);ThemeHook.onPlayerState(state);NowPlayingUITarget.refresh();}catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}}
+    }
+
+    public static boolean isGeniusBridgeKey(String key){
+        return GENIUS_BRIDGE_STATUS_KEY.equals(key)||GENIUS_BRIDGE_CONFIG_KEY.equals(key);
+    }
+
+    public static boolean isAuthorizedGeniusBridgeScript(String scriptId){
+        if(scriptId==null||scriptId.isEmpty())return false;
+        return scriptId.startsWith(StorageBackupHelper.SUITE_PREFIX)
+                ||"com.lenerd.beautifullyrics".equals(scriptId)
+                ||StorageBackupHelper.SETTINGS_SCRIPT_ID.equals(scriptId);
+    }
+
+    /**
+     * Read-only Genius bridge matching {@code readGeniusBridgeStatus} in
+     * {@code extensions/local-suite/shared/genius-meaning.mjs}.
+     * Never logs the Client Access Token and only surfaces it when Genius is enabled.
+     */
+    public static JSONObject readGeniusBridgeStatus(Context context){
+        return readGeniusBridgeStatus(context,false);
+    }
+
+    public static JSONObject readGeniusBridgeStatus(Context context,boolean includeToken){
+        try{
+            return new JSONObject(readGeniusBridgeStatusJson(context,includeToken).toString());
+        }catch(Exception ignored){
+            return new JSONObject();
+        }
+    }
+
+    static com.google.gson.JsonObject readGeniusBridgeStatusJson(Context context,boolean includeToken){
+        if(context==null)return unavailableGeniusBridgeJson(includeToken);
+        try{
+            SharedPreferences appPrefs=context.getSharedPreferences("SpotifyPlus",Context.MODE_PRIVATE);
+            com.lenerd46.spotifyplus.hooks.ExternalLyricsCredentialStore.SHARED.ensurePrivateDirectory(context);
+            SharedPreferences authPrefs=com.lenerd46.spotifyplus.hooks.ExternalLyricsCredentialStore.authPrefs(context);
+            return readGeniusBridgeStatusJson(appPrefs,authPrefs,
+                    com.lenerd46.spotifyplus.hooks.ExternalLyricsCredentialStore.SHARED,includeToken);
+        }catch(Throwable ignored){
+            return unavailableGeniusBridgeJson(includeToken);
+        }
+    }
+
+    static com.google.gson.JsonObject readGeniusBridgeStatusJson(
+            SharedPreferences appPrefs,
+            SharedPreferences authPrefs,
+            com.lenerd46.spotifyplus.hooks.ExternalLyricsCredentialStore store,
+            boolean includeToken
+    ){
+        com.google.gson.JsonObject out=new com.google.gson.JsonObject();
+        try{
+            boolean geniusEnabled=com.lenerd46.spotifyplus.hooks.GeniusMeaningClient.isEnabled(appPrefs);
+            String savedToken=store==null||authPrefs==null?null:store.loadGeniusToken(authPrefs);
+            boolean hasToken=savedToken!=null&&!savedToken.isEmpty();
+            out.addProperty("available",true);
+            out.addProperty("enabled",geniusEnabled);
+            out.addProperty("hasToken",hasToken);
+            if(includeToken)out.addProperty("token",geniusEnabled&&hasToken?savedToken:"");
+            return out;
+        }catch(Exception ignored){
+            return unavailableGeniusBridgeJson(includeToken);
+        }
+    }
+
+    private static com.google.gson.JsonObject unavailableGeniusBridgeJson(boolean includeToken){
+        com.google.gson.JsonObject out=new com.google.gson.JsonObject();
+        out.addProperty("available",false);
+        out.addProperty("enabled",false);
+        out.addProperty("hasToken",false);
+        if(includeToken)out.addProperty("token","");
+        return out;
+    }
+
+    public static String handleGeniusBridgeStorageGet(Context context,String scriptId,String key){
+        if(!isAuthorizedGeniusBridgeScript(scriptId)||!isGeniusBridgeKey(key))return null;
+        return readGeniusBridgeStatusJson(context,GENIUS_BRIDGE_CONFIG_KEY.equals(key)).toString();
+    }
+
+    static String handleGeniusBridgeStorageGet(
+            SharedPreferences appPrefs,
+            SharedPreferences authPrefs,
+            com.lenerd46.spotifyplus.hooks.ExternalLyricsCredentialStore store,
+            String scriptId,
+            String key
+    ){
+        if(!isAuthorizedGeniusBridgeScript(scriptId)||!isGeniusBridgeKey(key))return null;
+        return readGeniusBridgeStatusJson(appPrefs,authPrefs,store,GENIUS_BRIDGE_CONFIG_KEY.equals(key)).toString();
+    }
+
+    private static final class GeniusBridgeStorageHook extends StorageHook{
+        @Override
+        public Object handle(String command,Object[] args){
+            if(args!=null&&args.length>=2&&args[0] instanceof String scriptId&&args[1] instanceof String key
+                    &&isGeniusBridgeKey(key)){
+                if("get".equals(command))return handleGeniusBridgeStorageGet(currentActivity,scriptId,key);
+                // Strictly read-only bridge: disallow set/remove from extension JS.
+                return null;
+            }
+            return super.handle(command,args);
+        }
     }
 }

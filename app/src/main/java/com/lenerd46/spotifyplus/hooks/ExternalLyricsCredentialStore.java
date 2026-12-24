@@ -28,6 +28,11 @@ public final class ExternalLyricsCredentialStore {
     static final String PREF_IV = "lyrics_external_iv_v1";
     static final String PREF_BOUND_ENDPOINT = "lyrics_external_bound_endpoint_v1";
     static final String LEGACY_PLAINTEXT_KEY = "lyrics_external_token";
+    public static final String GENIUS_ENDPOINT_AAD = "https://api.genius.com";
+    static final String GENIUS_PREF_IV = "genius_token_iv_v1";
+    static final String GENIUS_PREF_REVISION = "genius_token_revision";
+    static final String GENIUS_PREF_BOUND = "genius_token_bound_v1";
+    static final String GENIUS_LEGACY_PLAINTEXT_KEY = "genius_client_access_token";
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_TAG_BITS = 128;
 
@@ -76,13 +81,21 @@ public final class ExternalLyricsCredentialStore {
 
     private final KeyProvider keyProvider;
     private volatile Path sealedFile;
+    private volatile Path geniusSealedFile;
 
     synchronized void usePrivateDirectory(Path directory) {
         sealedFile = directory.resolve("spotifyplus-lyrics-key-v1.bin");
+        geniusSealedFile = directory.resolve("spotifyplus-genius-token-v1.bin");
     }
 
-    private void writeSealed(byte[] ciphertext) throws java.io.IOException {
-        Path file = sealedFile;
+    public synchronized void ensurePrivateDirectory(Context context) {
+        if (context == null) return;
+        if (sealedFile == null || geniusSealedFile == null) {
+            usePrivateDirectory(context.getNoBackupFilesDir().toPath());
+        }
+    }
+
+    private void writeSealed(Path file, byte[] ciphertext) throws java.io.IOException {
         Path tmp = Files.createTempFile(file.getParent(), "lyrics-key-", ".tmp");
         try {
             Files.write(tmp, ciphertext);
@@ -90,6 +103,18 @@ public final class ExternalLyricsCredentialStore {
         } finally {
             Files.deleteIfExists(tmp);
         }
+    }
+
+    private static boolean hasExternalStoredMetadata(SharedPreferences authPrefs) {
+        if (authPrefs == null) return false;
+        return !authPrefs.getString(PREF_IV, "").isEmpty()
+                || !authPrefs.getString(PREF_BOUND_ENDPOINT, "").isEmpty();
+    }
+
+    private static boolean hasGeniusStoredMetadata(SharedPreferences authPrefs) {
+        if (authPrefs == null) return false;
+        return !authPrefs.getString(GENIUS_PREF_IV, "").isEmpty()
+                || !authPrefs.getString(GENIUS_PREF_BOUND, "").isEmpty();
     }
 
     public static final ExternalLyricsCredentialStore SHARED =
@@ -125,7 +150,7 @@ public final class ExternalLyricsCredentialStore {
             byte[] ciphertext = cipher.doFinal(cleanToken.getBytes(StandardCharsets.UTF_8));
             byte[] iv = cipher.getIV();
             if (sealedFile == null) return false;
-            writeSealed(ciphertext);
+            writeSealed(sealedFile, ciphertext);
             var editor = authPrefs.edit().remove(PREF_CIPHERTEXT);
             return editor.putString(PREF_REVISION, java.util.UUID.randomUUID().toString())
                     .putString(PREF_IV, Base64.getEncoder().encodeToString(iv))
@@ -178,9 +203,93 @@ public final class ExternalLyricsCredentialStore {
         } catch (Exception ignored) {
             // Still delete the key if the private directory is unavailable.
         }
+        if (!hasGeniusStoredMetadata(authPrefs)) {
+            try {
+                keyProvider.deleteKey();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Encrypts and stores the user's Genius Client Access Token using Android Keystore AES-GCM
+     * bound to {@link #GENIUS_ENDPOINT_AAD}. Never falls back to plaintext storage.
+     */
+    public synchronized boolean saveGeniusToken(SharedPreferences authPrefs, String rawToken) {
+        if (authPrefs == null || rawToken == null || rawToken.isBlank()) {
+            return false;
+        }
+        String cleanToken = rawToken.trim();
+        if (!validToken(cleanToken)) {
+            return false;
+        }
         try {
-            keyProvider.deleteKey();
+            SecretKey key = keyProvider.getOrCreateKey();
+            if (key == null) return false;
+            if (geniusSealedFile == null) return false;
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            cipher.updateAAD(GENIUS_ENDPOINT_AAD.getBytes(StandardCharsets.UTF_8));
+            byte[] ciphertext = cipher.doFinal(cleanToken.getBytes(StandardCharsets.UTF_8));
+            byte[] iv = cipher.getIV();
+            writeSealed(geniusSealedFile, ciphertext);
+            return authPrefs.edit()
+                    .putString(GENIUS_PREF_REVISION, java.util.UUID.randomUUID().toString())
+                    .putString(GENIUS_PREF_IV, Base64.getEncoder().encodeToString(iv))
+                    .putString(GENIUS_PREF_BOUND, GENIUS_ENDPOINT_AAD)
+                    .remove(GENIUS_LEGACY_PLAINTEXT_KEY)
+                    .commit();
+        } catch (Exception unavailableOrInvalid) {
+            return false;
+        }
+    }
+
+    public synchronized String loadGeniusToken(SharedPreferences authPrefs) {
+        if (authPrefs == null) {
+            return null;
+        }
+        try {
+            String bound = authPrefs.getString(GENIUS_PREF_BOUND, "");
+            String ivB64 = authPrefs.getString(GENIUS_PREF_IV, "");
+            if (!GENIUS_ENDPOINT_AAD.equals(bound) || ivB64.length() != 16) return null;
+            SecretKey key = keyProvider.getExistingKey();
+            if (key == null) return null;
+            if (geniusSealedFile == null || Files.size(geniusSealedFile) > 464) return null;
+            byte[] ciphertext = Files.readAllBytes(geniusSealedFile);
+            byte[] iv = Base64.getDecoder().decode(ivB64);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(GENIUS_ENDPOINT_AAD.getBytes(StandardCharsets.UTF_8));
+            byte[] plain = cipher.doFinal(ciphertext);
+            String token = new String(plain, StandardCharsets.UTF_8).trim();
+            return validToken(token) ? token : null;
+        } catch (Exception corruptedOrInvalidated) {
+            // Never erase stored credential on transient keystore failure.
+            return null;
+        }
+    }
+
+    public boolean hasGeniusToken(SharedPreferences authPrefs) {
+        return loadGeniusToken(authPrefs) != null;
+    }
+
+    public synchronized void clearGeniusToken(SharedPreferences authPrefs) {
+        if (authPrefs == null) return;
+        authPrefs.edit()
+                .remove(GENIUS_PREF_IV)
+                .remove(GENIUS_PREF_REVISION)
+                .remove(GENIUS_PREF_BOUND)
+                .remove(GENIUS_LEGACY_PLAINTEXT_KEY)
+                .commit();
+        try {
+            if (geniusSealedFile != null) Files.deleteIfExists(geniusSealedFile);
         } catch (Exception ignored) {
+        }
+        if (!hasExternalStoredMetadata(authPrefs)) {
+            try {
+                keyProvider.deleteKey();
+            } catch (Exception ignored) {
+            }
         }
     }
 }

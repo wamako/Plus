@@ -103,9 +103,9 @@ function colorAtLuminance(
     minWhiteContrast: number,
 ): string {
     const clampedTarget = Math.min(targetLuminance, maxLuminance);
-    let lo = 0.01, hi = 0.55;
+    let lo = 0.01, hi = 0.72;
     let best = hslToHex(hue, saturation, lo);
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 24; i++) {
         const mid = (lo + hi) * 0.5;
         const candidate = hslToHex(hue, saturation, mid);
         const lum = luminance(candidate);
@@ -151,44 +151,48 @@ export function generateTheme(seed: string, style: ThemeStyle): Record<string, s
 
     const [hue, seedSat] = rgbToHsl(seed);
     const chromatic = seedSat >= 0.08;
-    const tint = chromatic ? Math.min(1, seedSat / 0.22) : 0;
+    const tint = chromatic ? clamp((seedSat - 0.06) / 0.16, 0.15, 1) : 0;
+    const boosted = chromatic ? Math.pow(seedSat, 0.45) : 0;
 
-    let surfaceSat: number;
+    let bgSat: number, cardSat: number;
     let bgLum: number, bgHiLum: number, bgPressLum: number, frameLum: number;
     let surfLum: number, surfHiLum: number, surfPressLum: number;
     let maxSurfaceLum: number, primaryMinRatio: number;
 
     if (style === 'dark') {
-        surfaceSat = chromatic ? clamp(Math.max(seedSat * 1.15, 0.58), 0.56, 0.84) * tint : 0;
-        bgLum = 0.015; bgHiLum = 0.024; bgPressLum = 0.008; frameLum = 0.020;
-        surfLum = 0.032; surfHiLum = 0.052; surfPressLum = 0.022;
+        bgSat = chromatic ? clamp(Math.max(boosted * 0.96, 0.74), 0.74, 0.94) * tint : 0;
+        cardSat = chromatic ? clamp(Math.max(boosted * 1.04, 0.84), 0.82, 0.98) * tint : 0;
+        bgLum = 0.020; bgHiLum = 0.036; bgPressLum = 0.011; frameLum = 0.028;
+        surfLum = 0.044; surfHiLum = 0.066; surfPressLum = 0.030;
         maxSurfaceLum = 0.098;
         primaryMinRatio = 7.0;
     } else if (style === 'light') {
-        surfaceSat = chromatic ? clamp(Math.max(seedSat * 1.18, 0.58), 0.54, 0.86) * tint : 0;
-        bgLum = 0.112; bgHiLum = 0.132; bgPressLum = 0.090; frameLum = 0.122;
-        surfLum = 0.140; surfHiLum = 0.168; surfPressLum = 0.116;
+        bgSat = chromatic ? clamp(Math.max(boosted * 1.14, 0.92), 0.90, 1.00) * tint : 0;
+        cardSat = chromatic ? clamp(Math.max(boosted * 1.18, 0.96), 0.94, 1.00) * tint : 0;
+        bgLum = 0.122; bgHiLum = 0.144; bgPressLum = 0.098; frameLum = 0.132;
+        surfLum = 0.152; surfHiLum = 0.176; surfPressLum = 0.126;
         maxSurfaceLum = 0.181;
         primaryMinRatio = 4.5;
     } else {
-        surfaceSat = chromatic ? clamp(Math.max(seedSat * 1.24, 0.62), 0.60, 0.88) * tint : 0;
-        bgLum = 0.042; bgHiLum = 0.056; bgPressLum = 0.028; frameLum = 0.050;
-        surfLum = 0.068; surfHiLum = 0.090; surfPressLum = 0.052;
+        bgSat = chromatic ? clamp(Math.max(boosted * 1.06, 0.86), 0.84, 0.98) * tint : 0;
+        cardSat = chromatic ? clamp(Math.max(boosted * 1.12, 0.92), 0.90, 1.00) * tint : 0;
+        bgLum = 0.052; bgHiLum = 0.068; bgPressLum = 0.036; frameLum = 0.060;
+        surfLum = 0.078; surfHiLum = 0.095; surfPressLum = 0.062;
         maxSurfaceLum = 0.098;
         primaryMinRatio = 7.0;
     }
 
-    const background = colorAtLuminance(hue, surfaceSat, bgLum, maxSurfaceLum, primaryMinRatio);
-    const backgroundHighlight = colorAtLuminance(hue, surfaceSat, bgHiLum, maxSurfaceLum, primaryMinRatio);
-    const backgroundPress = colorAtLuminance(hue, surfaceSat, bgPressLum, maxSurfaceLum, primaryMinRatio);
-    const frame = colorAtLuminance(hue, surfaceSat, frameLum, maxSurfaceLum, primaryMinRatio);
-    const surface = colorAtLuminance(hue, surfaceSat, surfLum, maxSurfaceLum, primaryMinRatio);
-    const surfaceHighlight = colorAtLuminance(hue, surfaceSat, surfHiLum, maxSurfaceLum, primaryMinRatio);
-    const surfacePress = colorAtLuminance(hue, surfaceSat, surfPressLum, maxSurfaceLum, primaryMinRatio);
+    const background = colorAtLuminance(hue, bgSat, bgLum, maxSurfaceLum, primaryMinRatio);
+    const backgroundHighlight = colorAtLuminance(hue, cardSat, bgHiLum, maxSurfaceLum, primaryMinRatio);
+    const backgroundPress = colorAtLuminance(hue, bgSat, bgPressLum, maxSurfaceLum, primaryMinRatio);
+    const frame = colorAtLuminance(hue, cardSat, frameLum, maxSurfaceLum, primaryMinRatio);
+    const surface = colorAtLuminance(hue, cardSat, surfLum, maxSurfaceLum, primaryMinRatio);
+    const surfaceHighlight = colorAtLuminance(hue, cardSat, surfHiLum, maxSurfaceLum, primaryMinRatio);
+    const surfacePress = colorAtLuminance(hue, cardSat, surfPressLum, maxSurfaceLum, primaryMinRatio);
 
-    const subduedSat = chromatic ? clamp(surfaceSat * 0.28, 0.08, 0.24) : 0;
-    const subduedBase = hslToHex(hue, subduedSat, style === 'light' ? 0.90 : 0.82);
-    const iconSubduedBase = hslToHex(hue, subduedSat, style === 'light' ? 0.88 : 0.78);
+    const subduedSat = chromatic ? clamp(cardSat * 0.24, 0.08, 0.22) : 0;
+    const subduedBase = hslToHex(hue, subduedSat, style === 'light' ? 0.92 : 0.84);
+    const iconSubduedBase = hslToHex(hue, subduedSat, style === 'light' ? 0.90 : 0.80);
     const worstPrimarySurface = style === 'light' ? surface : surfaceHighlight;
 
     let textSubdued = ensureOnMultiple(subduedBase, [background, surface, worstPrimarySurface], 4.55);
@@ -200,9 +204,9 @@ export function generateTheme(seed: string, style: ThemeStyle): Record<string, s
 
     let accent: string;
     if (chromatic) {
-        const accentSat = clamp(Math.max(seedSat, 0.68), 0.65, 0.94);
-        accent = colorAtLuminanceUnbounded(hue, accentSat, style === 'light' ? 0.56 : 0.46);
-        accent = ensureContrast(accent, surface, WHITE, 3.2);
+        const accentSat = clamp(Math.max(boosted * 1.15, 0.88), 0.85, 1.00);
+        accent = colorAtLuminanceUnbounded(hue, accentSat, style === 'light' ? 0.58 : 0.50);
+        accent = ensureContrast(accent, surface, WHITE, 3.4);
     } else {
         accent = '#EFF3F6';
     }
@@ -210,12 +214,12 @@ export function generateTheme(seed: string, style: ThemeStyle): Record<string, s
     const accentHighlight = blend(accent, WHITE, 0.14);
     const accentPress = blend(accent, NEAR_BLACK, 0.18);
     const accentText = ensureOnMultiple(
-        chromatic ? blend(accent, WHITE, style === 'light' ? 0.35 : 0.15) : WHITE,
+        chromatic ? blend(accent, WHITE, style === 'light' ? 0.38 : 0.14) : WHITE,
         [background, surface],
         4.55,
     );
 
-    const decorative = colorAtLuminanceUnbounded(hue, surfaceSat * 0.55, style === 'light' ? 0.34 : 0.22);
+    const decorative = colorAtLuminanceUnbounded(hue, cardSat * 0.65, style === 'light' ? 0.36 : 0.24);
     const negative = ensureOnMultiple('#FF7A88', [background, surface], 4.5);
     const warning = ensureOnMultiple('#FFBD4A', [background, surface], 4.5);
     const positive = ensureOnMultiple('#47E680', [background, surface], 4.5);

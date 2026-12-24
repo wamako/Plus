@@ -138,9 +138,32 @@ const readDeveloperMode =""".replace("ICONS.info ?? ICONS.about","ICONS.about"))
 
 
 def patch_api2_theme_hooks(source: Path) -> None:
-    """Unify API-2 ArtworkTheme and ThemeHook with ThemePaletteGenerator, ArtworkUrlResolver, and UnifiedThemeStore."""
+    """Unify API-2 ArtworkTheme and ThemeHook with ArtworkColorExtractor, ThemePaletteGenerator, GlassThemeTint, ArtworkUrlResolver, and UnifiedThemeStore."""
     artwork_path = source / 'app/src/main/java/com/lenerd/spotifyplus/module/hooks/ArtworkTheme.java'
     if artwork_path.is_file():
+        artwork_text = artwork_path.read_text(encoding='utf-8')
+        if 'ArtworkColorExtractor.extract(' not in artwork_text:
+            old_dom = """    static int dominantColor(int[] pixels) {
+        long red = 0, green = 0, blue = 0;
+        int counted = 0;
+        int[] opaque = new int[pixels.length];
+        for (int pixel : pixels) {
+            if ((pixel >>> 24) < 128) continue;
+            opaque[counted++] = pixel | 0xff000000;
+            red += (pixel >>> 16) & 255;
+            green += (pixel >>> 8) & 255;
+            blue += pixel & 255;
+        }
+        if (counted == 0) return 0xff808080;
+        int average = rgb(red / (double) counted, green / (double) counted, blue / (double) counted);
+        Map<Integer, Integer> clusters = QuantizerCelebi.quantize(Arrays.copyOf(opaque, counted), 128);
+        List<Integer> ranked = Score.score(clusters, 1, average, true);
+        return ranked.isEmpty() ? average : ranked.get(0);
+    }"""
+            new_dom = """    static int dominantColor(int[] pixels) {
+        return com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.extract(pixels);
+    }"""
+            change(artwork_path, old_dom, new_dom)
         artwork_text = artwork_path.read_text(encoding='utf-8')
         if 'ThemePaletteGenerator.generate(' not in artwork_text:
             old_gen = """    static Map<String, Integer> generate(int seed, Style style) {
@@ -162,6 +185,85 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if not theme_path.is_file():
         return
     theme_text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V2' in theme_text:
+        return
+
+    # Upgrade translucent floating mini-player / bottom-nav pill tinting (applies cleanly on both pristine and V1-patched ThemeHook).
+    old_bg_source = """    private PackedSource backgroundSource(long value) {
+        if (value == 16L || !isSrgbOrUnspecified(value)) return new PackedSource(value, null);
+        int color = (int) (value >>> 32);
+        if ((color >>> 24) != 255) return new PackedSource(value, null);
+        String role = switch (color & 0xffffff) {
+            case 0x121212 -> "background";
+            case 0x181818 -> "backgroundHighlight";
+            case 0x1f1f1f, 0x242424, 0x282828 -> "surface";
+            case 0x2a2a2a, 0x333333 -> "surfaceHighlight";
+            case 0x535353 -> "surfacePress";
+            default -> null;
+        };"""
+    new_bg_source = """    // UNIFIED_THEME_SYNC_V2
+    private PackedSource backgroundSource(long value) {
+        if (value == 16L || !isSrgbOrUnspecified(value)) return new PackedSource(value, null);
+        int color = (int) (value >>> 32);
+        int alpha = color >>> 24;
+        if (alpha != 255) {
+            return com.lenerd46.spotifyplus.theme.GlassThemeTint.isNativeTranslucentPill(color)
+                    ? new PackedSource(value, "glassPill")
+                    : new PackedSource(value, null);
+        }
+        String role = switch (color & 0xffffff) {
+            case 0x121212 -> "background";
+            case 0x141414, 0x161616, 0x181818, 0x1a1a1a -> "backgroundHighlight";
+            case 0x1e1e1e, 0x1f1f1f, 0x212121, 0x222222, 0x242424, 0x262626, 0x282828, 0x292929 -> "surface";
+            case 0x2a2a2a, 0x2c2c2c, 0x2e2e2e, 0x303030, 0x333333 -> "surfaceHighlight";
+            case 0x535353 -> "surfacePress";
+            default -> null;
+        };"""
+    change(theme_path, old_bg_source, new_bg_source)
+
+    old_packed_color = '    private long packedColor(PackedSource source) { return active.enabled && source.role != null ? replaceSrgb(source.original, active.color(source.role)) : source.original; }'
+    new_packed_color = '''    private long packedColor(PackedSource source) {
+        if (!active.enabled || source.role == null) return source.original;
+        if ("glassPill".equals(source.role)) {
+            boolean opaque = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().reducedTransparency();
+            int tinted = com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill((int) (source.original >>> 32), active.color("surface"), opaque);
+            return pack(tinted);
+        }
+        return replaceSrgb(source.original, active.color(source.role));
+    }'''
+    change(theme_path, old_packed_color, new_packed_color)
+
+    old_neutral_surface = """        int neutralSurface(int original) {
+            if (!enabled) return original;
+            if (original >>> 24 != 255) return original;
+            for (String role : new String[] { "background", "backgroundHighlight", "backgroundPress", "surface", "surfaceHighlight", "surfacePress", "frame", "accent", "accentHighlight", "accentPress" }) if (original == color(role)) return original;
+            return switch (original & 0xffffff) {
+                case 0x121212 -> color("background");
+                case 0x181818 -> color("backgroundHighlight");
+                case 0x1f1f1f, 0x242424, 0x282828 -> color("surface");
+                case 0x2a2a2a, 0x333333 -> color("surfaceHighlight");
+                case 0x535353 -> color("surfacePress");
+                default -> original;
+            };
+        }"""
+    new_neutral_surface = """        int neutralSurface(int original) {
+            if (!enabled) return original;
+            if (original >>> 24 != 255) {
+                boolean opaque = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().reducedTransparency();
+                return com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill(original, color("surface"), opaque);
+            }
+            for (String role : new String[] { "background", "backgroundHighlight", "backgroundPress", "surface", "surfaceHighlight", "surfacePress", "frame", "accent", "accentHighlight", "accentPress" }) if (original == color(role)) return original;
+            return switch (original & 0xffffff) {
+                case 0x121212 -> color("background");
+                case 0x141414, 0x161616, 0x181818, 0x1a1a1a -> color("backgroundHighlight");
+                case 0x1e1e1e, 0x1f1f1f, 0x212121, 0x222222, 0x242424, 0x262626, 0x282828, 0x292929 -> color("surface");
+                case 0x2a2a2a, 0x2c2c2c, 0x2e2e2e, 0x303030, 0x333333 -> color("surfaceHighlight");
+                case 0x535353 -> color("surfacePress");
+                default -> original;
+            };
+        }"""
+    change(theme_path, old_neutral_surface, new_neutral_surface)
+
     if 'UNIFIED_THEME_SYNC_V1' in theme_text:
         return
 

@@ -24,6 +24,7 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
     private Shader sheen;
     private int sheenHeight;
     private int sheenTop;
+    private int sheenPaletteGen = Integer.MIN_VALUE;
     private int alpha = 255;
 
     public FrostedPlayerDrawable(AnimatedThemeBackground source, View target) {
@@ -53,19 +54,43 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         paint.setAlpha(alpha);
         source.drawFrostedBackdrop(canvas, owner, rect, paint, !header);
         if (!header) {
-            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top) {
+            int currentGen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
+            boolean themeActive = com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive();
+            GlassThemeTint.Resolved tint = GlassThemeTint.resolve(
+                    config,
+                    themeActive,
+                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
+                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
+                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(),
+                    0xFF202020
+            );
+            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top || sheenPaletteGen != currentGen) {
                 sheenHeight = getBounds().height();
                 sheenTop = getBounds().top;
+                sheenPaletteGen = currentGen;
+                int topColor = themeActive
+                        ? ((Math.min(0x88, tint.scrimAlpha()) << 24) | (tint.baseColor() & 0x00FFFFFF))
+                        : 0x66445167;
+                int bottomColor = themeActive
+                        ? ((Math.min(0xBB, Math.max(0x99, tint.scrimAlpha())) << 24) | (ThemeContrast.blend(tint.baseColor(), 0xFF000000, 0.25f) & 0x00FFFFFF))
+                        : 0x99101722;
                 sheen = new LinearGradient(0, rect.top, 0, rect.bottom,
-                        new int[]{0x66445167, 0x99101722}, null, Shader.TileMode.CLAMP);
+                        new int[]{topColor, bottomColor}, null, Shader.TileMode.CLAMP);
             }
-            if (!config.reducedTransparency() && !config.highContrast()) {
+            if (config.reducedTransparency()) {
+                paint.setShader(null);
+                paint.setColor(themeActive ? tint.baseColor() : 0xFF151B26);
+                paint.setAlpha(alpha);
+                canvas.drawRoundRect(rect, radius, radius, paint);
+            } else if (!config.highContrast()) {
                 paint.setShader(sheen);
+                paint.setAlpha(alpha);
                 canvas.drawRoundRect(rect, radius, radius, paint);
                 paint.setShader(null);
             }
-            paint.setColor(config.highContrast()?0xccffffff:0x55ffffff);
-            paint.setAlpha(Math.round((config.highContrast()?0xcc:0x55) * alpha / 255f));
+            int rimColor = tint.strokeColors()[0];
+            paint.setColor(rimColor);
+            paint.setAlpha(Math.round((rimColor >>> 24) * alpha / 255f));
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(owner.getResources().getDisplayMetrics().density);
             canvas.drawRoundRect(rect, radius, radius, paint);

@@ -4,6 +4,7 @@ import com.lenerd46.spotifyplus.theme.AlbumArtworkGradient;
 import com.lenerd46.spotifyplus.theme.AlbumGradientColors;
 import com.lenerd46.spotifyplus.theme.AnimatedThemeBackground;
 import com.lenerd46.spotifyplus.theme.AnimatedThemePalette;
+import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor;
 import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd46.spotifyplus.theme.NativePaletteRefresh;
 import com.lenerd46.spotifyplus.theme.PaletteColors;
@@ -190,13 +191,44 @@ public class ThemeHook extends SpotifyHook {
         int value = usesAnimatedBackground() ? AnimatedThemePalette.SUBDUED : themeEnabled ? TEXT_SUBDUED : 0xffb3b3b3;
         return appearance().highContrast() ? 0xffd4d4d8 : appearance().amoled() ? 0xffb3b3b3 : value;
     }
-    private static int surfaceColor() { return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.SURFACE : themeEnabled ? SURFACE : 0xff1f1f1f); }
-    private static int surfaceHighlight() { if (appearance().amoled()) return 0xff171719; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(SURFACE_HIGHLIGHT,0xff2a2a2a)); }
-    private static int surfacePress() { if (appearance().amoled()) return 0xff08080a; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(SURFACE_PRESS,0xff191919)); }
-    private static int tintedColor() { if (appearance().amoled()) return 0xff101012; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.TINTED : themeColor(TINTED,0x1affffff)); }
-    private static int tintedHighlight() { if (appearance().amoled()) return 0xff18181a; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(TINTED_HIGHLIGHT,0x24ffffff)); }
-    private static int tintedPress() { if (appearance().amoled()) return 0xff202022; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(TINTED_PRESS,0x36ffffff)); }
-    private static int backgroundHighlight() { if (appearance().amoled()) return 0xff050507; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(BACKGROUND_HIGHLIGHT,0xff1f1f1f)); }
+    private static int amoledTintedSurface(int themeSlot, float tintAmount, int fallbackGray) {
+        if (!themeEnabled) return fallbackGray;
+        int blended = ThemeContrast.blend(0xff000000, themeSlot | 0xff000000, appearance().highContrast() ? tintAmount * 0.65f : tintAmount) | 0xff000000;
+        double minRatio = appearance().highContrast() ? 7.0 : 7.0;
+        if (ThemeContrast.ratio(0xffffffff, blended) < minRatio) {
+            int scrim = ThemeContrast.scrimAlpha(blended, 0, minRatio);
+            blended = ThemeContrast.blend(blended, 0xff000000, scrim / 255f) | 0xff000000;
+        }
+        return blended;
+    }
+    private static int surfaceColor() {
+        if (appearance().amoled()) return amoledTintedSurface(SURFACE, 0.58f, appearance().highContrast() ? 0xff121214 : 0xff0c0c0e);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.SURFACE : themeEnabled ? SURFACE : 0xff1f1f1f);
+    }
+    private static int surfaceHighlight() {
+        if (appearance().amoled()) return amoledTintedSurface(SURFACE_HIGHLIGHT, 0.65f, 0xff171719);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(SURFACE_HIGHLIGHT,0xff2a2a2a));
+    }
+    private static int surfacePress() {
+        if (appearance().amoled()) return amoledTintedSurface(SURFACE_PRESS, 0.45f, 0xff08080a);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(SURFACE_PRESS,0xff191919));
+    }
+    private static int tintedColor() {
+        if (appearance().amoled()) return amoledTintedSurface(TINTED, 0.60f, 0xff101012);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.TINTED : themeColor(TINTED,0x1affffff));
+    }
+    private static int tintedHighlight() {
+        if (appearance().amoled()) return amoledTintedSurface(TINTED_HIGHLIGHT, 0.68f, 0xff18181a);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(TINTED_HIGHLIGHT,0x24ffffff));
+    }
+    private static int tintedPress() {
+        if (appearance().amoled()) return amoledTintedSurface(TINTED_PRESS, 0.50f, 0xff202022);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(TINTED_PRESS,0x36ffffff));
+    }
+    private static int backgroundHighlight() {
+        if (appearance().amoled()) return amoledTintedSurface(BACKGROUND_HIGHLIGHT, 0.45f, 0xff050507);
+        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(BACKGROUND_HIGHLIGHT,0xff1f1f1f));
+    }
     private static int backgroundPress() { if (appearance().amoled()) return 0xff030305; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(BACKGROUND_PRESS,0xff000000)); }
     private static int accentColor() {
         int accent=themeColor(ACCENT,0xff1ed760);
@@ -241,6 +273,12 @@ public class ThemeHook extends SpotifyHook {
     private static volatile Map<String, Integer> manualOverrideSlots = Collections.emptyMap();
     private static volatile Integer lastExtractedSeed;
     private static volatile boolean api2ThemeOwnerActive;
+
+    public static boolean isCustomThemeActive() { return themeEnabled; }
+    public static int paletteGeneration() { return paletteGeneration; }
+    public static int activeGlassSurface() { return SURFACE; }
+    public static int activeGlassHighlight() { return SURFACE_HIGHLIGHT; }
+    public static int activeGlassAccent() { return ACCENT; }
 
     public static void addPaletteListener(Runnable listener) {
         if (listener != null) paletteListeners.addIfAbsent(listener);
@@ -2256,93 +2294,11 @@ public class ThemeHook extends SpotifyHook {
     }
 
     private static int selectArtworkColor(Bitmap bitmap) {
-        final int hueBuckets = 24;
-        final int saturationBuckets = 4;
-        final int valueBuckets = 4;
-        final int bucketCount = hueBuckets * saturationBuckets * valueBuckets;
-
-        int[] populations = new int[bucketCount];
-        long[] redTotals = new long[bucketCount];
-        long[] greenTotals = new long[bucketCount];
-        long[] blueTotals = new long[bucketCount];
-
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
-
         int[] pixels = new int[width * height];
-
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-
-        float[] hsv = new float[3];
-
-        for (int pixel : pixels) {
-            if (Color.alpha(pixel) < 200) {
-                continue;
-            }
-
-            Color.colorToHSV(pixel, hsv);
-
-            float hue = hsv[0];
-            float saturation = hsv[1];
-            float value = hsv[2];
-
-            if (value < 0.07f) {
-                continue;
-            }
-
-            if (value > 0.94f && saturation < 0.14f) {
-                continue;
-            }
-
-            int hueBucket = Math.min(hueBuckets - 1, (int) (hue / 360.0f * hueBuckets));
-            int saturationBucket = Math.min(saturationBuckets - 1, (int) (saturation * saturationBuckets));
-            int valueBucket = Math.min(valueBuckets - 1, (int) (value * valueBuckets));
-            int bucket = hueBucket * saturationBuckets * valueBuckets + saturationBucket * valueBuckets + valueBucket;
-
-            populations[bucket]++;
-            redTotals[bucket] += Color.red(pixel);
-            greenTotals[bucket] += Color.green(pixel);
-            blueTotals[bucket] += Color.blue(pixel);
-        }
-
-        int bestBucket = -1;
-        double bestScore = Double.NEGATIVE_INFINITY;
-
-        for (int bucket = 0; bucket < bucketCount; bucket++) {
-            int population = populations[bucket];
-
-            if (population == 0) {
-                continue;
-            }
-
-            int red = (int) (redTotals[bucket] / population);
-            int green = (int) (greenTotals[bucket] / population);
-            int blue = (int) (blueTotals[bucket] / population);
-            int averageColor = Color.rgb(red, green, blue);
-
-            Color.colorToHSV(averageColor, hsv);
-
-            double saturationWeight = 0.70 + hsv[1] * 0.85;
-            double brightnessWeight = 1.15 - Math.abs(hsv[2] - 0.55) * 0.45;
-
-            double score = population * saturationWeight * brightnessWeight;
-
-            if (score > bestScore) {
-                bestScore = score;
-                bestBucket = bucket;
-            }
-        }
-
-        if (bestBucket < 0) {
-            /*
-             * Unusual fully transparent or monochrome image.
-             */
-            return averageBitmapColor(pixels);
-        }
-
-        int population = populations[bestBucket];
-
-        return Color.rgb((int) (redTotals[bestBucket] / population), (int) (greenTotals[bestBucket] / population), (int) (blueTotals[bestBucket] / population));
+        return ArtworkColorExtractor.extract(pixels);
     }
 
     private static int averageBitmapColor(int[] pixels) {

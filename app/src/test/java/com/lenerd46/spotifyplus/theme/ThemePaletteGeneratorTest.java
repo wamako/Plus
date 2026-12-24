@@ -11,8 +11,10 @@ public class ThemePaletteGeneratorTest {
     private static final int PURE_WHITE = 0xFFFFFFFF;
     private static final int BRIGHT_YELLOW = 0xFFFFD600;
     private static final int NEAR_BLACK = 0xFF080808;
+    private static final int MID_GRAY = 0xFF404040;
+    private static final int DUSTY_BLUE = 0xFF56738A;
 
-    private static final int[] TEST_SEEDS = {NEON_TEAL, PURE_WHITE, BRIGHT_YELLOW, NEAR_BLACK};
+    private static final int[] TEST_SEEDS = {NEON_TEAL, PURE_WHITE, BRIGHT_YELLOW, NEAR_BLACK, MID_GRAY};
 
     @Test
     public void darkAndNeutralEnforceAaaPrimaryAndAaSecondaryWithCrispWhiteText() {
@@ -108,8 +110,9 @@ public class ThemePaletteGeneratorTest {
 
     @Test
     public void chromaticInputsPreserveTrueHueAndRichSaturationAcrossAllStyles() {
-        for (int seed : new int[]{NEON_TEAL, BRIGHT_YELLOW}) {
-            float seedHue = ThemePaletteGenerator.rgbToHsl(seed)[0];
+        for (int seed : new int[]{NEON_TEAL, BRIGHT_YELLOW, DUSTY_BLUE}) {
+            float[] seedHsl = ThemePaletteGenerator.rgbToHsl(seed);
+            float seedHue = seedHsl[0];
             for (ThemePaletteGenerator.Style style : ThemePaletteGenerator.Style.values()) {
                 Map<String, Integer> p = ThemePaletteGenerator.generate(seed, style);
                 float[] bgHsl = ThemePaletteGenerator.rgbToHsl(p.get("background"));
@@ -120,24 +123,35 @@ public class ThemePaletteGeneratorTest {
                         ThemePaletteGenerator.hueDistance(seedHue, bgHsl[0]) <= 8.0f);
                 assertTrue(tag + " surface hue drifted too far: seed=" + seedHue + " surf=" + surfHsl[0],
                         ThemePaletteGenerator.hueDistance(seedHue, surfHsl[0]) <= 8.0f);
-                assertTrue(tag + " bg must stay richly saturated, not muddy gray (sat=" + bgHsl[1] + ")",
-                        bgHsl[1] >= 0.40f);
-                assertTrue(tag + " surface must stay richly saturated (sat=" + surfHsl[1] + ")",
-                        surfHsl[1] >= 0.40f);
+
+                float minBgSat = style == ThemePaletteGenerator.Style.DARK ? 0.65f
+                        : style == ThemePaletteGenerator.Style.NEUTRAL ? 0.78f : 0.85f;
+                float minSurfSat = style == ThemePaletteGenerator.Style.DARK ? 0.75f
+                        : style == ThemePaletteGenerator.Style.NEUTRAL ? 0.85f : 0.90f;
+                assertTrue(tag + " bg must have rich jewel saturation >= " + minBgSat + " (was " + bgHsl[1] + ")",
+                        bgHsl[1] >= minBgSat);
+                assertTrue(tag + " surface must have rich jewel saturation >= " + minSurfSat + " (was " + surfHsl[1] + ")",
+                        surfHsl[1] >= minSurfSat);
+                if (seed == DUSTY_BLUE) {
+                    assertTrue(tag + " chroma boost should noticeably lift dusty seed saturation (" + seedHsl[1] + " -> " + surfHsl[1] + ")",
+                            surfHsl[1] >= seedHsl[1] + 0.35f);
+                }
             }
         }
     }
 
     @Test
     public void achromaticInputsStayNeutralAndStylesStepProgressivelyBrighter() {
-        for (int seed : new int[]{PURE_WHITE, NEAR_BLACK}) {
+        for (int seed : new int[]{PURE_WHITE, MID_GRAY, NEAR_BLACK}) {
             Map<String, Integer> dark = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.DARK);
             Map<String, Integer> neutral = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.NEUTRAL);
             Map<String, Integer> light = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.LIGHT);
 
             for (Map<String, Integer> p : new Map[]{dark, neutral, light}) {
                 float[] bgHsl = ThemePaletteGenerator.rgbToHsl(p.get("background"));
-                assertTrue("Achromatic artwork should stay neutral gray (sat=" + bgHsl[1] + ")", bgHsl[1] <= 0.02f);
+                float[] surfHsl = ThemePaletteGenerator.rgbToHsl(p.get("surface"));
+                assertTrue("Achromatic artwork bg should stay neutral gray (sat=" + bgHsl[1] + ")", bgHsl[1] <= 0.02f);
+                assertTrue("Achromatic artwork surface should stay neutral gray (sat=" + surfHsl[1] + ")", surfHsl[1] <= 0.02f);
             }
 
             double darkLum = ThemeContrast.luminance(dark.get("background"));
@@ -146,5 +160,37 @@ public class ThemePaletteGeneratorTest {
             assertTrue("Neutral must be lighter than Dark", neutralLum > darkLum);
             assertTrue("Light must be lighter than Neutral", lightLum > neutralLum);
         }
+    }
+
+    @Test
+    public void artworkExtractorPrefersVividAccentOverLargeDarkOrGrayAreas() {
+        // 88% dark obsidian/charcoal + 12% vivid crimson-red accent (like dark album art with neon/red graphic)
+        int total = 64 * 64;
+        int[] pixels = new int[total];
+        int vividCount = (int) (total * 0.12);
+        for (int i = 0; i < total; i++) {
+            pixels[i] = i < vividCount ? 0xFFE62B45 : (i % 2 == 0 ? 0xFF101012 : 0xFF2B2C2E);
+        }
+        int extracted = ArtworkColorExtractor.extract(pixels);
+        float[] hsl = ThemePaletteGenerator.rgbToHsl(extracted);
+        float targetHue = ThemePaletteGenerator.rgbToHsl(0xFFE62B45)[0];
+        assertTrue("Vivid accent hue should win over 88% dark/gray area (hue=" + hsl[0] + ")",
+                ThemePaletteGenerator.hueDistance(targetHue, hsl[0]) <= 15f);
+        assertTrue("Extracted accent should remain saturated (sat=" + hsl[1] + ")", hsl[1] >= 0.55f);
+    }
+
+    @Test
+    public void artworkExtractorIgnoresTinyColoredNoiseOnMonochromeCovers() {
+        // 99% monochrome grayscale + 1.0% bright red sticker/noise speck (< 1.5% threshold)
+        int total = 64 * 64;
+        int[] pixels = new int[total];
+        int noiseCount = (int) (total * 0.010);
+        for (int i = 0; i < total; i++) {
+            pixels[i] = i < noiseCount ? 0xFFFF1E1E : (i % 2 == 0 ? 0xFF282828 : 0xFF707070);
+        }
+        int extracted = ArtworkColorExtractor.extract(pixels);
+        float[] hsl = ThemePaletteGenerator.rgbToHsl(extracted);
+        assertTrue("Tiny <1.5% speck on monochrome cover must not falsely tint cover (sat=" + hsl[1] + ")",
+                hsl[1] <= 0.03f);
     }
 }

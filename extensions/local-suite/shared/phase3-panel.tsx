@@ -7,6 +7,7 @@ import {
   Choices,
   Field,
   Label,
+  PillGrid,
   Status,
   palette,
   useTask,
@@ -76,6 +77,8 @@ export function Phase3Panel({
   client,
   targetTrack,
   onExternalStateChange,
+  section = "all",
+  hidePeekHeading = false,
 }: {
   client: any;
   targetTrack: {
@@ -96,6 +99,8 @@ export function Phase3Panel({
     identitySource?: string;
   } | null;
   onExternalStateChange?: () => void;
+  section?: "all" | "peek" | "filters";
+  hidePeekHeading?: boolean;
 }) {
   const [tick, setTick] = useState(0);
   const [kwInput, setKwInput] = useState(() =>
@@ -209,53 +214,62 @@ export function Phase3Panel({
     : "";
   const codeBars = isTrackTarget ? spotifyCodePreviewBars(targetUri) : [];
 
-  return (
-    <View style={{ marginTop: 14 }}>
-      <Label large>Up-Next Peek (Phase 3.5)</Label>
-      <Label muted>
-        Shows a NowPlaying pill and toast before the current track finishes.
-      </Label>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
-        <Button
-          title={`Up-Next Peek: ${peekSettings.enabled ? "ON" : "OFF"}`}
-          active={peekSettings.enabled}
-          onPress={() => updatePeek({ enabled: !peekSettings.enabled })}
-        />
-        <Button
-          title={`Entry Toast: ${peekSettings.toastOnEnter ? "ON" : "OFF"}`}
-          active={peekSettings.toastOnEnter}
-          onPress={() => updatePeek({ toastOnEnter: !peekSettings.toastOnEnter })}
-        />
-      </View>
-      <Label>Lead window: {peekSettings.leadSeconds}s (range 5–30s)</Label>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
-        <Button
-          title="-5s"
-          onPress={() =>
-            updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds - 5) })
-          }
-        />
-        <Button
-          title="-1s"
-          onPress={() =>
-            updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds - 1) })
-          }
-        />
-        <Button
-          title="+1s"
-          onPress={() =>
-            updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds + 1) })
-          }
-        />
-        <Button
-          title="+5s"
-          onPress={() =>
-            updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds + 5) })
-          }
-        />
-      </View>
+  const showPeek = section === "all" || section === "peek";
+  const showFilters = section === "all" || section === "filters";
 
-      <Label large>Smart Auto-Skip &amp; Trashbin (Phase 3.6)</Label>
+  return (
+    <View style={{ marginTop: section === "peek" ? 0 : 14 }}>
+      {showPeek ? (
+        <View>
+          {!hidePeekHeading ? <Label large>Up-Next Peek</Label> : null}
+          <Label muted>
+            Shows a NowPlaying pill and toast before the current track finishes.
+          </Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+            <Button
+              title={`Up-Next Peek: ${peekSettings.enabled ? "ON" : "OFF"}`}
+              active={peekSettings.enabled}
+              onPress={() => updatePeek({ enabled: !peekSettings.enabled })}
+            />
+            <Button
+              title={`Entry Toast: ${peekSettings.toastOnEnter ? "ON" : "OFF"}`}
+              active={peekSettings.toastOnEnter}
+              onPress={() => updatePeek({ toastOnEnter: !peekSettings.toastOnEnter })}
+            />
+          </View>
+          <Label>Lead window: {peekSettings.leadSeconds}s (range 5–30s)</Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+            <Button
+              title="-5s"
+              onPress={() =>
+                updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds - 5) })
+              }
+            />
+            <Button
+              title="-1s"
+              onPress={() =>
+                updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds - 1) })
+              }
+            />
+            <Button
+              title="+1s"
+              onPress={() =>
+                updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds + 1) })
+              }
+            />
+            <Button
+              title="+5s"
+              onPress={() =>
+                updatePeek({ leadSeconds: clampLeadSeconds(peekSettings.leadSeconds + 5) })
+              }
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {showFilters ? (
+        <View>
+      <Label large>Smart Auto-Skip &amp; Trashbin</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
         <Button
           title={`Smart Auto-Skip: ${skipState.enabled ? "ON" : "OFF"}`}
@@ -303,7 +317,7 @@ export function Phase3Panel({
       ) : null}
 
       <Label muted>Skip matching track or album versions:</Label>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+      <PillGrid columns={2}>
         {KEYWORD_PRESETS.map((preset) => {
           const active = Boolean(skipState.activePresets?.[preset.id]);
           return (
@@ -317,7 +331,7 @@ export function Phase3Panel({
             />
           );
         })}
-      </View>
+      </PillGrid>
 
       <Field
         label="Custom blocked keywords (comma-separated)"
@@ -625,7 +639,7 @@ export function Phase3Panel({
         </View>
       ) : null}
 
-      <Label large>ISRC, External Services &amp; Overrides (Phase 3.7b / Item 27)</Label>
+      <Label large>ISRC, External Services &amp; Overrides</Label>
       {isTrackTarget && targetTrack ? (
         <View
           style={{
@@ -919,7 +933,7 @@ export function Phase3Panel({
         <Label muted>Select or play a track to copy clean links, inspect ISRC variants, or manage overrides.</Label>
       )}
 
-      <Label large>NowPlaying Badges &amp; Spotify Code (Phase 3.8)</Label>
+      <Label large>NowPlaying Badges &amp; Spotify Code</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
         <Button
           title={`Overlay HUD: ${badgeSettings.enabled ? "ON" : "OFF"}`}
@@ -1004,6 +1018,8 @@ export function Phase3Panel({
             title="Open Scannable PNG in Browser"
             onPress={() => openExternalSafe(codeUrl)}
           />
+        </View>
+      ) : null}
         </View>
       ) : null}
     </View>

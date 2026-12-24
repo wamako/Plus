@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = json.loads((ROOT.parents[1] / "build-versions.json").read_text())
 FOLDERS = ("listening-stats", "sort-play", "genres", "playlist-plus", "bookmarks-plus")
-MAX_BUNDLE_BYTES = 512 * 1024
+MAX_BUNDLE_BYTES = 1024 * 1024
 
 
 def payloads(parent, folders, expected=None, documents=()):

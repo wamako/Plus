@@ -201,6 +201,13 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
   };
 
   const loader = new ScriptLoader(runtime, logger);
+  const originalFetch = globalThis.fetch;
+  let unexpectedNetworkCalls = 0;
+  globalThis.fetch = async (...args) => {
+    unexpectedNetworkCalls += 1;
+    if (typeof originalFetch === "function") return originalFetch(...args);
+    throw new Error("Unexpected network fetch during preflight");
+  };
   loader.loadScript(
     path.join(root, "build/SpotifyPlus-Local-Extensions/bookmarks-plus"),
     "user",
@@ -260,6 +267,12 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
     press("Filters & Tools");
     await until(() => text(drawerTree).includes("Smart Auto-Skip & Trashbin"));
     assert.ok(text(drawerTree).includes("NowPlaying Badges & Spotify Code"));
+    assert.ok(Boolean(findBtn("▸ Song Meaning & Community Annotations · Opt-in Genius")));
+    assert.equal(unexpectedNetworkCalls, 0, "Filters & Tools mount must not make network calls");
+    press("▸ Song Meaning & Community Annotations · Opt-in Genius");
+    await until(() => Boolean(findBtn("Load song meaning")) && Boolean(findBtn("Open on Genius")));
+    assert.ok(text(drawerTree).includes("Spotify Plus Settings"));
+    assert.equal(unexpectedNetworkCalls, 0, "Expanding Song Meaning & Community Annotations must not make network calls");
     assert.ok(!text(drawerTree).includes("(Phase 3.6)"));
     assert.ok(!text(drawerTree).includes("(Phase 3.7b / Item 27)"));
     assert.ok(!text(drawerTree).includes("(Phase 3.8)"));
@@ -345,6 +358,7 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
     assert.ok((surfaces.get(overlaySurfaceId)?.ops?.length || 0) > 0, "Expected overlay React commit ops");
     assert.equal(errors.length, 0, `Unexpected runtime errors: ${JSON.stringify(errors)}`);
   } finally {
+    globalThis.fetch = originalFetch;
     ui.close("np-instance-1");
     registry.unregisterScript("com.wamako.bookmarksplus");
   }

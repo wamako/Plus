@@ -15,6 +15,20 @@ import {
   songlinkPageUrl,
 } from "../shared/links-media.mjs";
 import {
+  COMMUNITY_ANNOTATIONS_LABEL,
+  GENIUS_ATTRIBUTION,
+  buildGeniusSearchUrl,
+  clearGeniusCacheForTest,
+  findSong,
+  getGeniusCacheSize,
+  getMeaning,
+  parseCommunityAnnotations,
+  parseManualGeniusInput,
+  readGeniusBridgeStatus,
+  resetGeniusSessionStateForTest,
+  scoreGeniusHit,
+} from "../shared/genius-meaning.mjs";
+import {
   RecordingOverrideStore,
   buildIsrcReferenceLinks,
   classifyRecordingVariant,
@@ -1074,4 +1088,457 @@ test("Review: malformed MusicBrainz recording rows reject rather than establish 
     const mb = new MusicBrainz(async () => ({ recordings }), cache);
     await assert.rejects(mb.recordingByIsrc("USABC1234567"), /invalid recording|incomplete recording/i);
   }
+});
+
+test("Genius meaning: conservative title/artist matching, cover/remaster/ambiguous rejection, and confidence score", async () => {
+  resetGeniusSessionStateForTest();
+  const track = {
+    uri: trackUri(201),
+    title: "Never Gonna Give You Up",
+    artist: "Rick Astley",
+    artists: [{ name: "Rick Astley" }],
+  };
+
+  // Exact match succeeds with high confidence
+  const goodScore = scoreGeniusHit(track, {
+    type: "song",
+    result: {
+      id: 84851,
+      title: "Never Gonna Give You Up",
+      primary_artist: { name: "Rick Astley" },
+      url: "https://genius.com/Rick-astley-never-gonna-give-you-up-lyrics",
+    },
+  });
+  assert.equal(goodScore.accepted, true);
+  assert.equal(goodScore.confidence, 1);
+
+  // Featured artist stripping still matches conservatively
+  const featScore = scoreGeniusHit(
+    { title: "Starboy (feat. Daft Punk)", artist: "The Weeknd", artists: [{ name: "The Weeknd" }, { name: "Daft Punk" }] },
+    {
+      type: "song",
+      result: {
+        id: 2854695,
+        title: "Starboy",
+        primary_artist: { name: "The Weeknd" },
+        artist_names: "The Weeknd (Ft. Daft Punk)",
+        url: "https://genius.com/The-weeknd-starboy-lyrics",
+      },
+    },
+  );
+  assert.equal(featScore.accepted, true);
+  assert.ok(featScore.confidence >= 0.9);
+
+  // Wrong artist, Genius meta account, cover, and remaster mismatches are rejected
+  assert.equal(
+    scoreGeniusHit(track, {
+      type: "song",
+      result: { id: 101, title: "Never Gonna Give You Up", primary_artist: { name: "Barry White" } },
+    }).accepted,
+    false,
+  );
+  assert.equal(
+    scoreGeniusHit(track, {
+      type: "song",
+      result: { id: 102, title: "Never Gonna Give You Up", primary_artist: { name: "Genius English Translations" } },
+    }).reason,
+    "meta_artist_rejected",
+  );
+  assert.equal(
+    scoreGeniusHit(track, {
+      type: "song",
+      result: { id: 103, title: "Never Gonna Give You Up (Acoustic Cover)", primary_artist: { name: "Rick Astley" } },
+    }).reason,
+    "cover_mismatch",
+  );
+  assert.equal(
+    scoreGeniusHit(
+      { title: "Time", artist: "Pink Floyd" },
+      {
+        type: "song",
+        result: { id: 104, title: "Time (2023 Remaster)", primary_artist: { name: "Pink Floyd" } },
+      },
+    ).reason,
+    "remaster_mismatch",
+  );
+  assert.equal(
+    scoreGeniusHit(
+      { title: "Time (2011 Remaster)", artist: "Pink Floyd" },
+      {
+        type: "song",
+        result: { id: 105, title: "Time (2023 Remaster)", primary_artist: { name: "Pink Floyd" } },
+      },
+    ).reason,
+    "remaster_year_mismatch",
+  );
+
+  // Ambiguous tie between two close Genius hits is rejected rather than guessing
+  const ambiguousRes = await findSong(
+    { title: "Time", artist: "Pink Floyd" },
+    {
+      token: "test-genius-token",
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          meta: { status: 200 },
+          response: {
+            hits: [
+              { type: "song", result: { id: 501, title: "Time", primary_artist: { name: "Pink Floyd" }, url: "https://genius.com/Pink-floyd-time-lyrics" } },
+              { type: "song", result: { id: 502, title: "Time", primary_artist: { name: "Pink Floyd" }, url: "https://genius.com/Pink-floyd-time-alt-lyrics" } },
+            ],
+          },
+        }),
+      }),
+    },
+  );
+  assert.equal(ambiguousRes.ok, false);
+  assert.equal(ambiguousRes.status, "ambiguous");
+  assert.equal(ambiguousRes.reason, "ambiguous_match");
+  assert.equal(ambiguousRes.candidates.length, 2);
+  assert.ok(ambiguousRes.fallbackUrl.startsWith("https://genius.com/search?q="));
+  resetGeniusSessionStateForTest();
+});
+
+test("Genius meaning: manual song ID/URL correction, unsafe URL rejection, story + community annotation filtering & labeling", async () => {
+  resetGeniusSessionStateForTest();
+
+  // Manual parser accepts numeric ID, song URL, and Genius page URL; rejects non-HTTPS/non-Genius
+  assert.equal(parseManualGeniusInput("378195").songId, 378195);
+  assert.equal(parseManualGeniusInput("https://genius.com/songs/378195").songId, 378195);
+  assert.equal(parseManualGeniusInput("https://genius.com/Rick-astley-never-gonna-give-you-up-lyrics").kind, "page_url");
+  assert.equal(parseManualGeniusInput("javascript:alert(1)").valid, false);
+  assert.equal(parseManualGeniusInput("http://genius.com/songs/378195").valid, false);
+  assert.equal(parseManualGeniusInput("https://evil.example/songs/378195").valid, false);
+  assert.equal(parseManualGeniusInput("https://user:pass@genius.com/songs/378195").valid, false);
+
+  // Annotation filtering: drops empty bodies & votes <= -2, keeps votes >= -1, NEVER labels "verified"
+  const parsedAnns = parseCommunityAnnotations([
+    {
+      id: 1,
+      fragment: "We're no strangers to love",
+      url: "https://genius.com/1",
+      annotations: [
+        { id: 10, body: { plain: "Opening hook referencing classic pop vows." }, votes_total: 14, verified: true },
+        { id: 11, body: { plain: "   " }, votes_total: 99, verified: true },
+        { id: 12, body: { plain: "Downvoted bad take" }, votes_total: -2, verified: false },
+        { id: 13, body: { plain: "Strongly downvoted take" }, votes_total: -7, verified: true },
+        { id: 14, body: { plain: "Borderline note kept at -1" }, votes_total: -1, verified: false },
+      ],
+    },
+  ]);
+  assert.equal(parsedAnns.annotationsLabel, COMMUNITY_ANNOTATIONS_LABEL);
+  assert.equal(parsedAnns.annotations.length, 2);
+  assert.equal(parsedAnns.filteredCount, 3);
+  assert.deepEqual(parsedAnns.annotations.map((a) => a.id), ["10", "14"]);
+  for (const ann of parsedAnns.annotations) {
+    assert.equal(ann.label, "Community annotations");
+    assert.equal("verified" in ann, false);
+    assert.equal(/verified/i.test(JSON.stringify(ann)), false);
+  }
+  assert.equal(/verified/i.test(GENIUS_ATTRIBUTION), false);
+
+  // Manual song ID bypasses /search and calls /songs/{id}?text_format=plain and /referents?song_id={id}&text_format=plain
+  const requestedUrls = [];
+  const fakeFetch = async (url, init) => {
+    requestedUrls.push(url);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers.Authorization, "Bearer test-tok");
+    if (url.includes("/songs/378195?text_format=plain")) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          meta: { status: 200 },
+          response: {
+            song: {
+              id: 378195,
+              title: "Time",
+              primary_artist: { name: "Pink Floyd" },
+              url: "https://genius.com/Pink-floyd-time-lyrics",
+              description: { plain: "Written about the passage of time and mortality." },
+            },
+          },
+        }),
+      };
+    }
+    if (url.includes("/referents?song_id=378195&text_format=plain")) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          meta: { status: 200 },
+          response: {
+            referents: [
+              {
+                id: 901,
+                fragment: "Ticking away the moments",
+                annotations: [
+                  { id: 9001, body: { plain: "Intro clocks were recorded in an antique shop." }, votes_total: 42, verified: true },
+                  { id: 9002, body: { plain: "Spam note" }, votes_total: -3, verified: false },
+                ],
+              },
+            ],
+          },
+        }),
+      };
+    }
+    throw new Error(`Unexpected Genius URL: ${url}`);
+  };
+
+  const meaning = await getMeaning(
+    { title: "Time (2011 Remaster)", artist: "Pink Floyd" },
+    { token: "test-tok", manualUrl: "https://genius.com/songs/378195", fetchImpl: fakeFetch },
+  );
+  assert.equal(meaning.ok, true);
+  assert.equal(meaning.matchSource, "manual");
+  assert.equal(meaning.confidence, 1);
+  assert.equal(meaning.story, "Written about the passage of time and mortality.");
+  assert.equal(meaning.annotationsLabel, "Community annotations");
+  assert.equal(meaning.annotations.length, 1);
+  assert.equal(meaning.filteredAnnotationCount, 1);
+  assert.equal(requestedUrls.some((u) => u.includes("/search")), false);
+  assert.equal(requestedUrls.length, 2);
+  assert.equal(/verified/i.test(JSON.stringify(meaning)), false);
+
+  // Manual page URL resolves via /search matching exact path
+  let searchHitCalled = false;
+  const pageRes = await findSong(
+    { title: "Different Title", artist: "Someone" },
+    {
+      token: "test-tok",
+      manualUrl: "https://genius.com/Pink-floyd-time-lyrics",
+      fetchImpl: async (url) => {
+        if (url.includes("/search?q=")) {
+          searchHitCalled = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({
+              meta: { status: 200 },
+              response: {
+                hits: [
+                  {
+                    type: "song",
+                    result: {
+                      id: 378195,
+                      title: "Time",
+                      primary_artist: { name: "Pink Floyd" },
+                      path: "/Pink-floyd-time-lyrics",
+                      url: "https://genius.com/Pink-floyd-time-lyrics",
+                    },
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    },
+  );
+  assert.equal(searchHitCalled, true);
+  assert.equal(pageRes.ok, true);
+  assert.equal(pageRes.song.id, 378195);
+  assert.equal(pageRes.matchSource, "manual");
+  resetGeniusSessionStateForTest();
+});
+
+test("Genius meaning: missing-token, bridge status helper, 429 cooldown, offline, and malformed JSON fall back cleanly to Genius URL", async () => {
+  resetGeniusSessionStateForTest();
+  const track = { title: "Everlong", artist: "Foo Fighters" };
+  const expectedSearchUrl = buildGeniusSearchUrl(track);
+  assert.equal(expectedSearchUrl, "https://genius.com/search?q=Everlong%20Foo%20Fighters");
+
+  // Bridge helper gracefully degrades when absent or throwing
+  assert.deepEqual(await readGeniusBridgeStatus(null), { available: false, enabled: false, hasToken: false });
+  assert.deepEqual(
+    await readGeniusBridgeStatus({ Genius: { getConfig: async () => { throw new Error("NoSuchMethod"); } } }),
+    { available: false, enabled: false, hasToken: false },
+  );
+  const bridgeStatus = await readGeniusBridgeStatus({
+    Genius: { getConfig: async () => ({ enabled: true, hasToken: true, token: "secret-should-not-leak" }) },
+  });
+  assert.deepEqual(bridgeStatus, { available: true, enabled: true, hasToken: true });
+  assert.equal("token" in bridgeStatus, false);
+
+  // Missing token / unconfigured -> zero network calls, fallback URL returned
+  let calls = 0;
+  const unconfigured = await getMeaning(track, {
+    token: "",
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("Should not fetch without token");
+    },
+  });
+  assert.equal(unconfigured.ok, false);
+  assert.equal(unconfigured.status, "unconfigured");
+  assert.equal(unconfigured.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 0);
+
+  // Disabled via bridge -> zero network calls
+  const disabled = await getMeaning(track, {
+    api: { Genius: { getConfig: async () => ({ enabled: false, hasToken: true, token: "tok" }) } },
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("Should not fetch when disabled");
+    },
+  });
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.status, "disabled");
+  assert.equal(disabled.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 0);
+
+  // 429 triggers session cooldown and blocks follow-up network calls until retry-after elapses
+  let now = 100_000;
+  const rateLimited = await getMeaning(track, {
+    token: "tok",
+    clock: () => now,
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: (h) => (h.toLowerCase() === "retry-after" ? "25" : null) },
+      };
+    },
+  });
+  assert.equal(rateLimited.ok, false);
+  assert.equal(rateLimited.status, "rate_limited");
+  assert.equal(rateLimited.retryAfterSeconds, 25);
+  assert.equal(rateLimited.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 1);
+
+  now += 5000;
+  const duringCooldown = await getMeaning(track, {
+    token: "tok",
+    clock: () => now,
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("Should not call network during cooldown");
+    },
+  });
+  assert.equal(duringCooldown.ok, false);
+  assert.equal(duringCooldown.status, "rate_limited");
+  assert.equal(duringCooldown.retryAfterSeconds, 20);
+  assert.equal(duringCooldown.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 1);
+
+  // After cooldown expires, malformed JSON falls back cleanly to Genius URL and sets transient cooldown
+  now += 30_000;
+  const malformed = await getMeaning(track, {
+    token: "tok",
+    clock: () => now,
+    transientCooldownMs: 10_000,
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => {
+          throw new SyntaxError("Unexpected token <");
+        },
+      };
+    },
+  });
+  assert.equal(malformed.ok, false);
+  assert.equal(malformed.status, "malformed_response");
+  assert.equal(malformed.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 2);
+
+  // Offline / network throw after transient cooldown expires falls back cleanly
+  now += 15_000;
+  const offline = await getMeaning(track, {
+    token: "tok",
+    clock: () => now,
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("ENOTFOUND");
+    },
+  });
+  assert.equal(offline.ok, false);
+  assert.equal(offline.status, "offline");
+  assert.equal(offline.fallbackUrl, expectedSearchUrl);
+  assert.equal(calls, 3);
+  resetGeniusSessionStateForTest();
+});
+
+test("Genius meaning: bounded in-memory LRU cache stays <= 64 entries and evicts least-recently-used", async () => {
+  resetGeniusSessionStateForTest();
+  let fetchCalls = 0;
+  let now = 500_000;
+  const mockFetch = async (url) => {
+    fetchCalls += 1;
+    const songMatch = /\/songs\/(\d+)/.exec(url);
+    if (songMatch) {
+      const idNum = Number(songMatch[1]);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          meta: { status: 200 },
+          response: {
+            song: {
+              id: idNum,
+              title: `Song ${idNum}`,
+              primary_artist: { name: "Artist" },
+              url: `https://genius.com/songs/${idNum}`,
+              description: { plain: idNum === 1 ? "?" : `Story for ${idNum}` },
+            },
+          },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => ({ meta: { status: 200 }, response: { referents: [] } }),
+    };
+  };
+
+  // Fill 70 distinct songs even with maxCacheEntries > 64 requested -> hard-capped at 64
+  for (let i = 1; i <= 70; i++) {
+    now += 10;
+    const res = await getMeaning(
+      { songId: i, title: `Song ${i}`, artist: "Artist" },
+      { token: "tok", clock: () => now, maxCacheEntries: 200, fetchImpl: mockFetch },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.fromCache, false);
+    if (i === 1) assert.equal(res.story, ""); // Genius "?" placeholder stripped
+  }
+  assert.equal(getGeniusCacheSize(), 64);
+
+  // Song 70 should be cached (0 network calls); Song 1 was evicted
+  const callsBeforeCachedRead = fetchCalls;
+  const cached70 = await getMeaning(
+    { songId: 70, title: "Song 70", artist: "Artist" },
+    { token: "tok", clock: () => now + 10, fetchImpl: mockFetch },
+  );
+  assert.equal(cached70.fromCache, true);
+  assert.equal(fetchCalls, callsBeforeCachedRead);
+
+  // LRU refresh test with maxCacheEntries = 2
+  clearGeniusCacheForTest();
+  await getMeaning({ songId: 1001 }, { token: "tok", clock: () => now, maxCacheEntries: 2, fetchImpl: mockFetch });
+  await getMeaning({ songId: 1002 }, { token: "tok", clock: () => now + 1, maxCacheEntries: 2, fetchImpl: mockFetch });
+  // Touch 1001 to make it most recently used
+  const hit1001 = await getMeaning({ songId: 1001 }, { token: "tok", clock: () => now + 2, maxCacheEntries: 2, fetchImpl: mockFetch });
+  assert.equal(hit1001.fromCache, true);
+  // Insert 1003 -> should evict 1002, keeping 1001 and 1003
+  await getMeaning({ songId: 1003 }, { token: "tok", clock: () => now + 3, maxCacheEntries: 2, fetchImpl: mockFetch });
+  assert.equal(getGeniusCacheSize(), 2);
+  const stillCached1001 = await getMeaning({ songId: 1001 }, { token: "tok", clock: () => now + 4, maxCacheEntries: 2, fetchImpl: mockFetch });
+  assert.equal(stillCached1001.fromCache, true);
+  const evicted1002 = await getMeaning({ songId: 1002 }, { token: "tok", clock: () => now + 5, maxCacheEntries: 2, fetchImpl: mockFetch });
+  assert.equal(evicted1002.fromCache, false);
+
+  resetGeniusSessionStateForTest();
 });

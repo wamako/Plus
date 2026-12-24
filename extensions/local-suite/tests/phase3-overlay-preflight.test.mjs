@@ -674,3 +674,218 @@ test("Mounted cross-extension discovery prefs: Queue & Bookmarks+ artist exclusi
   assert.equal(registry.eventHandlers.size, 0);
   assert.deepEqual(errors, []);
 });
+
+test("Queue & Bookmarks+ actions: Refresh queue fallback, Jump to bookmark seek, Update resume + Jump to resume, and Open episode URI", async () => {
+  const storage = new Map();
+  const navigations = [];
+  const toasts = [];
+  const seeks = [];
+  const errors = [];
+  const EPISODE_URI = "spotify:episode:1234567890123456789012";
+
+  const activeTrack = {
+    uri: TRACK_A,
+    title: "Never Gonna Give You Up",
+    artist: "Rick Astley",
+    artists: [{ name: "Rick Astley" }],
+    album: { title: "Whenever You Need Somebody", date: "1987-11-16" },
+    durationMs: 213000,
+  };
+  const activeState = {
+    trackUri: TRACK_A,
+    contextUri: "spotify:album:6N9PS4PsX1X2T2X3X4X5X6",
+    isPlaying: true,
+    isPaused: false,
+    positionMs: 12000,
+  };
+  let queueItems = [];
+
+  storage.set("com.wamako.suite:@suite/bookmarks-v1", [
+    {
+      schemaVersion: 2,
+      id: "bm-track-a",
+      uri: TRACK_A,
+      title: "Never Gonna Give You Up",
+      artist: "Rick Astley",
+      positionMs: 2000,
+      note: "Intro hit",
+      folder: "",
+      tags: [],
+      resumePositionMs: null,
+      lastResumedAt: null,
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    {
+      schemaVersion: 2,
+      id: "bm-ep-1",
+      uri: EPISODE_URI,
+      title: "Episode One",
+      artist: "Podcast",
+      positionMs: 15000,
+      note: "Topic start",
+      folder: "",
+      tags: [],
+      resumePositionMs: null,
+      lastResumedAt: null,
+      createdAt: 900,
+      updatedAt: 900,
+    },
+  ]);
+
+  const resolveStoreKey = (scriptId, key) =>
+    scriptId.startsWith("com.wamako.") && String(key).startsWith("@suite/")
+      ? `com.wamako.suite:${key}`
+      : `${scriptId}:${key}`;
+
+  const logger = {
+    child() { return this; },
+    info() {},
+    warn() {},
+    error(...args) { errors.push(args); },
+  };
+  const registry = new ScriptRegistry(logger, (...args) => errors.push(args));
+  const ui = new UITargetRegistry({
+    async request(op) {
+      if (op === "ui.inspect") {
+        return { name: "nowPlaying.page", available: true, operations: ["replace", "overlay"], instances: 0, conflicts: [] };
+      }
+      return {};
+    },
+    registerSurface() {},
+    unregisterSurface() {},
+    report(_owner, err) { errors.push(["ui.report", err]); },
+  });
+
+  const runtime = {
+    registry,
+    getHostVersion: () => "9.2.0-test",
+    verifyInstalledExtensionIntegrity: () => "unverified",
+    ui,
+    platformData: { clientVersion: "9.2.0.2053", osName: "Android", osVersion: "17", sdkVersion: 37 },
+    session: { accessToken: "test-token" },
+    storageGet: (s, k) => {
+      const sk = resolveStoreKey(s, k);
+      return storage.has(sk) ? structuredClone(storage.get(sk)) : null;
+    },
+    storageSet: (s, k, v) => storage.set(resolveStoreKey(s, k), structuredClone(v)),
+    storageRemove: (s, k) => storage.delete(resolveStoreKey(s, k)),
+    registerSideDrawer() {},
+    registerContextMenu() {},
+    createWorkletContext: () => true,
+    createAnimationAdapter: () => ({}),
+    disposeWorkletContext() {},
+    unregisterScript: (s) => registry.unregisterScript(s),
+    logScript(_s, level, args) { if (level === "error") errors.push(args); },
+    callApiSync(op, args) {
+      if (op === "player.state") return activeState;
+      if (op === "player.currentTrack") return activeTrack;
+      if (op === "player.progress") return activeState.positionMs;
+      if (op === "player.seek") {
+        seeks.push(args?.positionMs);
+        activeState.positionMs = args?.positionMs ?? 0;
+        return null;
+      }
+      if (op === "upNext.get") return { current: { uri: TRACK_A }, next: [] };
+      if (op === "queue.get") return { current: { uri: TRACK_A }, next: queueItems };
+      if (op === "clipboard.write") return null;
+      throw new Error(`Unexpected sync API: ${op}`);
+    },
+    async requestApi(op) {
+      if (op === "library.list") return { items: [], total: 0 };
+      throw new Error(`Unexpected async API: ${op}`);
+    },
+    getTrack: async () => activeTrack,
+    getCurrentTrack: () => activeTrack,
+    getProgress: () => activeState.positionMs,
+    closeSurface: (s) => { registry.unmountSurface(s, "sideDrawer"); return true; },
+    navigate(uri, target) { navigations.push({ uri, target }); return true; },
+    sendCommand() {},
+    toast(msg) { toasts.push(String(msg)); },
+    navigateBack() {},
+  };
+
+  const loader = new ScriptLoader(runtime, logger);
+  loader.loadScript(
+    path.join(root, "build/SpotifyPlus-Local-Extensions/bookmarks-plus"),
+    "user",
+  );
+
+  try {
+    const drawerEntry = [...registry.sideDrawerItems.values()][0];
+    let drawerTree;
+    setCommitListener("sideDrawer", () => {
+      drawerTree = [...registry.mountedSurfaces.values()].find((s) => s.surfaceId === "sideDrawer")?.root.getTree();
+    });
+    registry.emitSideDrawerPress(drawerEntry.scriptId, drawerEntry.id);
+
+    const readTree = () => {
+      drawerTree = [...registry.mountedSurfaces.values()].find((s) => s.surfaceId === "sideDrawer")?.root.getTree();
+      return drawerTree;
+    };
+    const until = async (pred, label) => {
+      for (let i = 0; i < 200; i++) {
+        readTree();
+        if (pred()) {
+          await delay();
+          readTree();
+          return;
+        }
+        await delay();
+      }
+      assert.fail(`Timed out waiting for ${label} (text: ${text(drawerTree).slice(0, 400)})`);
+    };
+    const findBtn = (label) =>
+      nodes(readTree()).find((n) => n.props?.onPress?.id && text(n) === label);
+    const press = (label) => {
+      const b = findBtn(label);
+      assert.ok(b, `Missing button: ${label}`);
+      dispatchReactEvent(b.props.onPress.id, { surfaceId: "sideDrawer" });
+    };
+
+    await until(() => Boolean(findBtn("Refresh queue summary")), "Queue tab mount");
+
+    // 1. Refresh queue summary falls back to Queue.get when UpNext.get is empty and prints timestamp
+    queueItems = [{ uri: TRACK_B, durationMs: 180000 }];
+    press("Refresh queue summary");
+    await until(
+      () => text(drawerTree).includes("Queue refreshed at") && text(drawerTree).includes("2 tracks via queue"),
+      "queue refresh confirmation with queue fallback",
+    );
+
+    // 2. Jump to bookmark seeks player to exact integer positionMs and shows feedback
+    press("Bookmarks");
+    await until(() => Boolean(findBtn("Jump to bookmark")), "Bookmarks tab");
+    press("Jump to bookmark");
+    await until(() => text(drawerTree).includes("Jumped to bookmark (2s)"), "seek feedback");
+    assert.deepEqual(seeks, [2000]);
+
+    // 3. Update resume reads fresh live playback position (84000ms), renders Resume + Jump to resume
+    activeState.positionMs = 84000;
+    press("Update resume");
+    await until(
+      () =>
+        text(drawerTree).includes("Saved resume at 1m 24s") &&
+        text(drawerTree).includes("Resume: 1m 24s") &&
+        Boolean(findBtn("Jump to resume")),
+      "resume saved and rendered",
+    );
+    const saved = storage.get("com.wamako.suite:@suite/bookmarks-v1").find((b) => b.id === "bm-track-a");
+    assert.equal(saved.resumePositionMs, 84000);
+
+    activeState.positionMs = 1000;
+    press("Jump to resume");
+    await until(() => text(drawerTree).includes("Jumped to resume (1m 24s)"), "jump to resume feedback");
+    assert.equal(seeks.at(-1), 84000);
+
+    // 4. Open track in Spotify handles non-current spotify:episode: URI cleanly
+    press("○ Show all saved bookmarks across tracks");
+    await until(() => Boolean(findBtn("Open track in Spotify")), "episode Open track button");
+    press("Open track in Spotify");
+    await until(() => navigations.some((n) => n.uri === EPISODE_URI && n.target === "spotify"), "episode navigation");
+    assert.ok(toasts.some((t) => t.includes("Opened Episode One in Spotify")));
+    assert.deepEqual(errors, []);
+  } finally {
+    registry.unregisterScript("com.wamako.bookmarksplus");
+  }
+});

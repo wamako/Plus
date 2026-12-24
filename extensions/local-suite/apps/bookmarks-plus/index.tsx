@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { TextInput, View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient } from "../../shared/data.mjs";
-import { formatDuration, spotifyUri } from "../../shared/model.mjs";
+import { formatDuration } from "../../shared/model.mjs";
 import {
   RatingsStore,
   BookmarksStore,
@@ -116,20 +116,136 @@ function safeRead<T>(fn: () => T, fallback: T): T {
   }
 }
 
+function safeToast(message: string) {
+  try {
+    S.toast?.(message);
+  } catch {
+    // Ignore toast unavailability in non-UI or test sandboxes.
+  }
+}
+
+function formatClockSeconds(epochMs: number): string {
+  const d = new Date(epochMs);
+  if (Number.isNaN(d.getTime())) return "";
+  return [
+    String(d.getHours()).padStart(2, "0"),
+    String(d.getMinutes()).padStart(2, "0"),
+    String(d.getSeconds()).padStart(2, "0"),
+  ].join(":");
+}
+
+function normalizeOpenableSpotifyUri(input: string): string {
+  let value = String(input ?? "").trim();
+  if (!value) throw new Error("Missing Spotify URI.");
+  if (value.startsWith("https://open.spotify.com/")) {
+    const url = new URL(value);
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts[0]?.startsWith("intl-")) parts.shift();
+    if (parts.length !== 2) throw new Error("Invalid Spotify link.");
+    value = `spotify:${parts[0]}:${parts[1]}`;
+  }
+  const match =
+    /^spotify:(track|episode|show|album|artist|playlist):([A-Za-z0-9]{22})$/.exec(
+      value,
+    );
+  if (!match) {
+    throw new Error("Unsupported or invalid Spotify URI.");
+  }
+  return value;
+}
+
+function readLivePositionMs(
+  fallbackState?: any,
+): { positionMs: number | null; error?: string } {
+  let error = "";
+  try {
+    const raw = S.Player.getProgress();
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+      return { positionMs: Math.floor(raw) };
+    }
+  } catch (e: any) {
+    error = e?.message || String(e);
+  }
+  try {
+    const state = fallbackState ?? S.Player.getState();
+    const pos = Number(state?.positionMs);
+    if (Number.isFinite(pos) && pos >= 0) {
+      return { positionMs: Math.floor(pos) };
+    }
+  } catch (e: any) {
+    if (!error) error = e?.message || String(e);
+  }
+  return {
+    positionMs: null,
+    error: error || "Live playback position unavailable.",
+  };
+}
+
 function readPlayerSnapshot() {
-  const state = safeRead(() => S.Player.getState(), null);
-  const current = safeRead(() => S.Player.getCurrentTrack(), null);
-  const rawPos = safeRead(() => S.Player.getProgress(), -1);
-  const pos =
-    typeof rawPos === "number" && Number.isFinite(rawPos) && rawPos >= 0
-      ? rawPos
-      : Math.max(0, Number((state as any)?.positionMs) || 0);
+  const errors: string[] = [];
+  let state: any = null;
+  try {
+    state = S.Player.getState();
+  } catch (e: any) {
+    errors.push(`player.state: ${e?.message || "unavailable"}`);
+  }
+  let current: any = null;
+  try {
+    current = S.Player.getCurrentTrack();
+  } catch (e: any) {
+    errors.push(`player.currentTrack: ${e?.message || "unavailable"}`);
+  }
+  const livePos = readLivePositionMs(state);
+  const pos = livePos.positionMs ?? 0;
+
   const apiAny = S as any;
-  const upNext = safeRead(
-    () => (apiAny.UpNext?.get ? apiAny.UpNext.get() : S.Queue.get()),
-    null,
-  );
-  return { state, current, pos, upNext };
+  let upNextSnap: any = null;
+  let queueSnap: any = null;
+  if (typeof apiAny.UpNext?.get === "function") {
+    try {
+      upNextSnap = apiAny.UpNext.get();
+    } catch (e: any) {
+      errors.push(`upNext.get: ${e?.message || "unavailable"}`);
+    }
+  }
+  if (typeof S.Queue?.get === "function") {
+    try {
+      queueSnap = S.Queue.get();
+    } catch (e: any) {
+      errors.push(`queue.get: ${e?.message || "unavailable"}`);
+    }
+  }
+
+  const upNextItems = Array.isArray(upNextSnap?.next) ? upNextSnap.next : [];
+  const queueItems = Array.isArray(queueSnap?.next) ? queueSnap.next : [];
+  let upNext: any = null;
+  let queueSource: "upNext" | "queue" | "none" = "none";
+  if (upNextItems.length > 0) {
+    upNext = {
+      ...upNextSnap,
+      current: upNextSnap.current || queueSnap?.current || null,
+    };
+    queueSource = "upNext";
+  } else if (queueItems.length > 0) {
+    upNext = {
+      ...queueSnap,
+      current: queueSnap.current || upNextSnap?.current || null,
+    };
+    queueSource = "queue";
+  } else if (upNextSnap || queueSnap) {
+    upNext = upNextSnap || queueSnap;
+    queueSource = upNextSnap ? "upNext" : "queue";
+  }
+
+  return {
+    state,
+    current,
+    pos,
+    upNext,
+    queueSource,
+    nowMs: Date.now(),
+    errors,
+  };
 }
 
 function readStoredAccountKey() {
@@ -161,6 +277,8 @@ function App() {
   const [bmImportText, setBmImportText] = useState("");
   const [bmImportPreview, setBmImportPreview] = useState<any>(null);
   const [bmStatus, setBmStatus] = useState("");
+  const [cardStatus, setCardStatus] = useState<{ id: string; message: string } | null>(null);
+  const [queueStatus, setQueueStatus] = useState("");
   const [showAllBookmarks, setShowAllBookmarks] = useState(false);
   const [bookmarkTick, setBookmarkTick] = useState(0);
   const [ratingTick, setRatingTick] = useState(0);
@@ -190,6 +308,141 @@ function App() {
 
   function refreshSnapshot() {
     setSnap(readPlayerSnapshot());
+  }
+
+  function handleRefreshQueue() {
+    const next = readPlayerSnapshot();
+    setSnap(next);
+    const ts = formatClockSeconds(next.nowMs);
+    const curTrack = next.current || next.upNext?.current || null;
+    const summary = computeQueueSummary({
+      upNext: next.upNext,
+      playerState: next.state ? { ...next.state, positionMs: next.pos } : null,
+      currentTrack: curTrack?.uri
+        ? {
+            uri: curTrack.uri,
+            durationMs: curTrack.durationMs || resolvedTrack?.durationMs || 0,
+          }
+        : null,
+      extraDurations,
+      nowMs: next.nowMs,
+    });
+    let message: string;
+    if (next.errors.length > 0 && summary.totalCount === 0) {
+      message = `Queue refresh error at ${ts}: ${next.errors.join("; ")}`;
+    } else if (summary.totalCount === 0) {
+      message = `Queue refreshed at ${ts} — host returned no active queue.`;
+    } else {
+      message = `Queue refreshed at ${ts} (${summary.totalCount} tracks via ${next.queueSource === "none" ? "player" : next.queueSource}).`;
+    }
+    setQueueStatus(message);
+    safeToast(message);
+  }
+
+  function reportBookmarkAction(id: string, message: string) {
+    setBmStatus(message);
+    setCardStatus({ id, message });
+    safeToast(message);
+  }
+
+  function readLiveCurrentUri(): string {
+    const liveState = safeRead(() => S.Player.getState(), null);
+    if (liveState?.trackUri) return liveState.trackUri;
+    const liveTrack = safeRead(() => S.Player.getCurrentTrack(), null);
+    if (liveTrack?.uri) return liveTrack.uri;
+    return currentUri;
+  }
+
+  function handleSeekBookmark(bm: any, positionMs: number, label: string) {
+    const targetPos = Math.max(0, Math.floor(Number(positionMs) || 0));
+    try {
+      S.Player.seek(targetPos);
+      const next = readPlayerSnapshot();
+      setSnap({ ...next, pos: targetPos });
+      reportBookmarkAction(bm.id, `Jumped to ${label} (${formatDuration(targetPos)}).`);
+    } catch (e: any) {
+      reportBookmarkAction(
+        bm.id,
+        `Could not seek: ${e?.message || "host seek failed"}`,
+      );
+    }
+  }
+
+  function handleUpdateResume(bm: any) {
+    const live = readLivePositionMs();
+    if (live.positionMs == null) {
+      reportBookmarkAction(
+        bm.id,
+        `Could not save resume: ${live.error || "playback position unavailable"}`,
+      );
+      return;
+    }
+    try {
+      bookmarksStore.recordResume(bm.id, live.positionMs);
+      setBookmarkTick((n) => n + 1);
+      setSnap((prev) => ({ ...prev, pos: live.positionMs!, nowMs: Date.now() }));
+      reportBookmarkAction(bm.id, `Saved resume at ${formatDuration(live.positionMs)}.`);
+    } catch (e: any) {
+      reportBookmarkAction(
+        bm.id,
+        `Could not save resume: ${e?.message || "storage error"}`,
+      );
+    }
+  }
+
+  function handleOpenBookmarkUri(bm: any) {
+    let targetUri: string;
+    try {
+      targetUri = normalizeOpenableSpotifyUri(bm.uri);
+    } catch (e: any) {
+      reportBookmarkAction(
+        bm.id,
+        `Could not open URI: ${e?.message || "invalid Spotify URI"}`,
+      );
+      return;
+    }
+    try {
+      S.Platform.Storage.set("selected-uri", targetUri);
+    } catch {
+      // Selection persistence is best-effort.
+    }
+    setSelectedUri(targetUri);
+
+    const attempts: string[] = [];
+    let opened = false;
+    try {
+      const res = S.Navigation.openSpotify(targetUri);
+      if (res !== false) opened = true;
+      else attempts.push("openSpotify returned false");
+    } catch (e: any) {
+      attempts.push(`openSpotify: ${e?.message || "failed"}`);
+    }
+    if (!opened && typeof S.Navigation?.open === "function") {
+      try {
+        const res = S.Navigation.open(targetUri, { target: "spotify" });
+        if (res !== false) opened = true;
+        else attempts.push("Navigation.open returned false");
+      } catch (e: any) {
+        attempts.push(`Navigation.open: ${e?.message || "failed"}`);
+      }
+    }
+    if (!opened && typeof (S as any).openUri === "function") {
+      try {
+        (S as any).openUri(targetUri);
+        opened = true;
+      } catch (e: any) {
+        attempts.push(`openUri: ${e?.message || "failed"}`);
+      }
+    }
+
+    if (opened) {
+      reportBookmarkAction(bm.id, `Opened ${bm.title || targetUri} in Spotify.`);
+    } else {
+      reportBookmarkAction(
+        bm.id,
+        `Could not open in Spotify: ${attempts.join("; ") || "host navigation unavailable"}`,
+      );
+    }
   }
 
   useEffect(() => {
@@ -305,7 +558,7 @@ function App() {
             ? { uri: resolvedTrack.uri, durationMs: resolvedTrack.durationMs || 0 }
             : null,
         extraDurations,
-        nowMs: Date.now(),
+        nowMs: snap.nowMs,
       }),
     [snap, currentTrack, currentUri, resolvedTrack, extraDurations],
   );
@@ -550,8 +803,9 @@ function App() {
       <Button
         title="Refresh queue summary"
         disabled={queueTask.busy}
-        onPress={refreshSnapshot}
+        onPress={handleRefreshQueue}
       />
+      {queueStatus ? <Label muted>{queueStatus}</Label> : null}
       {queueSummary.missingDurationCount > 0 ? (
         <Button
           title="Resolve missing queue durations"
@@ -786,32 +1040,48 @@ function App() {
               {bm.title}
               {bm.tags?.length ? ` · ${bm.tags.map((t: string) => `#${t}`).join(" ")}` : ""}
             </Label>
+            {bm.resumePositionMs != null ? (
+              <Label muted>Resume: {formatDuration(bm.resumePositionMs)}</Label>
+            ) : null}
+            {cardStatus?.id === bm.id ? (
+              <Label muted>{cardStatus?.message}</Label>
+            ) : null}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Button
                 title={bm.uri === currentUri ? "Jump to bookmark" : "Open track in Spotify"}
                 onPress={() => {
-                  if (bm.uri === currentUri) S.Player.seek(bm.positionMs);
-                  else {
-                    S.Platform.Storage.set("selected-uri", bm.uri);
-                    setSelectedUri(bm.uri);
-                    S.Navigation.openSpotify(spotifyUri(bm.uri));
+                  const liveUri = readLiveCurrentUri();
+                  if (bm.uri === liveUri) {
+                    handleSeekBookmark(bm, bm.positionMs, "bookmark");
+                  } else {
+                    handleOpenBookmarkUri(bm);
                   }
                 }}
               />
+              {bm.resumePositionMs != null ? (
+                <Button
+                  title="Jump to resume"
+                  onPress={() => {
+                    const liveUri = readLiveCurrentUri();
+                    if (bm.uri === liveUri) {
+                      handleSeekBookmark(bm, bm.resumePositionMs, "resume");
+                    } else {
+                      handleOpenBookmarkUri(bm);
+                    }
+                  }}
+                />
+              ) : null}
               {bm.uri === currentUri ? (
                 <Button
                   title="Update resume"
-                  onPress={() => {
-                    bookmarksStore.recordResume(bm.id, Math.max(0, S.Player.getProgress()));
-                    setBookmarkTick((n) => n + 1);
-                    setBmStatus("Updated resume position.");
-                  }}
+                  onPress={() => handleUpdateResume(bm)}
                 />
               ) : null}
               <Button
                 title="Delete bookmark"
                 onPress={() => {
                   bookmarksStore.remove(bm.id);
+                  if (cardStatus?.id === bm.id) setCardStatus(null);
                   setBookmarkTick((n) => n + 1);
                 }}
               />

@@ -3,135 +3,441 @@ package com.lenerd46.spotifyplus.hooks;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
+import android.text.TextUtils;
+import android.view.View;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 import com.google.gson.JsonObject;
+import com.lenerd46.spotifyplus.R;
+import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.SpotifyTrack;
-import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import okhttp3.HttpUrl;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
 
-/** On-demand reads of Genius's public web endpoints, independently of lyrics provider preferences. */
+/**
+ * Native Song Meaning & Community Annotations sheet for Beautiful Lyrics.
+ *
+ * <p>Uses {@link GeniusMeaningClient} with the user's opt-in preference and encrypted Client
+ * Access Token from {@link ExternalLyricsCredentialStore}. Cancels in-flight requests cleanly
+ * on track change or sheet dismissal, provides manual Genius song ID/URL correction, enforces
+ * strict "Community annotations" labeling (never "verified"), and always offers an
+ * "Open on Genius" webpage fallback link.</p>
+ */
 final class GeniusLyrics {
-    private static final HttpUrl BASE = HttpUrl.get("https://genius.com/api/");
-    private static final OkHttpClient CLIENT = new OkHttpClient.Builder().followRedirects(false)
-            .callTimeout(4, TimeUnit.SECONDS).build();
     private static final java.util.concurrent.Executor WORKER = new java.util.concurrent.ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2));
-    private static long retryAfter;
+            1, 1, 0, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(4));
+
+    private static final java.util.concurrent.atomic.AtomicInteger probes =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     private GeniusLyrics() {}
 
     static GeniusDialogSession show(Activity activity, SpotifyTrack track, BooleanSupplier current) {
-        return show(activity, track, current, null);
+        return show(activity, track, current, null, null);
+    }
+
+    static GeniusDialogSession show(Activity activity, SpotifyTrack track, BooleanSupplier current, String focusLine) {
+        return show(activity, track, current, null, focusLine);
     }
 
     static GeniusDialogSession show(Activity activity, SpotifyTrack track, BooleanSupplier current,
                                     GeniusDialogSession.DebugTeardown debugTeardown) {
+        return show(activity, track, current, debugTeardown, null);
+    }
+
+    private static GeniusDialogSession show(Activity activity, SpotifyTrack track, BooleanSupplier current,
+                                            GeniusDialogSession.DebugTeardown debugTeardown, String focusLine) {
         GeniusDialogSession session = new GeniusDialogSession(() -> current.getAsBoolean()
                 && !activity.isFinishing() && !activity.isDestroyed());
         if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) session.debugTeardown = debugTeardown;
-        show(activity, track, session);
+        showInternal(activity, track, session, 0, null, focusLine);
         return session;
     }
-
-    private static void show(Activity activity, SpotifyTrack track, GeniusDialogSession current) {
-        show(activity, track, current, 0, null);
-    }
-
-    private static final java.util.concurrent.atomic.AtomicInteger probes = new java.util.concurrent.atomic.AtomicInteger();
 
     static GeniusDialogSession probe(Activity activity, SpotifyTrack track, BooleanSupplier owner, Runnable teardown) {
         if (!com.lenerd46.spotifyplus.BuildConfig.DEBUG) throw new IllegalStateException();
         GeniusDialogSession session = new GeniusDialogSession(() -> owner.getAsBoolean()
                 && !activity.isFinishing() && !activity.isDestroyed());
-        show(activity, track, session, probes.incrementAndGet(), teardown);
+        showInternal(activity, track, session, probes.incrementAndGet(), teardown, null);
         return session;
     }
 
-    private static void show(Activity activity, SpotifyTrack track, GeniusDialogSession current, int probe, Runnable teardown) {
-        var prefs = activity.getSharedPreferences("SpotifyPlus", Activity.MODE_PRIVATE);
-        String key = "lyrics_genius_song_" + track.uri;
-        Runnable load = () -> {
-            if (!current.getAsBoolean() || activity.isFinishing() || activity.isDestroyed()) return;
-            long override = prefs.getLong(key, 0);
-            AlertDialog progress = present(current, new AlertDialog.Builder(activity)
-                    .setTitle("Genius song story").setMessage("Loading story and community annotations…")
-                    .setNegativeButton("Cancel", null));
-            try {
-                WORKER.execute(() -> {
-                    Story story = null;
-                    String error = "No unique title and artist match. You can choose the Genius song manually.";
-                    try {
-                        long id = override != 0 ? override : exactSong(get(BASE.newBuilder().addPathSegments("search/song")
-                                .addQueryParameter("q", track.title + " " + track.artist).build()), track.title, track.artist);
-                        if (id != 0 && progressActive(progress, current)) story = load(id);
-                    } catch (IOException | RuntimeException unavailable) {
-                        error = "Genius is temporarily unavailable. Try again or open Genius in your browser.";
-                    }
-                    Story result = story;
-                    String message = error;
-                    Runnable deliver = () -> {
-                        if (probe != 0) android.util.Log.i("PlusLyricsQA", "lookup=" + probe
-                                + " delivery current=" + current.getAsBoolean() + " showing=" + progress.isShowing());
-                        if (!progress.isShowing()) return;
-                        progress.dismiss();
-                        if (!current.getAsBoolean() || activity.isFinishing()) return;
-                        present(current, "Story", new AlertDialog.Builder(activity).setTitle("Song story and annotations · Genius")
-                                .setMessage(result == null ? message : result.text())
-                                .setNegativeButton("Close", null)
-                                .setNeutralButton("Find another song", (dialog, which) -> searchSongs(activity, track, key, current))
-                                .setPositiveButton("Open Genius", (dialog, which) -> {
-                                    if (current.getAsBoolean()) open(activity, result == null
-                                            ? Uri.parse("https://genius.com/search").buildUpon()
-                                            .appendQueryParameter("q", track.title + " " + track.artist).build()
-                                            : Uri.parse("https://genius.com/songs/" + result.id()));
-                                }));
-                    };
-                    activity.runOnUiThread(() -> {
-                        if (probe == 0) {
-                            deliver.run();
-                            return;
+    private static void showInternal(
+            Activity activity,
+            SpotifyTrack track,
+            GeniusDialogSession session,
+            int probe,
+            Runnable teardown,
+            String focusLine
+    ) {
+        if (activity == null || track == null || !session.getAsBoolean()) return;
+        SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Activity.MODE_PRIVATE);
+        ExternalLyricsCredentialStore.SHARED.ensurePrivateDirectory(activity);
+        SharedPreferences authPrefs = ExternalLyricsCredentialStore.authPrefs(activity);
+
+        boolean enabled = GeniusMeaningClient.isEnabled(prefs);
+        boolean hasToken = ExternalLyricsCredentialStore.SHARED.hasGeniusToken(authPrefs);
+        String savedOverride = GeniusMeaningClient.getManualOverride(prefs, track.uri);
+        String fallbackUrl = GeniusMeaningClient.buildGeniusSearchUrl(track);
+
+        if (!enabled) {
+            present(session, "Story", new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(References.getString(R.string.ui_lyrics_genius_sheet_title))
+                    .setMessage(References.getString(R.string.ui_lyrics_genius_disclosure)
+                            + "\n\nGenius lookups are currently disabled in Spotify Plus Settings → Beautiful Lyrics."
+                            + (hasToken ? "" : "\n\nAdd a Genius Client Access Token in Spotify Plus Settings, or open this song on Genius directly."))
+                    .setNeutralButton(References.getString(R.string.ui_lyrics_genius_open_web), (d, w) -> {
+                        if (session.getAsBoolean()) openUrl(activity, fallbackUrl);
+                    })
+                    .setPositiveButton("Enable & load", (d, w) -> {
+                        if (!session.getAsBoolean()) return;
+                        prefs.edit().putBoolean(GeniusMeaningClient.PREF_ENABLED, true).apply();
+                        if (ExternalLyricsCredentialStore.SHARED.hasGeniusToken(authPrefs)) {
+                            loadMeaningAsync(activity, track, session, savedOverride, false, probe, teardown, focusLine);
+                        } else {
+                            presentSheet(activity, track, session,
+                                    GeniusMeaningClient.SHARED.getMeaning(track,
+                                            GeniusMeaningClient.Options.builder()
+                                                    .enabled(true)
+                                                    .token("")
+                                                    .manualInput(savedOverride)
+                                                    .cancelHandle(session.cancelHandle())
+                                                    .build()),
+                                    savedOverride, focusLine);
                         }
-                        android.util.Log.i("PlusLyricsQA", "lookup=" + probe + " ready story=" + (result != null));
-                        if (!progressActive(progress, current)) return;
-                        progress.setMessage(teardown == null ? "Result held for 15 seconds. Switch tracks now."
-                                : "Closing lyrics with this dialog open…");
-                        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-                        if (teardown != null) main.postDelayed(() -> {
-                            if (!progressActive(progress, current)) return;
+                    })
+                    .setNegativeButton("Close", null));
+            return;
+        }
+
+        if (!hasToken) {
+            GeniusMeaningClient.MeaningResult unconfigured = GeniusMeaningClient.SHARED.getMeaning(
+                    track,
+                    GeniusMeaningClient.Options.builder()
+                            .enabled(true)
+                            .token("")
+                            .manualInput(savedOverride)
+                            .cancelHandle(session.cancelHandle())
+                            .build());
+            presentSheet(activity, track, session, unconfigured, savedOverride, focusLine);
+            return;
+        }
+
+        loadMeaningAsync(activity, track, session, savedOverride, false, probe, teardown, focusLine);
+    }
+
+    private static void loadMeaningAsync(
+            Activity activity,
+            SpotifyTrack track,
+            GeniusDialogSession session,
+            String manualOverride,
+            boolean forceRefresh,
+            int probe,
+            Runnable teardown,
+            String focusLine
+    ) {
+        if (!session.getAsBoolean() || activity.isFinishing() || activity.isDestroyed()) return;
+
+        AlertDialog progress = present(session, "", new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(References.getString(R.string.ui_lyrics_genius_sheet_title))
+                .setMessage("Loading song story and community annotations…")
+                .setNegativeButton("Cancel", (d, w) -> session.close()));
+
+        progress.setOnCancelListener(d -> session.close());
+
+        try {
+            WORKER.execute(() -> {
+                if (!session.getAsBoolean()) return;
+                GeniusMeaningClient.Options opts = GeniusMeaningClient.optionsFromContext(
+                        activity, manualOverride, forceRefresh, session.cancelHandle());
+                GeniusMeaningClient.MeaningResult result = GeniusMeaningClient.SHARED.getMeaning(track, opts);
+
+                Runnable deliver = () -> {
+                    if (probe != 0) {
+                        android.util.Log.i("PlusLyricsQA", "lookup=" + probe
+                                + " delivery current=" + session.getAsBoolean()
+                                + " showing=" + progress.isShowing());
+                    }
+                    if (!progress.isShowing()) return;
+                    progress.dismiss();
+                    if (!session.getAsBoolean() || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (result.status() == GeniusMeaningClient.Status.CANCELLED) return;
+                    presentSheet(activity, track, session, result, manualOverride, focusLine);
+                };
+
+                activity.runOnUiThread(() -> {
+                    if (probe == 0) {
+                        deliver.run();
+                        return;
+                    }
+                    android.util.Log.i("PlusLyricsQA", "lookup=" + probe + " ready ok=" + result.ok());
+                    if (!progressActive(progress, session)) return;
+                    progress.setMessage(teardown == null
+                            ? "Result held for 15 seconds. Switch tracks now."
+                            : "Closing lyrics with this dialog open…");
+                    android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+                    if (teardown != null) {
+                        main.postDelayed(() -> {
+                            if (!progressActive(progress, session)) return;
                             teardown.run();
                             android.util.Log.i("PlusLyricsQA", "lookup=" + probe + " teardown showing=" + progress.isShowing());
                         }, 1500);
-                        main.postDelayed(deliver, teardown == null ? 15000 : 3500);
-                    });
+                    }
+                    main.postDelayed(deliver, teardown == null ? 15000 : 3500);
                 });
-            } catch (java.util.concurrent.RejectedExecutionException busy) {
-                progress.dismiss();
-                Toast.makeText(activity, "Genius is busy. Try again shortly.", Toast.LENGTH_SHORT).show();
-            }
-        };
-        if (prefs.getBoolean("lyrics_genius_enabled", false)) {
-            load.run();
-            return;
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            progress.dismiss();
+            Toast.makeText(activity, "Genius is busy. Try again shortly.", Toast.LENGTH_SHORT).show();
         }
-        present(current, new AlertDialog.Builder(activity).setTitle("Enable Genius lookups?")
-                .setMessage("Opening Song story sends this song’s title and artist, or a manually chosen Genius song ID, to Genius.")
-                .setPositiveButton("Enable and load", (dialog, which) -> {
-                    if (!current.getAsBoolean()) return;
-                    prefs.edit().putBoolean("lyrics_genius_enabled", true).apply();
-                    load.run();
-                }).setNegativeButton("Cancel", null));
     }
 
-    private static AlertDialog present(GeniusDialogSession session, AlertDialog.Builder builder) {
-        return present(session, "", builder);
+    private static void presentSheet(
+            Activity activity,
+            SpotifyTrack track,
+            GeniusDialogSession session,
+            GeniusMeaningClient.MeaningResult result,
+            String activeOverride,
+            String focusLine
+    ) {
+        if (!session.getAsBoolean() || activity.isFinishing() || activity.isDestroyed()) return;
+        SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Activity.MODE_PRIVATE);
+        float density = activity.getResources().getDisplayMetrics().density;
+        int pad = Math.round(18f * density);
+        int gap = Math.round(10f * density);
+        int smallGap = Math.round(6f * density);
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, gap, pad, pad);
+        scroll.addView(root);
+
+        // Track & match header
+        String displayTitle = result.song() != null && !result.song().title().isEmpty()
+                ? result.song().title()
+                : (track.title == null ? "" : track.title);
+        String displayArtist = result.song() != null && !result.song().primaryArtist().isEmpty()
+                ? result.song().primaryArtist()
+                : (track.artist == null ? "" : track.artist);
+        TextView heading = makeText(activity, displayTitle, 17f, true, Color.WHITE);
+        root.addView(heading);
+
+        StringBuilder meta = new StringBuilder(displayArtist);
+        if (result.ok()) {
+            if ("manual".equals(result.matchSource())) {
+                meta.append(" · Manual Genius override");
+            } else {
+                meta.append(" · Match confidence ").append(Math.round(result.confidence() * 100)).append("%");
+            }
+            if (result.fromCache()) meta.append(" · Cached");
+        }
+        TextView sub = makeText(activity, meta.toString(), 13f, false, 0xCCFFFFFF);
+        sub.setPadding(0, smallGap / 2, 0, gap);
+        root.addView(sub);
+
+        if (focusLine != null && !focusLine.isBlank()) {
+            TextView focusView = makeText(activity, "Selected lyric: “" + focusLine.trim() + "”", 13f, true, 0xFFE6F4EA);
+            focusView.setPadding(0, 0, 0, gap);
+            root.addView(focusView);
+        }
+
+        if (result.ok()) {
+            // Song Story
+            TextView storyHeader = makeText(activity, "Song Story", 15f, true, Color.WHITE);
+            storyHeader.setPadding(0, smallGap, 0, smallGap / 2);
+            root.addView(storyHeader);
+
+            String storyBody = result.story().isEmpty()
+                    ? "No song story available on Genius for this track."
+                    : result.story();
+            TextView storyView = makeText(activity, storyBody, 14f, false, 0xE6FFFFFF);
+            storyView.setPadding(0, 0, 0, gap);
+            root.addView(storyView);
+
+            // Community Annotations (strictly labeled "Community annotations", never "verified")
+            List<GeniusMeaningClient.Annotation> anns = orderAnnotationsForFocusLine(result.annotations(), focusLine);
+            TextView annHeader = makeText(activity,
+                    GeniusMeaningClient.COMMUNITY_ANNOTATIONS_LABEL + " (" + anns.size() + ")",
+                    15f, true, Color.WHITE);
+            annHeader.setPadding(0, smallGap, 0, smallGap);
+            root.addView(annHeader);
+
+            if (anns.isEmpty()) {
+                TextView emptyAnn = makeText(activity,
+                        "No community annotations available for this track.", 13f, false, 0xB8FFFFFF);
+                emptyAnn.setPadding(0, 0, 0, gap);
+                root.addView(emptyAnn);
+            } else {
+                for (GeniusMeaningClient.Annotation ann : anns) {
+                    LinearLayout card = new LinearLayout(activity);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setBackgroundColor(0x1FFFFFFF);
+                    card.setPadding(gap, gap, gap, gap);
+                    LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    cardLp.bottomMargin = smallGap;
+                    if (!ann.fragment().isEmpty()) {
+                        TextView frag = makeText(activity, "“" + ann.fragment() + "”", 13f, true, Color.WHITE);
+                        frag.setPadding(0, 0, 0, smallGap / 2);
+                        card.addView(frag);
+                    }
+                    TextView body = makeText(activity, ann.body(), 13f, false, 0xE6FFFFFF);
+                    card.addView(body);
+
+                    StringBuilder footer = new StringBuilder(GeniusMeaningClient.COMMUNITY_ANNOTATIONS_LABEL);
+                    footer.append(" · Votes: ").append(ann.votes());
+                    if (!ann.authors().isEmpty()) {
+                        footer.append(" · ").append(TextUtils.join(", ", ann.authors()));
+                    }
+                    TextView annMeta = makeText(activity, footer.toString(), 11.5f, false, 0xA8FFFFFF);
+                    annMeta.setPadding(0, smallGap / 2, 0, 0);
+                    card.addView(annMeta);
+                    root.addView(card, cardLp);
+                }
+            }
+
+            if (!result.message().isEmpty()) {
+                TextView notice = makeText(activity, result.message(), 12.5f, false, 0xCCFFFFFF);
+                notice.setPadding(0, smallGap / 2, 0, gap);
+                root.addView(notice);
+            }
+        } else {
+            TextView errView = makeText(activity, result.message(), 14f, false, 0xE6FFFFFF);
+            errView.setPadding(0, smallGap, 0, gap);
+            root.addView(errView);
+
+            if (!result.candidates().isEmpty()) {
+                TextView candHeader = makeText(activity,
+                        "Candidate Genius IDs (paste below to override):", 13f, true, Color.WHITE);
+                candHeader.setPadding(0, smallGap / 2, 0, smallGap / 2);
+                root.addView(candHeader);
+                for (GeniusMeaningClient.MatchCandidate cand : result.candidates()) {
+                    TextView row = makeText(activity,
+                            "#" + cand.id() + " · " + cand.title() + " — " + cand.primaryArtist(),
+                            12.5f, false, 0xCCFFFFFF);
+                    row.setPadding(0, 0, 0, smallGap / 2);
+                    root.addView(row);
+                }
+            }
+        }
+
+        // Manual Genius song ID / URL correction section
+        TextView overrideLabel = makeText(activity,
+                "Manual Genius song ID or https://genius.com/ URL", 13f, true, Color.WHITE);
+        overrideLabel.setPadding(0, gap, 0, smallGap / 2);
+        root.addView(overrideLabel);
+
+        EditText overrideInput = new EditText(activity);
+        overrideInput.setSingleLine(true);
+        overrideInput.setHint("e.g. 378195 or https://genius.com/songs/378195");
+        overrideInput.setTextColor(Color.WHITE);
+        overrideInput.setHintTextColor(0x88FFFFFF);
+        if (activeOverride != null && !activeOverride.isEmpty()) {
+            overrideInput.setText(activeOverride);
+        }
+        root.addView(overrideInput);
+
+        LinearLayout overrideActions = new LinearLayout(activity);
+        overrideActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button applyOverrideBtn = new Button(activity);
+        applyOverrideBtn.setAllCaps(false);
+        applyOverrideBtn.setText("Apply match");
+        overrideActions.addView(applyOverrideBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button resetOverrideBtn = new Button(activity);
+        resetOverrideBtn.setAllCaps(false);
+        resetOverrideBtn.setText("Auto match");
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        resetLp.setMarginStart(smallGap);
+        overrideActions.addView(resetOverrideBtn, resetLp);
+        root.addView(overrideActions);
+
+        // Attribution footer
+        TextView attribution = makeText(activity,
+                result.attribution().isEmpty() ? GeniusMeaningClient.ATTRIBUTION : result.attribution(),
+                12f, false, 0xA8FFFFFF);
+        attribution.setPadding(0, gap, 0, 0);
+        root.addView(attribution);
+
+        String fallbackUrl = result.fallbackUrl().isEmpty()
+                ? GeniusMeaningClient.buildGeniusSearchUrl(track)
+                : result.fallbackUrl();
+
+        AlertDialog dialog = present(session, "Story",
+                new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(References.getString(R.string.ui_lyrics_genius_sheet_title))
+                        .setView(scroll)
+                        .setPositiveButton(References.getString(R.string.ui_lyrics_genius_open_web), (d, w) -> {
+                            if (session.getAsBoolean()) openUrl(activity, fallbackUrl);
+                        })
+                        .setNegativeButton("Close", (d, w) -> session.close()));
+
+        applyOverrideBtn.setOnClickListener(v -> {
+            if (!session.getAsBoolean()) { dialog.dismiss(); return; }
+            String raw = String.valueOf(overrideInput.getText()).trim();
+            GeniusMeaningClient.ManualInput parsed = GeniusMeaningClient.parseManualInput(raw);
+            if (!parsed.valid()) {
+                overrideInput.setError(parsed.error());
+                return;
+            }
+            GeniusMeaningClient.setManualOverride(prefs, track.uri, raw);
+            dialog.dismiss();
+            loadMeaningAsync(activity, track, session, raw, true, 0, null, focusLine);
+        });
+
+        resetOverrideBtn.setOnClickListener(v -> {
+            if (!session.getAsBoolean()) { dialog.dismiss(); return; }
+            GeniusMeaningClient.clearManualOverride(prefs, track.uri);
+            dialog.dismiss();
+            loadMeaningAsync(activity, track, session, "", true, 0, null, focusLine);
+        });
+    }
+
+    private static List<GeniusMeaningClient.Annotation> orderAnnotationsForFocusLine(
+            List<GeniusMeaningClient.Annotation> annotations,
+            String focusLine
+    ) {
+        if (annotations == null || annotations.isEmpty() || focusLine == null || focusLine.isBlank()) {
+            return annotations == null ? List.of() : annotations;
+        }
+        String needle = focusLine.trim().toLowerCase(Locale.ROOT);
+        java.util.List<GeniusMeaningClient.Annotation> matched = new java.util.ArrayList<>();
+        java.util.List<GeniusMeaningClient.Annotation> rest = new java.util.ArrayList<>();
+        for (GeniusMeaningClient.Annotation ann : annotations) {
+            String frag = ann.fragment().toLowerCase(Locale.ROOT);
+            if (!frag.isEmpty() && (frag.contains(needle) || needle.contains(frag))) {
+                matched.add(ann);
+            } else {
+                rest.add(ann);
+            }
+        }
+        if (matched.isEmpty()) return annotations;
+        matched.addAll(rest);
+        return matched;
+    }
+
+    private static TextView makeText(Activity activity, String text, float sp, boolean bold, int color) {
+        TextView tv = new TextView(activity);
+        tv.setText(text);
+        tv.setTextSize(sp);
+        tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
     }
 
     private static AlertDialog present(GeniusDialogSession session, String stage, AlertDialog.Builder builder) {
@@ -160,93 +466,17 @@ final class GeniusLyrics {
         return dialog.isShowing() && current.getAsBoolean();
     }
 
-    private static void searchSongs(Activity activity, SpotifyTrack track, String key, GeniusDialogSession current) {
-        EditText query = new EditText(activity);
-        query.setSingleLine(true);
-        query.setText(track.title + " " + track.artist);
-        present(current, "Search", new AlertDialog.Builder(activity).setTitle("Search Genius")
-                .setMessage("Search by title and artist, then choose the matching song.")
-                .setView(query).setNegativeButton("Cancel", null)
-                .setNeutralButton("Enter song ID", (d, w) -> chooseSong(activity, key, current))
-                .setPositiveButton("Search", (d, w) -> {
-                    String text = query.getText().toString().strip();
-                    if (text.isEmpty() || !current.getAsBoolean()) return;
-                    try {
-                        WORKER.execute(() -> {
-                            java.util.List<Long> ids = new java.util.ArrayList<>();
-                            java.util.List<String> labels = new java.util.ArrayList<>();
-                            try {
-                                JsonObject response = get(BASE.newBuilder().addPathSegments("search/song")
-                                        .addQueryParameter("q", text).build());
-                                for (var section : WordTimedLyrics.array(response.get("sections"))) {
-                                    var group = WordTimedLyrics.object(section);
-                                    if (group == null) continue;
-                                    for (var hit : WordTimedLyrics.array(group.get("hits"))) {
-                                        var row = WordTimedLyrics.object(hit);
-                                        var song = row == null ? null : WordTimedLyrics.object(row.get("result"));
-                                        long id = song == null ? 0 : songId(song, "id");
-                                        String label = WordTimedLyrics.string(song, "full_title");
-                                        if (id > 0 && !label.isBlank() && !ids.contains(id) && ids.size() < 20) {
-                                            ids.add(id); labels.add(label);
-                                        }
-                                    }
-                                }
-                            } catch (IOException | RuntimeException ignored) { }
-                            activity.runOnUiThread(() -> {
-                                if (!current.getAsBoolean() || activity.isFinishing() || activity.isDestroyed()) return;
-                                if (ids.isEmpty()) {
-                                    Toast.makeText(activity, "No results or Genius is unavailable. Try again.", Toast.LENGTH_LONG).show();
-                                    return;
-                                }
-                                present(current, new AlertDialog.Builder(activity).setTitle("Choose a Genius song")
-                                        .setItems(labels.toArray(new String[0]), (dialog, which) -> {
-                                            if (!current.getAsBoolean()) return;
-                                            activity.getSharedPreferences("SpotifyPlus", Activity.MODE_PRIVATE)
-                                                    .edit().putLong(key, ids.get(which)).apply();
-                                            show(activity, track, current);
-                                        }).setNegativeButton("Cancel", null));
-                            });
-                        });
-                    } catch (java.util.concurrent.RejectedExecutionException busy) {
-                        Toast.makeText(activity, "Genius is busy. Try again shortly.", Toast.LENGTH_SHORT).show();
-                    }
-                }));
-    }
-
-    private static void chooseSong(Activity activity, String key, GeniusDialogSession current) {
-        var prefs = activity.getSharedPreferences("SpotifyPlus", Activity.MODE_PRIVATE);
-        EditText field = new EditText(activity);
-        field.setHint("Numeric Genius song ID");
-        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        long existing = prefs.getLong(key, 0);
-        if (existing > 0) field.setText(Long.toString(existing));
-        AlertDialog dialog = present(current, "Override", new AlertDialog.Builder(activity).setTitle("Genius song override")
-                .setMessage("Choose an ID from Genius, then reopen Song story to review the match.")
-                .setView(field).setNegativeButton("Cancel", null)
-                .setNeutralButton("Use automatic match", (d, w) -> {
-                    if (current.getAsBoolean()) prefs.edit().remove(key).apply();
-                }).setPositiveButton("Save", null));
-        if (!dialog.isShowing()) return;
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (!current.getAsBoolean()) { dialog.dismiss(); return; }
-            try {
-                long id = Long.parseLong(field.getText().toString().strip());
-                if (id <= 0 || id > Integer.MAX_VALUE) throw new IllegalArgumentException();
-                prefs.edit().putLong(key, id).apply();
-                dialog.dismiss();
-            } catch (IllegalArgumentException invalid) {
-                field.setError("Enter a valid Genius song ID");
-            }
-        });
-    }
-
-    private static void open(Activity activity, Uri uri) {
-        try { activity.startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
-        catch (android.content.ActivityNotFoundException missing) {
+    private static void openUrl(Activity activity, String rawUrl) {
+        String safe = GeniusMeaningClient.sanitizeGeniusUrl(rawUrl);
+        if (safe.isEmpty()) safe = GeniusMeaningClient.WEB_BASE_URL + "/";
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safe)));
+        } catch (android.content.ActivityNotFoundException missing) {
             Toast.makeText(activity, "No browser available", Toast.LENGTH_SHORT).show();
         }
     }
 
+    // Legacy helpers retained for existing Phase5LyricsTest compatibility.
     static long exactSong(JsonObject response, String title, String artist) {
         long match = 0;
         if (title == null || artist == null || title.isBlank() || artist.isBlank()) return 0;
@@ -267,28 +497,6 @@ final class GeniusLyrics {
             }
         }
         return match;
-    }
-
-    private static Story load(long id) throws IOException {
-        var response = get(BASE.newBuilder().addPathSegment("songs").addPathSegment(Long.toString(id))
-                .addQueryParameter("text_format", "plain").build());
-        var song = WordTimedLyrics.object(response.get("song"));
-        if (song == null || songId(song, "id") != id) throw new IOException("Song mismatch");
-        String title = WordTimedLyrics.string(song, "full_title");
-        String story = plain(song, "description", 2000);
-        StringBuilder text = new StringBuilder(title).append("\n\n").append(story.isEmpty() || "?".equals(story)
-                ? "Genius has no story for this song." : story);
-        try {
-            var referents = get(BASE.newBuilder().addPathSegment("referents").addQueryParameter("song_id", Long.toString(id))
-                    .addQueryParameter("text_format", "plain").addQueryParameter("per_page", "50").build());
-            var notes = annotations(referents, id);
-            if (notes.isEmpty()) text.append("\n\nGenius has no matching community annotations.");
-            notes.entrySet().stream().limit(12).forEach(note -> text.append("\n\n").append(note.getKey())
-                    .append("\n").append(note.getValue().text()));
-        } catch (IOException | RuntimeException unavailable) {
-            text.append("\n\nCommunity annotations are temporarily unavailable.");
-        }
-        return new Story(id, text.toString());
     }
 
     static Map<String, Annotation> annotations(JsonObject response, long id) {
@@ -322,19 +530,5 @@ final class GeniusLyrics {
         return text.length() > max ? text.substring(0, max) + "…" : text;
     }
 
-    private static JsonObject get(HttpUrl url) throws IOException {
-        if (android.os.SystemClock.elapsedRealtime() < retryAfter) throw new IOException("Rate limited");
-        Request request = new Request.Builder().url(url).header("User-Agent", "Spotify Plus Lyrics").build();
-        try (var response = CLIENT.newCall(request).execute()) {
-            if (response.code() == 429) retryAfter = android.os.SystemClock.elapsedRealtime() + 60_000;
-            if (!response.isSuccessful()) throw new IOException("Genius unavailable");
-            var document = WordTimedLyrics.readJson(response);
-            var payload = document == null ? null : WordTimedLyrics.object(document.get("response"));
-            if (payload == null) throw new IOException("Missing response");
-            return payload;
-        }
-    }
-
     record Annotation(int votes, String text) {}
-    private record Story(long id, String text) {}
 }

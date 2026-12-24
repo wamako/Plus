@@ -261,6 +261,15 @@ export async function readGeniusBridgeStatus(api = null, options = {}) {
       raw = await api.Internal.getGeniusStatus();
     } else if (typeof api.Internal?.geniusStatus === "function") {
       raw = await api.Internal.geniusStatus();
+    } else if (typeof api.Platform?.Storage?.get === "function") {
+      const stored = await api.Platform.Storage.get(
+        includeToken ? "@genius/config" : "@genius/status",
+      );
+      if (typeof stored === "string" && stored.trim().startsWith("{")) {
+        raw = JSON.parse(stored);
+      } else if (stored && typeof stored === "object") {
+        raw = stored;
+      }
     } else {
       return fallback;
     }

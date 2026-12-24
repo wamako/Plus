@@ -8,6 +8,7 @@ import java.util.function.BooleanSupplier;
 final class GeniusDialogSession implements BooleanSupplier {
     private final BooleanSupplier current;
     private final List<Runnable> dialogs = new ArrayList<>();
+    private final GeniusMeaningClient.CancelHandle cancelHandle = new GeniusMeaningClient.CancelHandle();
     private volatile boolean closed;
     DebugTeardown debugTeardown;
 
@@ -15,7 +16,9 @@ final class GeniusDialogSession implements BooleanSupplier {
 
     GeniusDialogSession(BooleanSupplier current) { this.current = current; }
 
-    @Override public boolean getAsBoolean() { return !closed && current.getAsBoolean(); }
+    GeniusMeaningClient.CancelHandle cancelHandle() { return cancelHandle; }
+
+    @Override public boolean getAsBoolean() { return !closed && !cancelHandle.isCancelled() && current.getAsBoolean(); }
 
     void track(Runnable dismiss) {
         if (getAsBoolean()) dialogs.add(dismiss);
@@ -25,11 +28,15 @@ final class GeniusDialogSession implements BooleanSupplier {
     void forget(Runnable dismiss) { dialogs.remove(dismiss); }
 
     // A player callback may see B while the UI is still displaying A.
-    // Invalidate immediately, leaving Android dialog dismissal to the UI thread.
-    void invalidate() { closed = true; }
+    // Invalidate immediately, cancelling any in-flight Genius HTTP call and leaving Android dialog dismissal to the UI thread.
+    void invalidate() {
+        closed = true;
+        cancelHandle.cancel();
+    }
 
     void close() {
         closed = true;
+        cancelHandle.cancel();
         List<Runnable> pending = new ArrayList<>(dialogs);
         dialogs.clear();
         for (Runnable dismiss : pending) dismiss.run();

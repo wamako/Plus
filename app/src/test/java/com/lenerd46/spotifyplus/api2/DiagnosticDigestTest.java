@@ -22,6 +22,20 @@ public class DiagnosticDigestTest {
         assertTrue(result.contains("[REDACTED_EMAIL]"));
     }
 
+    @Test public void redactsGeniusTokenPatternsInLogsJsonAndUrls() {
+        String result = DiagnosticDigest.redact(
+                "genius_client_access_token=g_tok_111 genius_token=\"g_tok_222\" {\"geniusToken\":\"g_tok_333\",\"accessToken\":\"g_tok_444\"} https://api.genius.com/search?q=humble&access_token=g_tok_555&text_format=plain Authorization: Bearer g_tok_666");
+
+        assertFalse(result, result.contains("g_tok_111"));
+        assertFalse(result, result.contains("g_tok_222"));
+        assertFalse(result, result.contains("g_tok_333"));
+        assertFalse(result, result.contains("g_tok_444"));
+        assertFalse(result, result.contains("g_tok_555"));
+        assertFalse(result, result.contains("g_tok_666"));
+        assertTrue(result, result.contains("text_format=plain"));
+        assertTrue(result, result.contains("[REDACTED]"));
+    }
+
     @Test public void collapsesRepeatsAndDropsRoutinePollingButKeepsFailures() {
         String result = DiagnosticDigest.digest(List.of(
                 "state/queue polling every 15 seconds",

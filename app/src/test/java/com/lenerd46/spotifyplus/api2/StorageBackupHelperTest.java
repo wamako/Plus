@@ -12,7 +12,11 @@ public class StorageBackupHelperTest {
         assertFalse(StorageBackupHelper.isAllowedBackupPrefName(store, Set.of(store)));
         assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_external_auth_mode"));
         assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_external_endpoint"));
+        assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_genius_token"));
+        assertTrue(StorageBackupHelper.localProviderKey("SpotifyPlus", "genius_client_access_token"));
         assertFalse(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_lrclib_enabled"));
+        assertFalse(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_genius_enabled"));
+        assertFalse(StorageBackupHelper.localProviderKey("SpotifyPlus", "lyrics_genius_line_long_press_enabled"));
     }
 
     @Test

@@ -182,13 +182,13 @@ public class ThemeHook extends SpotifyHook {
     public static boolean ownsAnimatedSurface(View view) { return usesAnimatedBackground() && animatedBackground.owns(view); }
     public static boolean usesAnimatedBackground() { return themeEnabled && animatedBackgroundEnabled && !appearance().amoled(); }
     private static int textColor() {
-        int value = usesAnimatedBackground() ? AnimatedThemePalette.TEXT : themeEnabled ? TEXT : 0xffffffff;
+        int value = themeEnabled ? TEXT : (usesAnimatedBackground() ? AnimatedThemePalette.TEXT : 0xffffffff);
         if (appearance().highContrast() || appearance().amoled()) return 0xffffffff;
         if (appearance().reducedTransparency()) return ThemeContrast.ensure(value,effectiveBase(),ThemeContrast.bestText(effectiveBase()),4.5);
         return value;
     }
     private static int subduedColor() {
-        int value = usesAnimatedBackground() ? AnimatedThemePalette.SUBDUED : themeEnabled ? TEXT_SUBDUED : 0xffb3b3b3;
+        int value = themeEnabled ? TEXT_SUBDUED : (usesAnimatedBackground() ? AnimatedThemePalette.SUBDUED : 0xffb3b3b3);
         return appearance().highContrast() ? 0xffd4d4d8 : appearance().amoled() ? 0xffb3b3b3 : value;
     }
     private static int amoledTintedSurface(int themeSlot, float tintAmount, int fallbackGray) {
@@ -201,35 +201,45 @@ public class ThemeHook extends SpotifyHook {
         }
         return blended;
     }
+    private static int animatedOrSolid(int themeSlot, int fallback) {
+        if (usesAnimatedBackground()) {
+            int tinted = AnimatedThemePalette.tintedSurface(themeSlot, autoThemeStyle, appearance().reducedTransparency());
+            return appearance().highContrast() ? appearance().surface(themeSlot) : tinted;
+        }
+        return appearance().surface(themeEnabled ? themeSlot : fallback);
+    }
     private static int surfaceColor() {
         if (appearance().amoled()) return amoledTintedSurface(SURFACE, 0.58f, appearance().highContrast() ? 0xff121214 : 0xff0c0c0e);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.SURFACE : themeEnabled ? SURFACE : 0xff1f1f1f);
+        return animatedOrSolid(SURFACE, 0xff1f1f1f);
     }
     private static int surfaceHighlight() {
         if (appearance().amoled()) return amoledTintedSurface(SURFACE_HIGHLIGHT, 0.65f, 0xff171719);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(SURFACE_HIGHLIGHT,0xff2a2a2a));
+        return animatedOrSolid(themeColor(SURFACE_HIGHLIGHT, 0xff2a2a2a), 0xff2a2a2a);
     }
     private static int surfacePress() {
         if (appearance().amoled()) return amoledTintedSurface(SURFACE_PRESS, 0.45f, 0xff08080a);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(SURFACE_PRESS,0xff191919));
+        return animatedOrSolid(themeColor(SURFACE_PRESS, 0xff191919), 0xff191919);
     }
     private static int tintedColor() {
         if (appearance().amoled()) return amoledTintedSurface(TINTED, 0.60f, 0xff101012);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.TINTED : themeColor(TINTED,0x1affffff));
+        return animatedOrSolid(themeColor(TINTED, 0x1affffff), 0x1affffff);
     }
     private static int tintedHighlight() {
         if (appearance().amoled()) return amoledTintedSurface(TINTED_HIGHLIGHT, 0.68f, 0xff18181a);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(TINTED_HIGHLIGHT,0x24ffffff));
+        return animatedOrSolid(themeColor(TINTED_HIGHLIGHT, 0x24ffffff), 0x24ffffff);
     }
     private static int tintedPress() {
         if (appearance().amoled()) return amoledTintedSurface(TINTED_PRESS, 0.50f, 0xff202022);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(TINTED_PRESS,0x36ffffff));
+        return animatedOrSolid(themeColor(TINTED_PRESS, 0x36ffffff), 0x36ffffff);
     }
     private static int backgroundHighlight() {
         if (appearance().amoled()) return amoledTintedSurface(BACKGROUND_HIGHLIGHT, 0.45f, 0xff050507);
-        return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.HIGHLIGHT : themeColor(BACKGROUND_HIGHLIGHT,0xff1f1f1f));
+        return animatedOrSolid(themeColor(BACKGROUND_HIGHLIGHT, 0xff1f1f1f), 0xff1f1f1f);
     }
-    private static int backgroundPress() { if (appearance().amoled()) return 0xff030305; return appearance().surface(usesAnimatedBackground() ? AnimatedThemePalette.PRESS : themeColor(BACKGROUND_PRESS,0xff000000)); }
+    private static int backgroundPress() {
+        if (appearance().amoled()) return 0xff030305;
+        return animatedOrSolid(themeColor(BACKGROUND_PRESS, 0xff000000), 0xff000000);
+    }
     private static int accentColor() {
         int accent=themeColor(ACCENT,0xff1ed760);
         if(appearance().highContrast()) return appearance().highContrastAccent(accent,effectiveBase());
@@ -239,13 +249,20 @@ public class ThemeHook extends SpotifyHook {
     /** Shared palette for Plus-owned settings surfaces, using the active custom/automatic theme. */
     public static int[] settingsPalette() {
         var profile = appearance();
-        int background = profile.settingsBackground(themeEnabled ? baseBackground() : Color.TRANSPARENT);
-        int surface = ThemeContrast.over(themeEnabled ? surfaceColor() : profile.surface(0xff202b27), background);
+        int background = profile.settingsBackground(themeEnabled ? effectiveBase() : Color.TRANSPARENT);
+        int opaqueSurface = themeEnabled
+                ? (profile.amoled() ? surfaceColor() : profile.surface(SURFACE))
+                : profile.surface(0xff202b27);
+        int surface = ThemeContrast.over(opaqueSurface, background);
         int text = themeEnabled ? textColor() : 0xfff5f7f5;
         int accent = profile.highContrastAccent(themeEnabled ? accentColor() : 0xff1ed760, surface);
         return new int[]{background, surface, text, accent};
     }
-    private static int navigationFade() { return usesAnimatedBackground() ? appearance().surface(AnimatedThemePalette.NAVIGATION) : baseBackground(); }
+    private static int navigationFade() {
+        return usesAnimatedBackground()
+                ? AnimatedThemePalette.tintedNavigation(BACKGROUND, autoThemeStyle, appearance().reducedTransparency())
+                : baseBackground();
+    }
 
     public static void setAnimatedBackgroundEnabled(boolean enabled, ClassLoader classLoader) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -261,8 +278,12 @@ public class ThemeHook extends SpotifyHook {
     private static void refreshAnimatedBackground() {
         Activity activity = visibleActivity.get();
         if (usesAnimatedBackground() && activity != null
-                && !activity.isFinishing() && !activity.isDestroyed()) animatedBackground.show(activity);
-        else animatedBackground.hide();
+                && !activity.isFinishing() && !activity.isDestroyed()) {
+            animatedBackground.show(activity);
+            animatedBackground.refreshTheme();
+        } else {
+            animatedBackground.hide();
+        }
     }
 
     private static volatile ThemeHook activeInstance;
@@ -275,6 +296,7 @@ public class ThemeHook extends SpotifyHook {
     private static volatile boolean api2ThemeOwnerActive;
 
     public static boolean isCustomThemeActive() { return themeEnabled; }
+    public static ThemePaletteGenerator.Style activeAutoThemeStyle() { return autoThemeStyle; }
     public static int paletteGeneration() { return paletteGeneration; }
     public static int activeGlassSurface() { return SURFACE; }
     public static int activeGlassHighlight() { return SURFACE_HIGHLIGHT; }
@@ -885,15 +907,20 @@ public class ThemeHook extends SpotifyHook {
                 return original;
             }
             if (usesAnimatedBackground()) {
-                // ColorScheme's surface variant and container roles must match the glass
-                // palette too; leaving its light defaults would wash out our light text.
+                // Keep distinct style-aware translucent jewel container roles over the animated backdrop.
                 colors[17] = packColor(tintedColor());
                 colors[18] = packColor(subduedColor());
                 colors[20] = packColor(surfaceColor());
                 colors[21] = packColor(textColor());
                 colors[26] = packColor(0x80EBEDF2);
                 colors[27] = packColor(0x33EBEDF2);
-                for (int i = 29; i <= 35; i++) colors[i] = packColor(surfaceColor());
+                colors[29] = packColor(surfaceHighlight());
+                colors[30] = packColor(backgroundPress());
+                colors[31] = packColor(baseBackground());
+                colors[32] = packColor(backgroundHighlight());
+                colors[33] = packColor(surfaceColor());
+                colors[34] = packColor(surfaceHighlight());
+                colors[35] = packColor(tintedColor());
             }
             Object replacement = XposedHelpers.newInstance(original.getClass(), colors);
 
@@ -1881,6 +1908,7 @@ public class ThemeHook extends SpotifyHook {
         ThemeResourcesHook.applyPalette(baseBackground(), surfaceColor(), tintedColor(), textColor(), subduedColor(), accentColor(), onAccentColor());
 
         updateHomeFilterChipColor(classLoader);
+        if (usesAnimatedBackground()) animatedBackground.refreshTheme();
 
         paletteGeneration++;
         refreshNativeViews();
@@ -2193,13 +2221,15 @@ public class ThemeHook extends SpotifyHook {
             return;
         }
 
-        if (downloadUrl.equals(lastArtworkUrl)
+        String styleId = autoThemeStyle != null ? autoThemeStyle.id() : "neutral";
+        String requestKey = downloadUrl + "|" + styleId;
+        if (requestKey.equals(lastArtworkUrl)
                 && (!animatedBackgroundEnabled || lastArtworkRequestedForAnimation)) {
             return;
         }
 
         lastArtworkRequestedForAnimation = animatedBackgroundEnabled;
-        lastArtworkUrl = downloadUrl;
+        lastArtworkUrl = requestKey;
 
         int generation = artworkRequestGeneration.incrementAndGet();
         abortInFlightArtworkDownload();
@@ -2255,7 +2285,7 @@ public class ThemeHook extends SpotifyHook {
 
             if (selectedColor == null) {
                 // Allow retry on subsequent player-state updates after transient network failure.
-                if (downloadUrl.equals(lastArtworkUrl)) lastArtworkUrl = null;
+                if (requestKey.equals(lastArtworkUrl)) lastArtworkUrl = null;
                 return;
             }
 

@@ -185,6 +185,13 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if not theme_path.is_file():
         return
     theme_text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V4' not in theme_text and 'UNIFIED_THEME_SYNC_V1' in theme_text:
+        change(
+            theme_path,
+            '        String key = url != null ? url : ("color:" + fallbackColor);',
+            '        // UNIFIED_THEME_SYNC_V4\n        String key = (url != null ? url : ("color:" + fallbackColor)) + "|" + autoThemeStyle.id();',
+        )
+        theme_text = theme_path.read_text(encoding='utf-8')
     if 'UNIFIED_THEME_SYNC_V3' not in theme_text:
         change(
             theme_path,
@@ -517,7 +524,8 @@ def patch_api2_theme_hooks(source: Path) -> None:
         if (resolved == null) return;
         String url = resolved.url();
         Integer fallbackColor = resolved.fallbackColor();
-        String key = url != null ? url : ("color:" + fallbackColor);
+        // UNIFIED_THEME_SYNC_V4
+        String key = (url != null ? url : ("color:" + fallbackColor)) + "|" + autoThemeStyle.id();
         if (key.equals(artworkUrl)) return;
         artworkUrl = key;
         int generation = artworkRequestGen.incrementAndGet();

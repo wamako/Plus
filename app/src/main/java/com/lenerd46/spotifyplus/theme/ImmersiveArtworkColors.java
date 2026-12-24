@@ -4,6 +4,19 @@ public final class ImmersiveArtworkColors {
     private ImmersiveArtworkColors() { }
 
     public static int background(int[] pixels) {
+        return background(pixels, null);
+    }
+
+    /**
+     * Extracts an immersive background color from artwork pixels. When a {@link ThemePaletteGenerator.Style}
+     * is provided, returns that style's exact Dark / Neutral / Light background tier so immersive surfaces
+     * match the active theme preset rather than flattening to one fixed luminance.
+     */
+    public static int background(int[] pixels, ThemePaletteGenerator.Style style) {
+        if (style != null) {
+            int seed = ArtworkColorExtractor.extract(pixels);
+            return ThemePaletteGenerator.generate(seed, style).get("background");
+        }
         int[] count = new int[512], red = new int[512], green = new int[512], blue = new int[512];
         int winner = -1;
         for (int pixel : pixels) {

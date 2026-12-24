@@ -254,4 +254,65 @@ public class ThemePaletteGeneratorTest {
         assertTrue("Tiny <1.5% speck on monochrome cover must not falsely tint cover (sat=" + hsl[1] + ")",
                 hsl[1] <= 0.03f);
     }
+
+    @Test
+    public void animatedBackdropAndImmersiveColorsRespectDarkNeutralLightStepping() {
+        var balanced = com.lenerd46.spotifyplus.features.AppearanceProfiles.resolve(
+                Map.of("schema_version", 1, "preset", "balanced", "enabled", true),
+                com.lenerd46.spotifyplus.features.AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+        var reduced = com.lenerd46.spotifyplus.features.AppearanceProfiles.resolve(
+                Map.of("schema_version", 1, "preset", "balanced", "reduced_transparency_mode", "on"),
+                com.lenerd46.spotifyplus.features.AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+
+        Map<String, Integer> dark = ThemePaletteGenerator.generate(NEON_TEAL, ThemePaletteGenerator.Style.DARK);
+        Map<String, Integer> neutral = ThemePaletteGenerator.generate(NEON_TEAL, ThemePaletteGenerator.Style.NEUTRAL);
+        Map<String, Integer> light = ThemePaletteGenerator.generate(NEON_TEAL, ThemePaletteGenerator.Style.LIGHT);
+
+        // Over both dark and bright animated artwork frames, the composited canvas must step Dark < Neutral < Light
+        for (int artBackdrop : new int[]{0xFF102020, 0xFF3CC0AE}) {
+            double artLum = ThemeContrast.luminance(artBackdrop);
+            int darkVeil = AnimatedThemePalette.backdropOverlay(dark.get("background"), ThemePaletteGenerator.Style.DARK, artLum, balanced);
+            int neutralVeil = AnimatedThemePalette.backdropOverlay(neutral.get("background"), ThemePaletteGenerator.Style.NEUTRAL, artLum, balanced);
+            int lightVeil = AnimatedThemePalette.backdropOverlay(light.get("background"), ThemePaletteGenerator.Style.LIGHT, artLum, balanced);
+
+            int darkCanvas = ThemeContrast.over(darkVeil, artBackdrop);
+            int neutralCanvas = ThemeContrast.over(neutralVeil, artBackdrop);
+            int lightCanvas = ThemeContrast.over(lightVeil, artBackdrop);
+
+            double darkY = ThemeContrast.luminance(darkCanvas);
+            double neutralY = ThemeContrast.luminance(neutralCanvas);
+            double lightY = ThemeContrast.luminance(lightCanvas);
+
+            assertTrue("Animated Dark canvas must stay deep (Y=" + darkY + ")", darkY <= 0.028);
+            assertTrue("Animated Neutral canvas must step well above Dark (" + darkY + " -> " + neutralY + ")",
+                    neutralY >= darkY * 2.0);
+            assertTrue("Animated Light canvas must step well above Neutral (" + neutralY + " -> " + lightY + ")",
+                    lightY >= neutralY * 1.6);
+            assertTrue("Animated Light canvas keeps >= 4.5:1 white contrast",
+                    ThemeContrast.ratio(0xFFFFFFFF, lightCanvas) >= 4.5);
+
+            // Translucent animated cards also step distinctly across styles
+            int darkCard = ThemeContrast.over(AnimatedThemePalette.tintedSurface(dark.get("surface"), ThemePaletteGenerator.Style.DARK, false), darkCanvas);
+            int neutralCard = ThemeContrast.over(AnimatedThemePalette.tintedSurface(neutral.get("surface"), ThemePaletteGenerator.Style.NEUTRAL, false), neutralCanvas);
+            int lightCard = ThemeContrast.over(AnimatedThemePalette.tintedSurface(light.get("surface"), ThemePaletteGenerator.Style.LIGHT, false), lightCanvas);
+            assertTrue("Animated cards must step Dark < Neutral < Light",
+                    ThemeContrast.luminance(darkCard) * 1.8 <= ThemeContrast.luminance(neutralCard)
+                            && ThemeContrast.luminance(neutralCard) * 1.5 <= ThemeContrast.luminance(lightCard));
+            assertTrue("Animated Light card keeps >= 4.5:1 white contrast",
+                    ThemeContrast.ratio(0xFFFFFFFF, lightCard) >= 4.5);
+        }
+
+        // Reduced Transparency turns animated backdrop veil opaque matching the exact theme background
+        assertEquals((int) light.get("background"),
+                AnimatedThemePalette.backdropOverlay(light.get("background"), ThemePaletteGenerator.Style.LIGHT, 0.5, reduced));
+
+        // Style-aware ImmersiveArtworkColors respects Dark / Neutral / Light tiers
+        int[] tealPixels = new int[64 * 64];
+        java.util.Arrays.fill(tealPixels, NEON_TEAL);
+        double immDark = ThemeContrast.luminance(ImmersiveArtworkColors.background(tealPixels, ThemePaletteGenerator.Style.DARK));
+        double immNeutral = ThemeContrast.luminance(ImmersiveArtworkColors.background(tealPixels, ThemePaletteGenerator.Style.NEUTRAL));
+        double immLight = ThemeContrast.luminance(ImmersiveArtworkColors.background(tealPixels, ThemePaletteGenerator.Style.LIGHT));
+        assertTrue("ImmersiveArtworkColors must step Dark < Neutral < Light",
+                immDark <= 0.018 && immNeutral >= 0.042 && immLight >= 0.110);
+    }
 }

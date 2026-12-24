@@ -25,6 +25,21 @@ public final class SideDrawerHook extends SpotifyHook {
         }
         return null;
     }
+    public static void openThemeSettings(Runnable nativeFallback) {
+        Activity a = currentActivity;
+        Entry entry = entries.values().stream().filter(e -> e.script.equals("com.lenerd.settings")).findFirst().orElse(null);
+        if (a != null && entry != null) {
+            openSettingsPage("theme");
+            return;
+        }
+        if (nativeFallback != null) {
+            nativeFallback.run();
+            return;
+        }
+        if (a != null) {
+            com.lenerd46.spotifyplus.features.FeatureSheets.toast("Theme settings are still starting. Try again shortly.");
+        }
+    }
     public static void openSettingsPage(String page) {
         Activity a = currentActivity;
         Entry entry = entries.values().stream().filter(e -> e.script.equals("com.lenerd.settings")).findFirst().orElse(null);
@@ -38,7 +53,7 @@ public final class SideDrawerHook extends SpotifyHook {
             RemoveCreateButtonHook.openNativeSettings(a, "home");
             try {
                 String title = switch (page) {
-                    case "theme" -> "Theme colors";
+                    case "theme" -> "Theme";
                     case "developer" -> "Developer";
                     case "ui-order" -> "UI extension order";
                     case "backup" -> "Backup & Restore";

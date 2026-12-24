@@ -32,10 +32,12 @@ public final class NativeSettingsMenu {
         LinearLayout content = page.findViewById(R.id.unified_settings_content);
         if (content == null) return;
         Context context = content.getContext();
+        View legacyThemeRow = page.findViewById(R.id.settings_theme);
+        Runnable openUnifiedTheme = () -> SideDrawerHook.openThemeSettings(
+                legacyThemeRow != null ? legacyThemeRow::performClick : null);
         List<Group> groups = List.of(
                 new Group("Appearance", List.of(
-                        existing(page, R.id.settings_theme, "Theme", "Custom and automatic themes"),
-                        new Entry("Theme colors", "Colors, surfaces and artwork gradients", R.id.settings_theme_colors, () -> SideDrawerHook.openSettingsPage("theme")),
+                        new Entry("Theme", "Auto theme, colors, surfaces and overrides", R.id.settings_theme, openUnifiedTheme),
                         new Entry("Appearance & Glass", "Presets, overrides and accessibility", R.id.settings_appearance, AppearanceSettings::show),
                         existing(page, R.id.settings_layout, "Layout", "Spacing and content width"))),
                 new Group("Plus features", List.of(
@@ -190,12 +192,14 @@ public final class NativeSettingsMenu {
         };
         recolor.run();
         AppearanceController.addListener(recolor);
+        ThemeHook.addPaletteListener(recolor);
         android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> { if (focused) recolor.run(); };
         page.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
             public void onViewDetachedFromWindow(View v) {
                 AppearanceController.removeListener(recolor);
+                ThemeHook.removePaletteListener(recolor);
                 if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
             }
         });
@@ -214,9 +218,13 @@ public final class NativeSettingsMenu {
         };
         update.run();
         AppearanceController.addListener(update);
+        ThemeHook.addPaletteListener(update);
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
-            public void onViewDetachedFromWindow(View v) { AppearanceController.removeListener(update); }
+            public void onViewDetachedFromWindow(View v) {
+                AppearanceController.removeListener(update);
+                ThemeHook.removePaletteListener(update);
+            }
         });
     }
 

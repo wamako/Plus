@@ -4,9 +4,12 @@ import com.lenerd46.spotifyplus.theme.AlbumArtworkGradient;
 import com.lenerd46.spotifyplus.theme.AlbumGradientColors;
 import com.lenerd46.spotifyplus.theme.AnimatedThemeBackground;
 import com.lenerd46.spotifyplus.theme.AnimatedThemePalette;
+import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd46.spotifyplus.theme.NativePaletteRefresh;
 import com.lenerd46.spotifyplus.theme.PaletteColors;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
+import com.lenerd46.spotifyplus.theme.ThemePaletteGenerator;
+import com.lenerd46.spotifyplus.theme.UnifiedThemeStore;
 import com.lenerd46.spotifyplus.features.GlassStyle;
 import com.lenerd46.spotifyplus.theme.StatusIconColors;
 
@@ -230,9 +233,30 @@ public class ThemeHook extends SpotifyHook {
         else animatedBackground.hide();
     }
 
+    private static volatile ThemeHook activeInstance;
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> paletteListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static volatile boolean autoThemeEnabled;
+    private static volatile ThemePaletteGenerator.Style autoThemeStyle = ThemePaletteGenerator.Style.NEUTRAL;
+    private static volatile boolean manualOverridesEnabled;
+    private static volatile Map<String, Integer> manualOverrideSlots = Collections.emptyMap();
+    private static volatile Integer lastExtractedSeed;
+    private static volatile boolean api2ThemeOwnerActive;
+
+    public static void addPaletteListener(Runnable listener) {
+        if (listener != null) paletteListeners.addIfAbsent(listener);
+    }
+
+    public static void removePaletteListener(Runnable listener) {
+        if (listener != null) paletteListeners.remove(listener);
+    }
+
+    public static void setApi2ThemeOwnerActive(boolean active) {
+        api2ThemeOwnerActive = active;
+    }
+
     private final SharedPreferences prefs;
     private final Context context;
-    private static volatile boolean themeEnabled = true;
+    private static volatile boolean themeEnabled = false;
     private static volatile Long originalHomeFilterChipColor;
     private static volatile Field homeFilterChipColorField;
     private static volatile Object paletteState;
@@ -291,6 +315,7 @@ public class ThemeHook extends SpotifyHook {
 
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger artworkRequestGeneration = new AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicReference<HttpURLConnection> activeArtworkConnection = new java.util.concurrent.atomic.AtomicReference<>();
     private final LruCache<String, Integer> artworkColorCache = new LruCache<>(64);
 
     private volatile String lastArtworkUrl;
@@ -301,13 +326,83 @@ public class ThemeHook extends SpotifyHook {
 
     public ThemeHook(Context context) {
         this.context = context;
+        activeInstance = this;
         com.lenerd46.spotifyplus.features.AppearanceController.initialize(context);
         prefs = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
-        if (prefs.getBoolean("theme_palette_saved", false)) loadCustomTheme(prefs);
-        themeEnabled = prefs.getBoolean("theme_enabled", false);
+        UnifiedThemeStore.State unified = UnifiedThemeStore.loadAndMigrate(context);
+        applyUnifiedStateFields(unified, null);
         animatedBackgroundEnabled = prefs.getBoolean(ANIMATED_BACKGROUND_PREFERENCE, false);
         ThemeResourcesHook.setEnabled(paletteEnabled());
         ThemeResourcesHook.applyPalette(baseBackground(), surfaceColor(), tintedColor(), textColor(), subduedColor(), accentColor(), onAccentColor());
+    }
+
+    private static void applyUnifiedStateFields(UnifiedThemeStore.State state, Map<String, Integer> activeColors) {
+        if (state == null) return;
+        themeEnabled = state.enabled;
+        autoThemeEnabled = state.autoTheme;
+        autoThemeStyle = state.autoThemeStyle;
+        manualOverridesEnabled = state.manualOverrides;
+        manualOverrideSlots = state.overrideSlots;
+        Map<String, Integer> effective = activeColors != null ? activeColors : state.effectiveColors(lastExtractedSeed);
+        applyLegacySlots(ThemePaletteGenerator.toLegacySlots(effective, state.autoThemeStyle));
+    }
+
+    private static void applyLegacySlots(ThemePaletteGenerator.LegacySlots slots) {
+        BACKGROUND = slots.background();
+        BACKGROUND_HIGHLIGHT = slots.backgroundHighlight();
+        BACKGROUND_PRESS = slots.backgroundPress();
+        SURFACE = slots.surface();
+        SURFACE_HIGHLIGHT = slots.surfaceHighlight();
+        SURFACE_PRESS = slots.surfacePress();
+        TINTED = slots.tinted();
+        TINTED_HIGHLIGHT = slots.tintedHighlight();
+        TINTED_PRESS = slots.tintedPress();
+        TEXT = slots.text();
+        TEXT_SUBDUED = slots.textSubdued();
+        ACCENT = slots.accent();
+        ACCENT_HIGHLIGHT = slots.accentHighlight();
+        ACCENT_PRESS = slots.accentPress();
+        ANNOUNCEMENT = slots.announcement();
+        DECORATIVE = slots.decorative();
+        DECORATIVE_SUBDUED = slots.decorativeSubdued();
+        NEGATIVE = slots.negative();
+        WARNING = slots.warning();
+        POSITIVE = slots.positive();
+        SCRIM = slots.scrim();
+        ON_ACCENT = slots.onAccent();
+    }
+
+    /** Immediate live synchronization from the unified store or API-2 ThemeHook. */
+    public static void syncFromUnified(UnifiedThemeStore.State state, Map<String, Integer> activeColors) {
+        if (state == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            themeHandler.post(() -> syncFromUnified(state, activeColors));
+            return;
+        }
+        applyUnifiedStateFields(state, activeColors);
+        refreshAnimatedBackground();
+        ThemeResourcesHook.setEnabled(paletteEnabled());
+        onPaletteChanged(appearanceLoader);
+        refreshAlbumGradients();
+        if (state.enabled && state.autoTheme && activeColors == null && !api2ThemeOwnerActive) {
+            refreshCurrentArtwork(true);
+        }
+    }
+
+    /** Syncs only the live active colors (e.g., during smooth Auto Theme cross-fades) without writing disk. */
+    public static void syncLivePalette(boolean enabled, Map<String, Integer> activeColors, ThemePaletteGenerator.Style style) {
+        if (activeColors == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            themeHandler.post(() -> syncLivePalette(enabled, activeColors, style));
+            return;
+        }
+        themeEnabled = enabled;
+        if (style != null) autoThemeStyle = style;
+        applyLegacySlots(ThemePaletteGenerator.toLegacySlots(activeColors, autoThemeStyle));
+        refreshAnimatedBackground();
+        ThemeResourcesHook.setEnabled(paletteEnabled());
+        onPaletteChanged(appearanceLoader);
+        refreshAlbumGradients();
     }
 
     public static void setThemeEnabled(boolean enabled, ClassLoader classLoader) {
@@ -317,14 +412,12 @@ public class ThemeHook extends SpotifyHook {
         }
         themeEnabled = enabled;
         refreshAnimatedBackground();
-        ThemeResourcesHook.applyPalette(baseBackground(), surfaceColor(), tintedColor(), textColor(), subduedColor(), accentColor(), onAccentColor());
-        synchronized (encoreCache) {encoreCache.clear();}
-        synchronized (material3Cache) {material3Cache.clear();}
         ThemeResourcesHook.setEnabled(paletteEnabled());
-        updateHomeFilterChipColor(classLoader);
-        paletteGeneration++;
-        refreshComposeHosts();
-        recreateVisibleActivity();
+        onPaletteChanged(classLoader != null ? classLoader : appearanceLoader);
+        refreshAlbumGradients();
+        if (enabled && autoThemeEnabled) {
+            refreshCurrentArtwork(true);
+        }
     }
 
     public static void applyCustomTheme(SharedPreferences prefs, ClassLoader classLoader) {
@@ -334,8 +427,34 @@ public class ThemeHook extends SpotifyHook {
         }
         prefs.edit().putBoolean("theme_palette_saved", true).apply();
         loadCustomTheme(prefs);
-        onPaletteChanged(classLoader);
-        recreateVisibleActivity();
+        ThemeHook instance = activeInstance;
+        if (instance != null && instance.context != null) {
+            UnifiedThemeStore.State state = UnifiedThemeStore.fromLegacyMap(prefs.getAll());
+            UnifiedThemeStore.save(instance.context, state);
+            applyUnifiedStateFields(state, null);
+        }
+        ThemeResourcesHook.setEnabled(paletteEnabled());
+        onPaletteChanged(classLoader != null ? classLoader : appearanceLoader);
+        refreshAlbumGradients();
+    }
+
+    public static void refreshCurrentArtwork(boolean force) {
+        ThemeHook instance = activeInstance;
+        if (instance == null) return;
+        if (force) instance.lastArtworkUrl = null;
+        Object state = com.lenerd46.spotifyplus.References.playerState.get();
+        if (state != null) {
+            instance.handlePlayerState(state);
+        } else if (lastExtractedSeed != null && themeEnabled && autoThemeEnabled) {
+            instance.applyArtworkTheme(lastExtractedSeed);
+        }
+    }
+
+    public static void onPlayerState(Object state) {
+        ThemeHook instance = activeInstance;
+        if (instance != null && state != null) {
+            instance.handlePlayerState(state);
+        }
     }
 
     private static void loadCustomTheme(SharedPreferences prefs) {
@@ -555,7 +674,7 @@ public class ThemeHook extends SpotifyHook {
 
         Object text = XposedHelpers.newInstance(oldText.getClass(), packColor(textColor()), packColor(subduedColor()), packColor(accentColor()), packColor(negativeColor()), packColor(warningColor()), packColor(positiveColor()), packColor(announcementColor()));
 
-        Object essential = XposedHelpers.newInstance(oldEssential.getClass(), packColor(textColor()), packColor(usesAnimatedBackground() ? subduedColor() : 0xFF5E7A91), packColor(accentColor()), packColor(0xFFC0364B), packColor(0xFFB67800), packColor(0xFF0A8F69), packColor(announcementColor()));
+        Object essential = XposedHelpers.newInstance(oldEssential.getClass(), packColor(textColor()), packColor(subduedColor()), packColor(accentColor()), packColor(negativeColor()), packColor(warningColor()), packColor(positiveColor()), packColor(announcementColor()));
 
         Object decorative = XposedHelpers.newInstance(oldDecorative.getClass(), packColor(decorativeColor()), packColor(decorativeSubduedColor()));
 
@@ -577,9 +696,12 @@ public class ThemeHook extends SpotifyHook {
         Object elevated = XposedHelpers.newInstance(oldElevated.getClass(), packColor(fill), packColor(highlight), packColor(press));
         Object tinted = XposedHelpers.newInstance(oldElevated.getClass(), packColor(fill), packColor(highlight), packColor(press));
         Object backgrounds = XposedHelpers.newInstance(oldBackgrounds.getClass(), elevated, tinted, packColor(fill), packColor(highlight), packColor(press));
-        Object text = XposedHelpers.newInstance(oldText.getClass(), packColor(onAccentColor()), packColor(0xFFD8F1FF), packColor(onAccentColor()), packColor(0xFFFFE1E6), packColor(0xFFFFF0C2), packColor(0xFFD5FFED), packColor(0xFFDCEEFF));
-        Object essential = XposedHelpers.newInstance(oldEssential.getClass(), packColor(onAccentColor()), packColor(0xFFD8F1FF), packColor(onAccentColor()), packColor(0xFFFFE1E6), packColor(0xFFFFF0C2), packColor(0xFFD5FFED), packColor(0xFFDCEEFF));
-        Object decorative = XposedHelpers.newInstance(oldDecorative.getClass(), packColor(onAccentColor()), packColor(0xFFB9E5FA));
+        int onAccentSubdued = ThemeContrast.ensure(
+                ThemeContrast.blend(onAccentColor(), fill | 0xFF000000, 0.22f) | 0xFF000000,
+                fill | 0xFF000000, onAccentColor(), 4.5);
+        Object text = XposedHelpers.newInstance(oldText.getClass(), packColor(onAccentColor()), packColor(onAccentSubdued), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()));
+        Object essential = XposedHelpers.newInstance(oldEssential.getClass(), packColor(onAccentColor()), packColor(onAccentSubdued), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()), packColor(onAccentColor()));
+        Object decorative = XposedHelpers.newInstance(oldDecorative.getClass(), packColor(onAccentColor()), packColor(onAccentSubdued));
 
         return XposedHelpers.newInstance(original.getClass(), backgrounds, text, essential, decorative);
     }
@@ -648,11 +770,53 @@ public class ThemeHook extends SpotifyHook {
                 for (Class<?> parameterType : constructor.getParameterTypes()) allColors &= parameterType == long.class;
                 if (allColors) colorCount = Math.max(colorCount, constructor.getParameterCount());
             }
+            int bg = baseBackground();
+            int bgHi = backgroundHighlight();
+            int bgPress = backgroundPress();
+            int surf = surfaceColor();
+            int surfHi = surfaceHighlight();
+            int surfPress = surfacePress();
+            int tint = tintedColor();
+            int txt = textColor();
+            int sub = subduedColor();
+            int acc = accentColor();
+            int accHi = accentHighlightColor();
+            int onAcc = onAccentColor();
+            int err = negativeColor();
+            int onErr = bestTextColor(err);
+            int info = announcementColor();
+            int onInfo = bestTextColor(info);
+            int outline = decorativeSubduedColor();
             Object[] colors;
             if (colorCount == 36) {
-                colors = new Object[]{packColor(accentColor()), packColor(onAccentColor()), packColor(0xFFCBEAFF), packColor(0xFF082F49), packColor(0xFF7DD3FC), packColor(0xFF476F85), packColor(onAccentColor()), packColor(0xFFD6EFFC), packColor(0xFF163746), packColor(0xFF5E5A92), packColor(onAccentColor()), packColor(0xFFE5DFFF), packColor(0xFF2B2857), packColor(baseBackground()), packColor(textColor()), packColor(surfaceColor()), packColor(textColor()), packColor(0xFFDCECF5), packColor(0xFF3C5668), packColor(accentColor()), packColor(0xFF233A4A), packColor(0xFFE9F5FB), packColor(0xFFBA1A1A), packColor(onAccentColor()), packColor(0xFFFFDAD6), packColor(0xFF410002), packColor(0xFF6F8795), packColor(0xFFBFCCD4), packColor(scrimColor()), packColor(onAccentColor()), packColor(0xFFCFDDE5), packColor(0xFFEDF7FC), packColor(0xFFE4F1F7), packColor(0xFFD9EAF2), packColor(0xFFF4FAFD), packColor(onAccentColor())};
+                colors = new Object[]{
+                        packColor(acc), packColor(onAcc), packColor(tint), packColor(txt), packColor(accHi),
+                        packColor(accHi), packColor(onAcc), packColor(surfHi), packColor(txt),
+                        packColor(info), packColor(onInfo), packColor(surfHi), packColor(txt),
+                        packColor(bg), packColor(txt), packColor(surf), packColor(txt),
+                        packColor(tint), packColor(sub), packColor(acc),
+                        packColor(surfHi), packColor(txt),
+                        packColor(err), packColor(onErr), packColor(surfPress), packColor(err),
+                        packColor(sub), packColor(outline), packColor(scrimColor()),
+                        packColor(surfHi), packColor(bgPress),
+                        packColor(bg), packColor(bgHi), packColor(surf), packColor(surfHi), packColor(tint)
+                };
             } else if (colorCount == 48) {
-                colors = new Object[]{packColor(accentColor()), packColor(onAccentColor()), packColor(0xFFCBEAFF), packColor(0xFF082F49), packColor(0xFF7DD3FC), packColor(0xFF476F85), packColor(onAccentColor()), packColor(0xFFD6EFFC), packColor(0xFF163746), packColor(0xFF5E5A92), packColor(onAccentColor()), packColor(0xFFE5DFFF), packColor(0xFF2B2857), packColor(baseBackground()), packColor(textColor()), packColor(surfaceColor()), packColor(textColor()), packColor(0xFFDCECF5), packColor(0xFF3C5668), packColor(accentColor()), packColor(0xFF233A4A), packColor(0xFFE9F5FB), packColor(0xFFBA1A1A), packColor(onAccentColor()), packColor(0xFFFFDAD6), packColor(0xFF410002), packColor(0xFF6F8795), packColor(0xFFBFCCD4), packColor(scrimColor()), packColor(onAccentColor()), packColor(0xFFCFDDE5), packColor(0xFFEDF7FC), packColor(0xFFE4F1F7), packColor(0xFFD9EAF2), packColor(0xFFF4FAFD), packColor(onAccentColor()), packColor(accentHighlightColor()), packColor(accentColor()), packColor(onAccentColor()), packColor(onAccentColor()), packColor(0xFFD6EFFC), packColor(0xFF476F85), packColor(onAccentColor()), packColor(0xFF163746), packColor(0xFFE5DFFF), packColor(0xFF5E5A92), packColor(onAccentColor()), packColor(0xFF2B2857)};
+                colors = new Object[]{
+                        packColor(acc), packColor(onAcc), packColor(tint), packColor(txt), packColor(accHi),
+                        packColor(accHi), packColor(onAcc), packColor(surfHi), packColor(txt),
+                        packColor(info), packColor(onInfo), packColor(surfHi), packColor(txt),
+                        packColor(bg), packColor(txt), packColor(surf), packColor(txt),
+                        packColor(tint), packColor(sub), packColor(acc),
+                        packColor(surfHi), packColor(txt),
+                        packColor(err), packColor(onErr), packColor(surfPress), packColor(err),
+                        packColor(sub), packColor(outline), packColor(scrimColor()),
+                        packColor(surfHi), packColor(bgPress),
+                        packColor(bg), packColor(bgHi), packColor(surf), packColor(surfHi), packColor(tint),
+                        packColor(accHi), packColor(acc), packColor(onAcc), packColor(onAcc),
+                        packColor(surfHi), packColor(accHi), packColor(onAcc), packColor(txt),
+                        packColor(surfHi), packColor(info), packColor(onInfo), packColor(txt)
+                };
             } else {
                 XposedBridge.log("[SpotifyPlus] Unsupported Material ColorScheme size: " + colorCount);
                 material3Cache.put(original, original);
@@ -1653,6 +1817,17 @@ public class ThemeHook extends SpotifyHook {
         paletteGeneration++;
         refreshNativeViews();
         refreshComposeHosts();
+        notifyPaletteListeners();
+    }
+
+    private static void notifyPaletteListeners() {
+        Runnable dispatch = () -> {
+            for (Runnable listener : paletteListeners) {
+                try { listener.run(); } catch (Throwable ignored) {}
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) dispatch.run();
+        else themeHandler.post(dispatch);
     }
 
     private void hookComposeHosts() {
@@ -1825,22 +2000,44 @@ public class ThemeHook extends SpotifyHook {
         XposedBridge.log("[SpotifyPlus] Live palette " + paletteGeneration + ": refreshed " + updated + " native views across " + activities.size() + " activities");
     }
 
+    private void handlePlayerState(Object playerState) {
+        if (playerState == null) return;
+        try {
+            ClassLoader loader = appearanceLoader != null ? appearanceLoader : playerState.getClass().getClassLoader();
+            Class<?> trackClass = XposedHelpers.findClass("com.spotify.player.model.ContextTrack", loader);
+            Object track = findCurrentTrackFromAccessors(playerState, trackClass);
+            if (track == null) track = findObjectOfType(playerState, trackClass, 3, new IdentityHashMap<>());
+            Map<?, ?> metadata = extractTrackMetadata(track);
+            if (metadata == null) return;
+            ArtworkUrlResolver.ResolvedArtwork resolved = ArtworkUrlResolver.resolve(metadata);
+            if (resolved != null) {
+                requestArtworkTheme(resolved.url(), resolved.fallbackColor());
+            }
+        } catch (Throwable error) {
+            XposedBridge.log(error);
+        }
+    }
+
+    private static Map<?, ?> extractTrackMetadata(Object track) {
+        if (track == null) return null;
+        try {
+            Method metadataMethod = track.getClass().getMethod("metadata");
+            metadataMethod.setAccessible(true);
+            Object result = metadataMethod.invoke(track);
+            if (result instanceof Map<?, ?> map && !map.isEmpty()) return map;
+        } catch (Throwable ignored) {}
+        Map<?, ?> metadata = findMapWithKey(track, "image_large_url", 2, new IdentityHashMap<>());
+        if (metadata == null) metadata = findMapWithKey(track, "image_url", 2, new IdentityHashMap<>());
+        if (metadata == null) metadata = findMapWithKey(track, "show_image_url", 2, new IdentityHashMap<>());
+        return metadata;
+    }
+
     private void hookTrackArtworkColor() {
-        // Named model survives changes to obfuscated Rx consumers in 9.1.94.
+        // Named model survives changes to obfuscated Rx consumers in 9.1.94+.
         try {
             XposedHelpers.findAndHookMethod("com.spotify.player.model.AutoValue_PlayerState$Builder", lpparm.classLoader, "build", new XC_MethodHook() {
                 protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Class<?> trackClass = XposedHelpers.findClass("com.spotify.player.model.ContextTrack", lpparm.classLoader);
-                        Object track = findCurrentTrackFromAccessors(param.getResult(), trackClass);
-                        Map<?, ?> metadata = findMapWithKey(track, "image_large_url", 2, new IdentityHashMap<>());
-                        if (metadata == null) metadata = findMapWithKey(track, "image_url", 2, new IdentityHashMap<>());
-                        if (metadata != null) {
-                            Object image = metadata.get("image_large_url");
-                            if (!(image instanceof String) || ((String) image).isEmpty()) image = metadata.get("image_url");
-                            if (image instanceof String) requestArtworkTheme((String) image, null);
-                        }
-                    } catch (Throwable error) { XposedBridge.log(error); }
+                    handlePlayerState(param.getResult());
                 }
             });
         } catch (Throwable error) { XposedBridge.log(error); }
@@ -1866,19 +2063,9 @@ public class ThemeHook extends SpotifyHook {
                             Map<?, ?> metadata = findCurrentTrackMetadata(param.args[0], playerStateClass, contextTrackClass);
                             if (metadata == null && metadataFlatteningConsumer) metadata = findMapWithKey(param.args[0], "image_url", 4, new IdentityHashMap<>());
                             if (metadata == null) return;
-                            Object imageValue = metadata.get("image_url");
-                            if (!(imageValue instanceof String) || ((String) imageValue).isEmpty()) return;
-                            String imageUrl = (String) imageValue;
-                            Integer fallbackColor = null;
-                            Object colorValue = metadata.get("extracted_color");
-                            if (colorValue instanceof String && !((String) colorValue).isEmpty()) {
-                                String encodedColor = (String) colorValue;
-                                try {
-                                    fallbackColor = Color.parseColor(encodedColor.startsWith("#") ? encodedColor : "#" + encodedColor);
-                                } catch (IllegalArgumentException ignored) {
-                                }
-                            }
-                            requestArtworkTheme(imageUrl, fallbackColor);
+                            ArtworkUrlResolver.ResolvedArtwork resolved = ArtworkUrlResolver.resolve(metadata);
+                            if (resolved == null) return;
+                            requestArtworkTheme(resolved.url(), resolved.fallbackColor());
                         } catch (Throwable throwable) {
                             XposedBridge.log(throwable);
                         }
@@ -1890,19 +2077,39 @@ public class ThemeHook extends SpotifyHook {
         }
     }
 
+    private void abortInFlightArtworkDownload() {
+        HttpURLConnection conn = activeArtworkConnection.getAndSet(null);
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
     private void requestArtworkTheme(String spotifyImageUrl, Integer fallbackColor) {
-        if (!themeEnabled || (!prefs.getBoolean("auto_theme", false) && !animatedBackgroundEnabled)) {
+        boolean wantAutoTheme = themeEnabled && (autoThemeEnabled || prefs.getBoolean("auto_theme", false));
+        // When API-2 ThemeHook owns Auto Theme and animated background is off, let API-2 run the single
+        // coordinated fetch + smooth fade and push live updates back via syncLivePalette/syncFromUnified.
+        if (api2ThemeOwnerActive && !animatedBackgroundEnabled) {
+            return;
+        }
+        if (!wantAutoTheme && !animatedBackgroundEnabled) {
             lastArtworkUrl = null;
             artworkRequestGeneration.incrementAndGet();
+            abortInFlightArtworkDownload();
             return;
         }
         String downloadUrl = normalizeArtworkUrl(spotifyImageUrl);
 
         if (downloadUrl == null) {
-            if (fallbackColor != null) {
-                paletteHandler.post(() -> applyArtworkTheme(fallbackColor));
+            if (fallbackColor != null && wantAutoTheme) {
+                int generation = artworkRequestGeneration.incrementAndGet();
+                abortInFlightArtworkDownload();
+                paletteHandler.post(() -> {
+                    if (generation == artworkRequestGeneration.get()) {
+                        lastExtractedSeed = fallbackColor;
+                        applyArtworkTheme(fallbackColor);
+                    }
+                });
             }
-
             return;
         }
 
@@ -1915,24 +2122,30 @@ public class ThemeHook extends SpotifyHook {
         lastArtworkUrl = downloadUrl;
 
         int generation = artworkRequestGeneration.incrementAndGet();
+        abortInFlightArtworkDownload();
 
         Integer cachedColor = artworkColorCache.get(downloadUrl);
 
         if (cachedColor != null && !animatedBackgroundEnabled) {
             paletteHandler.post(() -> {
                 if (generation == artworkRequestGeneration.get()) {
+                    lastExtractedSeed = cachedColor;
                     applyArtworkTheme(cachedColor);
                 }
             });
-
             return;
         }
 
         artworkExecutor.execute(() -> {
+            if (generation != artworkRequestGeneration.get()) return;
             Integer selectedColor = null;
 
             try {
-                Bitmap artwork = downloadArtwork(downloadUrl);
+                Bitmap artwork = downloadArtwork(downloadUrl, generation);
+                if (generation != artworkRequestGeneration.get()) {
+                    if (artwork != null) artwork.recycle();
+                    return;
+                }
 
                 if (artwork != null) {
                     selectedColor = selectArtworkColor(artwork);
@@ -1949,14 +2162,20 @@ public class ThemeHook extends SpotifyHook {
                     artwork.recycle();
                 }
             } catch (Throwable throwable) {
-                XposedBridge.log(throwable);
+                if (generation == artworkRequestGeneration.get()) {
+                    XposedBridge.log(throwable);
+                }
             }
+
+            if (generation != artworkRequestGeneration.get()) return;
 
             if (selectedColor == null) {
                 selectedColor = fallbackColor;
             }
 
             if (selectedColor == null) {
+                // Allow retry on subsequent player-state updates after transient network failure.
+                if (downloadUrl.equals(lastArtworkUrl)) lastArtworkUrl = null;
                 return;
             }
 
@@ -1968,45 +2187,23 @@ public class ThemeHook extends SpotifyHook {
                 if (generation != artworkRequestGeneration.get()) {
                     return;
                 }
-
-
+                lastExtractedSeed = result;
                 applyArtworkTheme(result);
             });
         });
     }
 
     private static String normalizeArtworkUrl(String imageUrl) {
-        if (imageUrl == null) {
-            return null;
-        }
-
-        String trimmed = imageUrl.trim();
-
-        String spotifyPrefix = "spotify:image:";
-
-        if (trimmed.startsWith(spotifyPrefix)) {
-            String imageId = trimmed.substring(spotifyPrefix.length());
-
-            if (imageId.isEmpty()) {
-                return null;
-            }
-
-            return "https://i.scdn.co/image/" + imageId;
-        }
-
-        if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
-            return trimmed;
-        }
-
-
-        return null;
+        return ArtworkUrlResolver.normalizeUrl(imageUrl);
     }
 
-    private static Bitmap downloadArtwork(String imageUrl) throws Exception {
+    private Bitmap downloadArtwork(String imageUrl, int generation) throws Exception {
         HttpURLConnection connection = null;
 
         try {
+            if (generation != artworkRequestGeneration.get()) return null;
             connection = (HttpURLConnection) new URL(imageUrl).openConnection();
+            activeArtworkConnection.set(connection);
 
             connection.setConnectTimeout(6000);
             connection.setReadTimeout(8000);
@@ -2014,12 +2211,14 @@ public class ThemeHook extends SpotifyHook {
             connection.setRequestProperty("User-Agent", "SpotifyPlus/ArtworkTheme");
 
             int status = connection.getResponseCode();
+            if (generation != artworkRequestGeneration.get()) return null;
 
             if (status < 200 || status >= 300) {
                 throw new IllegalStateException("Artwork request returned HTTP " + status);
             }
 
             try (InputStream stream = connection.getInputStream()) {
+                if (generation != artworkRequestGeneration.get()) return null;
                 Bitmap decoded = BitmapFactory.decodeStream(stream);
 
                 if (decoded == null) {
@@ -2050,6 +2249,7 @@ public class ThemeHook extends SpotifyHook {
             }
         } finally {
             if (connection != null) {
+                activeArtworkConnection.compareAndSet(connection, null);
                 connection.disconnect();
             }
         }
@@ -2170,8 +2370,17 @@ public class ThemeHook extends SpotifyHook {
     }
 
     private void applyArtworkTheme(int artworkColor) {
-        if (!themeEnabled || !prefs.getBoolean("auto_theme", false)) return;
-        generateTheme(artworkColor, prefs.getString("auto_theme_mode", "neutral"), lpparm.classLoader);
+        if (!themeEnabled || !(autoThemeEnabled || prefs.getBoolean("auto_theme", false))) return;
+        ThemePaletteGenerator.Style style = autoThemeStyle != null
+                ? autoThemeStyle
+                : ThemePaletteGenerator.Style.parse(prefs.getString("auto_theme_mode", "neutral"));
+        Map<String, Integer> generated = new java.util.LinkedHashMap<>(ThemePaletteGenerator.generate(artworkColor, style));
+        if (manualOverridesEnabled && manualOverrideSlots != null && !manualOverrideSlots.isEmpty()) {
+            generated.putAll(manualOverrideSlots);
+        }
+        applyLegacySlots(ThemePaletteGenerator.toLegacySlots(generated, style));
+        onPaletteChanged(lpparm.classLoader);
+        refreshAlbumGradients();
     }
 
     private static int blendColors(int first, int second, float secondAmount) {
@@ -2484,96 +2693,10 @@ public class ThemeHook extends SpotifyHook {
             themeHandler.post(() -> generateTheme(baseColor, mode, classLoader));
             return;
         }
-        int background = adjustBaseColor(baseColor | 0xFF000000, mode);
-        int text = bestTextColor(background);
-        int textSubdued = ensureContrast(blendColors(text, background, 0.32f), background, text, 4.5);
-
-        float surfaceAmount = "light".equals(mode) ? 0.035f : "dark".equals(mode) ? 0.09f : 0.07f;
-        int surface = blendColors(background, text, surfaceAmount);
-        int surfaceHighlight = blendColors(background, text, surfaceAmount + 0.05f);
-        int surfacePress = blendColors(background, text, surfaceAmount + 0.11f);
-
-        int accent = createThemeAccent(background, text, mode);
-        int onAccent = bestTextColor(accent);
-
-        int tinted = blendColors(background, accent, "neutral".equals(mode) ? 0.24f : 0.20f);
-        int tintedHighlight = blendColors(tinted, text, 0.08f);
-        int tintedPress = blendColors(tinted, text, 0.15f);
-
-        BACKGROUND = background;
-        BACKGROUND_HIGHLIGHT = blendColors(background, text, 0.08f);
-        BACKGROUND_PRESS = blendColors(background, text, 0.15f);
-
-        SURFACE = surface;
-        SURFACE_HIGHLIGHT = surfaceHighlight;
-        SURFACE_PRESS = surfacePress;
-
-        TINTED = tinted;
-        TINTED_HIGHLIGHT = tintedHighlight;
-        TINTED_PRESS = tintedPress;
-
-        TEXT = text;
-        TEXT_SUBDUED = textSubdued;
-
-        ACCENT = accent;
-        ACCENT_HIGHLIGHT = blendColors(accent, onAccent, 0.12f);
-        ACCENT_PRESS = blendColors(accent, onAccent, 0.22f);
-
-        ON_ACCENT = onAccent;
-        ANNOUNCEMENT = accent;
-        DECORATIVE = accent;
-        DECORATIVE_SUBDUED = blendColors(background, accent, 0.42f);
-
-        onPaletteChanged(classLoader);
-    }
-
-    private static int adjustBaseColor(int color, String mode) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(color, hsv);
-
-        switch (mode) {
-            case "light": {
-                hsv[1] = Math.min(hsv[1], 0.42f);
-                hsv[2] = Math.max(hsv[2], 0.90f);
-                break;
-            }
-
-            case "dark": {
-                hsv[1] = Math.max(hsv[1], 0.30f);
-                hsv[2] = Math.min(hsv[2], 0.24f);
-                break;
-            }
-
-            default: {
-                hsv[1] = Math.max(hsv[1], 0.18f);
-                hsv[2] = Math.max(0.16f, Math.min(hsv[2], 0.86f));
-                break;
-            }
-        }
-
-        return Color.HSVToColor(Color.alpha(color), hsv);
-    }
-
-    private static int createThemeAccent(int background, int contrastTarget, String mode) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(background, hsv);
-
-        hsv[1] = Math.max(hsv[1], 0.48f);
-
-        switch (mode) {
-            case "light":
-                hsv[2] = Math.min(Math.max(hsv[2], 0.52f), 0.68f);
-                break;
-
-            case "dark":
-                hsv[2] = Math.max(hsv[2], 0.78f);
-                break;
-
-            default:
-                hsv[2] = relativeLuminance(background) < 0.42 ? Math.max(hsv[2], 0.76f) : Math.min(hsv[2], 0.48f);
-                break;
-        }
-
-        return ensureContrast(Color.HSVToColor(hsv), background, contrastTarget, 3.0);
+        ThemePaletteGenerator.Style style = ThemePaletteGenerator.Style.parse(mode);
+        ThemePaletteGenerator.LegacySlots slots = ThemePaletteGenerator.generateLegacy(baseColor | 0xFF000000, style);
+        applyLegacySlots(slots);
+        onPaletteChanged(classLoader != null ? classLoader : appearanceLoader);
+        refreshAlbumGradients();
     }
 }

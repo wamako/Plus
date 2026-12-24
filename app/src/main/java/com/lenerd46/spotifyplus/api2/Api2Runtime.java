@@ -104,6 +104,11 @@ public final class Api2Runtime {
         String dataDir=hookDataDir;
         if(loader==null||dex==null||dataDir==null)return;
         new ThemeHook().init(dataDir,loader,dex);
+        Object initialPlayerState = References.playerState.get();
+        if (initialPlayerState != null) {
+            Utils.playerState = initialPlayerState;
+            try { ThemeHook.onPlayerState(initialPlayerState); } catch (Throwable ignored) {}
+        }
         new UiInspectorHook().init(loader,dex);
         new SongChangeHook().init(loader,dex);
         new SleepTimerHook().init(loader,dex);
@@ -250,7 +255,10 @@ public final class Api2Runtime {
             if(current!=null&&!current.isEmpty()&&!current.equals(token)){token=current;Utils.token=current;SpotifyNativeBridge.sendJsonEvent("event.updateToken",new JSONObject().put("accessToken",current));}
             Object state=References.playerState.get();
             if(state!=null){
+                Utils.playerState=state;
                 SpotifyServices.onPlayerState(state);
+                try{ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
+                try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
                 try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
             }
         }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not refresh extension player state",e);}
@@ -258,6 +266,7 @@ public final class Api2Runtime {
     }
     public static void onPlayerState(Object state){
         try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
+        try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
         if(!enabled)return;
         Utils.playerState=state;
         if(started){try{SpotifyServices.onPlayerState(state);ThemeHook.onPlayerState(state);NowPlayingUITarget.refresh();}catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}}

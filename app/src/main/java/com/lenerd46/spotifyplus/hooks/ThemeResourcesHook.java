@@ -178,10 +178,15 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
     }
 
     private static int readableSurface(int color) {
-        var config=com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
-        if(!config.highContrast()) return color;
-        return com.lenerd46.spotifyplus.theme.ThemeContrast.blend(color|0xff000000,0xff000000,
-                com.lenerd46.spotifyplus.theme.ThemeContrast.scrimAlpha(color,0,7)/255f);
+        var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+        double minContrast = config.highContrast() ? 7.0 : 4.5;
+        int opaque = color | 0xff000000;
+        if (com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(0xffffffff, opaque) >= minContrast) {
+            return color;
+        }
+        int scrim = com.lenerd46.spotifyplus.theme.ThemeContrast.scrimAlpha(opaque, 0, minContrast);
+        int darkened = com.lenerd46.spotifyplus.theme.ThemeContrast.blend(opaque, 0xff000000, scrim / 255f);
+        return (color & 0xff000000) | (darkened & 0x00ffffff);
     }
     private static int readableAccent(int color,int background) {
         return com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().highContrastAccent(color,background);

@@ -1191,26 +1191,96 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     }
                                 });
 
+                                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State initialUnified =
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.loadAndMigrate(activity);
                                 MaterialSwitch themeEnabled = view.findViewById(R.id.switch_theme_enabled);
-                                themeEnabled.setChecked(prefs.getBoolean("theme_enabled", false));
+                                MaterialSwitch autoTheme = view.findViewById(R.id.switch_auto_theme);
+                                MaterialSwitch autoThemeFade = view.findViewById(R.id.switch_auto_theme_fade);
+                                MaterialButton resetOverrides = view.findViewById(R.id.btn_reset_manual_overrides);
+                                View completeControlHeader = view.findViewById(R.id.row_complete_control_header);
+                                View completeControlContainer = view.findViewById(R.id.complete_control_container);
+                                TextView completeControlIndicator = view.findViewById(R.id.toggle_complete_control_indicator);
+
+                                Runnable syncNativeFallback = () -> {
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State state =
+                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromLegacyMap(prefs.getAll());
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.save(activity, state);
+                                    ThemeHook.syncFromUnified(state, null);
+                                    if (resetOverrides != null) {
+                                        resetOverrides.setVisibility(state.manualOverrides ? View.VISIBLE : View.GONE);
+                                    }
+                                };
+
+                                if (resetOverrides != null) {
+                                    resetOverrides.setVisibility(initialUnified.manualOverrides ? View.VISIBLE : View.GONE);
+                                    resetOverrides.setOnClickListener(btn -> {
+                                        prefs.edit()
+                                                .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, false)
+                                                .putString(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDE_SLOTS, "")
+                                                .apply();
+                                        syncNativeFallback.run();
+                                        ThemeHook.refreshCurrentArtwork(true);
+                                    });
+                                }
+                                if (completeControlHeader != null && completeControlContainer != null) {
+                                    completeControlHeader.setOnClickListener(header -> {
+                                        boolean open = completeControlContainer.getVisibility() != View.VISIBLE;
+                                        completeControlContainer.setVisibility(open ? View.VISIBLE : View.GONE);
+                                        if (completeControlIndicator != null) {
+                                            completeControlIndicator.setText(open ? "Hide" : "Show");
+                                        }
+                                    });
+                                }
+
+                                themeEnabled.setChecked(initialUnified.enabled);
                                 themeEnabled.setOnCheckedChangeListener((button, value) -> {
                                     prefs.edit().putBoolean("theme_enabled", value).apply();
-                                    ThemeHook.setThemeEnabled(value, lpparm.classLoader);
+                                    syncNativeFallback.run();
                                 });
 
-                                MaterialSwitch autoTheme = view.findViewById(R.id.switch_auto_theme);
-                                autoTheme.setChecked(prefs.getBoolean("auto_theme", false));
-                                autoTheme.setOnCheckedChangeListener((button, value) -> prefs.edit().putBoolean("auto_theme", value).apply());
+                                autoTheme.setChecked(initialUnified.autoTheme);
+                                autoTheme.setOnCheckedChangeListener((button, value) -> {
+                                    SharedPreferences.Editor ed = prefs.edit().putBoolean("auto_theme", value);
+                                    if (value && !themeEnabled.isChecked()) {
+                                        ed.putBoolean("theme_enabled", true);
+                                        themeEnabled.setChecked(true);
+                                    }
+                                    ed.apply();
+                                    syncNativeFallback.run();
+                                    if (value) ThemeHook.refreshCurrentArtwork(true);
+                                });
 
-                                bindRadioButtons(view, prefs, "generated_theme_mode", "neutral", new int[]{R.id.rb_generated_light, R.id.rb_generated_neutral, R.id.rb_generated_dark}, new String[]{"light", "neutral", "dark"});
-                                bindRadioButtons(view, prefs, "auto_theme_mode", "neutral", new int[]{R.id.rb_auto_light, R.id.rb_auto_neutral, R.id.rb_auto_dark}, new String[]{"light", "neutral", "dark"});
+                                if (autoThemeFade != null) {
+                                    autoThemeFade.setChecked(initialUnified.autoThemeFade);
+                                    autoThemeFade.setOnCheckedChangeListener((button, value) -> {
+                                        prefs.edit().putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_AUTO_FADE, value).apply();
+                                        syncNativeFallback.run();
+                                    });
+                                    View fadeRow = view.findViewById(R.id.row_auto_theme_fade);
+                                    if (fadeRow != null) fadeRow.setOnClickListener(r -> autoThemeFade.toggle());
+                                }
+
+                                bindRadioButtons(view, prefs, "generated_theme_mode", "neutral", new int[]{R.id.rb_generated_light, R.id.rb_generated_neutral, R.id.rb_generated_dark}, new String[]{"light", "neutral", "dark"}, null);
+                                bindRadioButtons(view, prefs, "auto_theme_mode", "neutral", new int[]{R.id.rb_auto_light, R.id.rb_auto_neutral, R.id.rb_auto_dark}, new String[]{"light", "neutral", "dark"}, () -> {
+                                    syncNativeFallback.run();
+                                    ThemeHook.refreshCurrentArtwork(true);
+                                });
 
                                 bindColorRow(activity, view, prefs, R.id.row_generated_theme_color, "theme_base", 0xFF0077B6);
                                 view.findViewById(R.id.btn_generate_theme).setOnClickListener(z -> {
                                     int color = prefs.getInt("theme_base", 0xFF0077B6);
                                     String mode = prefs.getString("generated_theme_mode", "neutral");
+                                    prefs.edit()
+                                            .putBoolean("theme_enabled", true)
+                                            .putBoolean("auto_theme", false)
+                                            .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, false)
+                                            .putString(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDE_SLOTS, "")
+                                            .apply();
+                                    themeEnabled.setChecked(true);
+                                    autoTheme.setChecked(false);
                                     ThemeHook.generateTheme(color, mode, lpparm.classLoader);
                                     saveCurrentTheme(prefs);
+                                    syncNativeFallback.run();
                                 });
 
                                 bindColorRow(activity, view, prefs, R.id.row_color_background, "theme_background", ThemeHook.BACKGROUND);
@@ -1242,7 +1312,15 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 bindColorRow(activity, view, prefs, R.id.row_color_scrim, "theme_scrim", ThemeHook.SCRIM);
                                 bindColorRow(activity, view, prefs, R.id.row_color_on_accent, "theme_on_accent", ThemeHook.ON_ACCENT);
-                                view.findViewById(R.id.btn_apply_custom_theme).setOnClickListener(x -> ThemeHook.applyCustomTheme(prefs, lpparm.classLoader));
+                                view.findViewById(R.id.btn_apply_custom_theme).setOnClickListener(x -> {
+                                    prefs.edit()
+                                            .putBoolean("theme_enabled", true)
+                                            .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, true)
+                                            .apply();
+                                    themeEnabled.setChecked(true);
+                                    ThemeHook.applyCustomTheme(prefs, lpparm.classLoader);
+                                    if (resetOverrides != null) resetOverrides.setVisibility(View.VISIBLE);
+                                });
                             });
 
                             aboutSettings.setOnClickListener(v -> {
@@ -1820,7 +1898,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
         return preset.unit ? java.util.concurrent.TimeUnit.HOURS.toMillis(preset.value) : java.util.concurrent.TimeUnit.MINUTES.toMillis(preset.value);
     }
 
-    private void bindRadioButtons(View root, SharedPreferences prefs, String prefKey, String defaultValue, int[] buttonIds, String[] values) {
+    private void bindRadioButtons(View root, SharedPreferences prefs, String prefKey, String defaultValue, int[] buttonIds, String[] values, Runnable onChanged) {
         MaterialRadioButton[] buttons = new MaterialRadioButton[buttonIds.length];
         String selectedValue = prefs.getString(prefKey, defaultValue);
         for (int i = 0; i < buttonIds.length; i++) {
@@ -1833,6 +1911,7 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                 if (!checked) return;
                 for (int j = 0; j < buttons.length; j++) if (j != selectedIndex) buttons[j].setChecked(false);
                 prefs.edit().putString(prefKey, values[selectedIndex]).apply();
+                if (onChanged != null) onChanged.run();
             });
         }
     }

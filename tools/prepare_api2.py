@@ -1,28 +1,133 @@
 #!/usr/bin/env python3
 """Build the pinned API-2 runtime; retain the legacy module and verified 9.1.94 hooks."""
-import argparse, hashlib, json, re, pathlib, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+import argparse, hashlib, json, os, re, pathlib, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request, zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 UPSTREAM = '615455bf0a7a81cd2d01382a1f1e9e0a699fb082'
+UPSTREAM_UPDATES = 'c407383820660d4273703f53d517ce12beced77e'
 RUNTIME_SHA = 'd94cabfe0f6fdeb07a81da60030bf8e63eab4c3a5339bc99fcda81028788cf48'
 R11_SHA = '176aac1fec257cf18b7f2fc002f5cad2be2f9cc774a69694094e34555abb5df2'
 NODE_SHA = 'ce00e709fe6b84c5a57b48cbcba8549cf594d752d386a93a8b2c6b76fb9d021a'
 LYRICS = '6e60d0a038149c2df72664275d35beb2916cafd1'
 LYRICS_WAVE1 = '83238365a111503e55f1be71ff376e4806af6dc3'
 PLAY_NEXT = '1f46c661117f76f5914387071fb804db16514878'
+SOURCE_MIRROR_BASE = 'https://github.com/wamako/Plus/releases/download/build-sources-v1'
+SOURCE_ARCHIVES = {
+    ('SpotifyPlus', UPSTREAM): {
+        'asset': f'spotify-plus-{UPSTREAM}.tar.gz',
+        'sha256': '762c59a362e6d54cb68f0b87d1341fe502e084295ccb3ad1c020f422369cbd39',
+        'size': 7421467,
+    },
+    ('SpotifyPlus', UPSTREAM_UPDATES): {
+        'asset': f'spotify-plus-{UPSTREAM_UPDATES}.tar.gz',
+        'sha256': '5c285c53fd288322deb2ff393430736d5458bc38606ea018be3c2d792ab3b68b',
+        'size': 7655777,
+    },
+    ('beautiful-lyrics-spotify-plus', LYRICS_WAVE1): {
+        'asset': f'beautiful-lyrics-spotify-plus-{LYRICS_WAVE1}.tar.gz',
+        'sha256': '70ae8a19bf5dcdf12123b555179a760a6cd0c4f35505e0ff1c6bef089ad5d63c',
+        'size': 198847581,
+    },
+    ('spotifyplus-extensions', PLAY_NEXT): {
+        'asset': f'spotifyplus-extensions-{PLAY_NEXT}.tar.gz',
+        'sha256': '7f6a3dde583f41ecdb32a823af44542d2095f4a0d4d5d6ab6780b3662dd48fb9',
+        'size': 7907785,
+    },
+}
+RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
-def download(url, path):
+def sha256_file(path):
+    with pathlib.Path(path).open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+def _retry_delay(error, attempt, base_delay):
+    if isinstance(error, urllib.error.HTTPError) and error.headers:
+        header = error.headers.get('Retry-After')
+        if header:
+            try:
+                return min(60.0, max(0.5, float(header.strip())))
+            except ValueError:
+                pass
+    return min(60.0, base_delay * (2 ** attempt))
+
+def download(url, path, retries=4, base_delay=2.0):
+    path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=90) as response, path.open('wb') as target:
-        shutil.copyfileobj(response, target)
+    last_error = None
+    for attempt in range(retries + 1):
+        fd, tmp_name = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+        os.close(fd)
+        tmp_path = pathlib.Path(tmp_name)
+        try:
+            request = urllib.request.Request(url, headers={'User-Agent': 'SpotifyPlus-CI/1.0'})
+            with urllib.request.urlopen(request, timeout=90) as response, tmp_path.open('wb') as target:
+                shutil.copyfileobj(response, target)
+            os.replace(tmp_path, path)
+            return
+        except urllib.error.HTTPError as error:
+            tmp_path.unlink(missing_ok=True)
+            last_error = error
+            if error.code not in RETRYABLE_HTTP_STATUSES or attempt >= retries:
+                raise
+            time.sleep(_retry_delay(error, attempt, base_delay))
+        except (urllib.error.URLError, TimeoutError) as error:
+            tmp_path.unlink(missing_ok=True)
+            last_error = error
+            if attempt >= retries:
+                raise
+            time.sleep(_retry_delay(error, attempt, base_delay))
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    if last_error:
+        raise last_error
 
-def archive(owner, repo, commit, destination):
+def _upstream_archive_url(owner, repo, commit):
+    if repo == 'SpotifyPlus':
+        return f'https://gitlab.com/LeNerd46/spotify-plus/-/archive/{commit}/spotify-plus-{commit}.tar.gz'
+    return f'https://codeload.github.com/{owner}/{repo}/tar.gz/{commit}'
+
+def _verify_pinned_archive(path, pinned):
+    if not pinned:
+        return True
+    p = pathlib.Path(path)
+    return p.is_file() and p.stat().st_size == pinned['size'] and sha256_file(p) == pinned['sha256']
+
+def archive(owner, repo, commit, destination, cache_dir=None):
+    destination = pathlib.Path(destination)
     if destination.is_dir(): return
+    pinned = SOURCE_ARCHIVES.get((repo, commit))
+    archives_dir = pathlib.Path(cache_dir) if cache_dir is not None else (ROOT / '.api2-cache' / 'archives')
+    archives_dir.mkdir(parents=True, exist_ok=True)
+    asset_name = pinned['asset'] if pinned else f'{repo}-{commit}.tar.gz'
+    cached_archive = archives_dir / asset_name
+
+    if cached_archive.is_file():
+        if pinned and not _verify_pinned_archive(cached_archive, pinned):
+            cached_archive.unlink(missing_ok=True)
+
+    if not cached_archive.is_file():
+        urls = []
+        if pinned:
+            urls.append((f"{SOURCE_MIRROR_BASE}/{pinned['asset']}", True))
+        urls.append((_upstream_archive_url(owner, repo, commit), bool(pinned)))
+        last_error = None
+        for url, verify_digest in urls:
+            with tempfile.TemporaryDirectory(dir=archives_dir) as dl_tmp:
+                candidate = pathlib.Path(dl_tmp) / asset_name
+                try:
+                    download(url, candidate)
+                    if verify_digest and not _verify_pinned_archive(candidate, pinned):
+                        raise ValueError(f'Checksum mismatch for {asset_name} from {url}')
+                    os.replace(candidate, cached_archive)
+                    last_error = None
+                    break
+                except Exception as error:
+                    last_error = error
+        if last_error is not None:
+            raise last_error
+
     with tempfile.TemporaryDirectory() as tmp:
-        package = pathlib.Path(tmp) / 'source.tar.gz'
-        url = (f'https://gitlab.com/LeNerd46/spotify-plus/-/archive/{commit}/spotify-plus-{commit}.tar.gz'
-               if repo == 'SpotifyPlus' else f'https://codeload.github.com/{owner}/{repo}/tar.gz/{commit}')
-        download(url, package)
-        with tarfile.open(package) as source:
+        with tarfile.open(cached_archive) as source:
             source.extractall(pathlib.Path(tmp) / 'extracted', filter='data')
         source = next((pathlib.Path(tmp) / 'extracted').iterdir())
         shutil.copytree(source, destination)
@@ -119,7 +224,7 @@ def main():
                 shutil.copytree(args.source/relative,source/relative,dirs_exist_ok=True)
         else: archive('LeNerd46','SpotifyPlus',UPSTREAM,source)
     updates=cache/'upstream-updates-c407383'
-    archive('LeNerd46','SpotifyPlus','c407383820660d4273703f53d517ce12beced77e',updates)
+    archive('LeNerd46','SpotifyPlus',UPSTREAM_UPDATES,updates)
     if 'parseAuthors' not in (source/'app/src/main/assets/nodejs-src/loader/script-manifest.ts').read_text(encoding='utf-8'):
         run([sys.executable,str(ROOT/'tools/apply_upstream_updates.py'),'--source',str(source),'--upstream',str(updates)],ROOT)
         from apply_compatibility_ui import apply as apply_compatibility_ui

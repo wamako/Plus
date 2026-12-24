@@ -3,8 +3,13 @@ package com.lenerd46.spotifyplus.theme;
 import com.google.gson.JsonObject;
 import org.junit.Test;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -169,5 +174,120 @@ public class UnifiedThemeStoreTest {
         assertNotNull(colorOnly);
         assertNull(colorOnly.url());
         assertEquals(Integer.valueOf(0xFFFFD600), colorOnly.fallbackColor());
+    }
+
+    @Test
+    public void loadAndMigrateCachesInMemoryAndInvalidatesOnExternalFileChange() throws Exception {
+        File dir = Files.createTempDirectory("theme-store-cache-test").toFile();
+        File jsonFile = new File(dir, UnifiedThemeStore.THEME_JSON_NAME);
+        try {
+            UnifiedThemeStore.invalidateCache();
+            UnifiedThemeStore.State firstState = new UnifiedThemeStore.State(
+                    true, true, ThemePaletteGenerator.Style.DARK, true,
+                    0xFF1D4ED8, ThemePaletteGenerator.Style.DARK, false, 0.18,
+                    ThemePaletteGenerator.generate(0xFF1D4ED8, ThemePaletteGenerator.Style.DARK),
+                    Collections.emptyMap()
+            );
+            UnifiedThemeStore.writeJsonFile(jsonFile, firstState);
+
+            AtomicInteger prefsReads = new AtomicInteger();
+            Map<String, Object> unifiedPrefs = Map.of(UnifiedThemeStore.SCHEMA_KEY, UnifiedThemeStore.SCHEMA_VERSION);
+            UnifiedThemeStore.State loaded1 = UnifiedThemeStore.loadAndMigrateCore(
+                    jsonFile,
+                    () -> { prefsReads.incrementAndGet(); return unifiedPrefs; },
+                    () -> UnifiedThemeStore.SCHEMA_VERSION,
+                    null
+            );
+            UnifiedThemeStore.State loaded2 = UnifiedThemeStore.loadAndMigrateCore(
+                    jsonFile,
+                    () -> { prefsReads.incrementAndGet(); return unifiedPrefs; },
+                    () -> UnifiedThemeStore.SCHEMA_VERSION,
+                    null
+            );
+            assertEquals(1, prefsReads.get());
+            assertEquals(loaded1.seedColor, loaded2.seedColor);
+            assertEquals(loaded1.autoThemeStyle, loaded2.autoThemeStyle);
+
+            // External modification (e.g., backup restore) with different content length invalidates cache
+            String restoredJson = "{\"enabled\":true,\"autoTheme\":false,\"autoThemeFade\":false,\"autoThemeStyle\":\"light\",\"seedColor\":\"#FF3366\",\"colors\":{\"background\":\"#112233\",\"accent\":\"#FF3366\"}}";
+            Files.write(jsonFile.toPath(), restoredJson.getBytes(StandardCharsets.UTF_8));
+            UnifiedThemeStore.State afterExternal = UnifiedThemeStore.loadAndMigrateCore(
+                    jsonFile,
+                    () -> { prefsReads.incrementAndGet(); return unifiedPrefs; },
+                    () -> UnifiedThemeStore.SCHEMA_VERSION,
+                    null
+            );
+            assertEquals(2, prefsReads.get());
+            assertFalse(afterExternal.autoTheme);
+            assertEquals(ThemePaletteGenerator.Style.LIGHT, afterExternal.autoThemeStyle);
+            assertEquals(0xFFFF3366, afterExternal.seedColor);
+
+            // Explicit invalidateCache forces re-read even without file change
+            UnifiedThemeStore.invalidateCache();
+            UnifiedThemeStore.loadAndMigrateCore(
+                    jsonFile,
+                    () -> { prefsReads.incrementAndGet(); return unifiedPrefs; },
+                    () -> UnifiedThemeStore.SCHEMA_VERSION,
+                    null
+            );
+            assertEquals(3, prefsReads.get());
+        } finally {
+            UnifiedThemeStore.invalidateCache();
+            jsonFile.delete();
+            dir.delete();
+        }
+    }
+
+    @Test
+    public void saveCoreUpdatesCacheSynchronouslyAndPersistsRapidSavesAsynchronously() throws Exception {
+        File dir = Files.createTempDirectory("theme-store-async-test").toFile();
+        File jsonFile = new File(dir, UnifiedThemeStore.THEME_JSON_NAME);
+        try {
+            UnifiedThemeStore.invalidateCache();
+            AtomicInteger prefWrites = new AtomicInteger();
+            Map<String, Object> unifiedPrefs = Map.of(UnifiedThemeStore.SCHEMA_KEY, UnifiedThemeStore.SCHEMA_VERSION);
+
+            UnifiedThemeStore.State s1 = new UnifiedThemeStore.State(
+                    true, false, ThemePaletteGenerator.Style.DARK, true,
+                    0xFFAA0000, ThemePaletteGenerator.Style.DARK, false, 0.18,
+                    ThemePaletteGenerator.generate(0xFFAA0000, ThemePaletteGenerator.Style.DARK),
+                    Collections.emptyMap()
+            );
+            UnifiedThemeStore.State s2 = new UnifiedThemeStore.State(
+                    true, true, ThemePaletteGenerator.Style.LIGHT, false,
+                    0xFF00AA55, ThemePaletteGenerator.Style.LIGHT, false, 0.25,
+                    ThemePaletteGenerator.generate(0xFF00AA55, ThemePaletteGenerator.Style.LIGHT),
+                    Collections.emptyMap()
+            );
+
+            UnifiedThemeStore.saveCore(jsonFile, s1, prefWrites::incrementAndGet);
+            UnifiedThemeStore.saveCore(jsonFile, s2, prefWrites::incrementAndGet);
+
+            // Cache immediately reflects final saved state before awaiting disk executor
+            UnifiedThemeStore.State immediate = UnifiedThemeStore.loadAndMigrateCore(
+                    jsonFile,
+                    () -> unifiedPrefs,
+                    () -> UnifiedThemeStore.SCHEMA_VERSION,
+                    null
+            );
+            assertEquals(2, prefWrites.get());
+            assertTrue(immediate.autoTheme);
+            assertFalse(immediate.autoThemeFade);
+            assertEquals(ThemePaletteGenerator.Style.LIGHT, immediate.autoThemeStyle);
+            assertEquals(0xFF00AA55, immediate.seedColor);
+
+            // After background executor completes, disk file matches the final coalesced state
+            UnifiedThemeStore.awaitPendingWritesForTest();
+            assertTrue(jsonFile.isFile());
+            UnifiedThemeStore.State fromDisk = UnifiedThemeStore.fromApi2JsonString(UnifiedThemeStore.readRawFile(jsonFile));
+            assertTrue(fromDisk.autoTheme);
+            assertFalse(fromDisk.autoThemeFade);
+            assertEquals(ThemePaletteGenerator.Style.LIGHT, fromDisk.autoThemeStyle);
+            assertEquals(0xFF00AA55, fromDisk.seedColor);
+        } finally {
+            UnifiedThemeStore.invalidateCache();
+            jsonFile.delete();
+            dir.delete();
+        }
     }
 }

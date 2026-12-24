@@ -13,11 +13,15 @@ import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Narrow built-in Settings bridge. Native preference owners remain authoritative. */
 public final class UnifiedSettingsBridge {
     public static final String SETTINGS_ID = "com.lenerd.settings";
     public static final String PREFIX = "@unified/";
+    private static final AtomicLong contextRevision = new AtomicLong(1L);
+    private static final AtomicBoolean revisionListenersRegistered = new AtomicBoolean(false);
     private static String lastResult = "{}";
     private static java.lang.ref.WeakReference<Activity> pendingActivity = new java.lang.ref.WeakReference<>(null);
     private static String pendingPage;
@@ -45,20 +49,43 @@ public final class UnifiedSettingsBridge {
         return SETTINGS_ID.equals(scriptId) && key != null && key.startsWith(PREFIX);
     }
 
+    private static void ensureRevisionListenersRegistered() {
+        if (revisionListenersRegistered.compareAndSet(false, true)) {
+            com.lenerd46.spotifyplus.hooks.ThemeHook.addPaletteListener(UnifiedSettingsBridge::bumpContextRevision);
+            AppearanceController.addListener(UnifiedSettingsBridge::bumpContextRevision);
+        }
+    }
+
+    static void bumpContextRevision() {
+        contextRevision.incrementAndGet();
+    }
+
+    static String contextRevisionKey(int widthDp, float fontScale) {
+        return contextRevision.get() + ":" + widthDp + ":" + Float.floatToRawIntBits(fontScale);
+    }
+
+    private static String contextRevisionKey(Activity activity) {
+        ensureRevisionListenersRegistered();
+        var cfg = activity.getResources().getConfiguration();
+        return contextRevisionKey(cfg.screenWidthDp, cfg.fontScale);
+    }
+
     public static synchronized String get(Activity activity, String scriptId, String key) {
         if (!authorized(scriptId,key) || activity == null) return null;
         try {
             return switch (key) {
                 case "@unified/native-child" -> takeNativeChild(activity);
+                case "@unified/context-rev" -> new JSONObject()
+                        .put("rev", contextRevisionKey(activity)).toString();
                 case "@unified/context" -> new JSONObject()
                         .put("width",activity.getResources().getConfiguration().screenWidthDp)
                         .put("fontScale",activity.getResources().getConfiguration().fontScale)
+                        .put("rev", contextRevisionKey(activity))
                         .put("palette",palette()).toString();
                 case "@unified/layout" -> new JSONObject(LayoutProfiles.write(LayoutPreferences.load(activity)))
                         .put("editable", LayoutPreferences.editable(activity)).toString();
                 case "@unified/appearance" -> new JSONObject(appearanceValues(activity)).toString();
-                case "@unified/theme" -> com.lenerd46.spotifyplus.theme.UnifiedThemeStore.toApi2Json(
-                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.loadAndMigrate(activity)).toString();
+                case "@unified/theme" -> com.lenerd46.spotifyplus.theme.UnifiedThemeStore.loadCachedApi2Json(activity);
                 case "@unified/result" -> lastResult;
                 default -> null;
             };
@@ -106,6 +133,7 @@ public final class UnifiedSettingsBridge {
                                 if (!AppearanceController.updatePreview(id, entry.getKey(), entry.getValue()))
                                     throw new IllegalStateException("Appearance preview ended");
                             ok = AppearanceController.applyPreview(id);
+                            if (ok) bumpContextRevision();
                             message = ok ? "Appearance saved" : "Appearance could not be saved";
                         } finally { AppearanceController.cancelPreview(id); }
                     }
@@ -122,6 +150,7 @@ public final class UnifiedSettingsBridge {
                             com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromApi2Json(payload);
                     com.lenerd46.spotifyplus.theme.UnifiedThemeStore.save(activity, next);
                     com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(next, null);
+                    bumpContextRevision();
                     ok = true;
                     message = "Theme saved";
                 }

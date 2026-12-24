@@ -37,4 +37,14 @@ public class UnifiedSettingsBridgeTest {
         assertTrue(StorageBackupHelper.isAllowedBackupPrefName("SpotifyPlusLayout", Set.of()));
         assertFalse(StorageBackupHelper.isAllowedBackupPrefName("../SpotifyPlusLayout", Set.of()));
     }
+
+    @Test public void contextRevisionChangesOnRevisionBumpOrConfigurationChange() {
+        String base = UnifiedSettingsBridge.contextRevisionKey(412, 1.0f);
+        assertEquals(base, UnifiedSettingsBridge.contextRevisionKey(412, 1.0f));
+        assertNotEquals(base, UnifiedSettingsBridge.contextRevisionKey(800, 1.0f));
+        assertNotEquals(base, UnifiedSettingsBridge.contextRevisionKey(412, 1.3f));
+
+        UnifiedSettingsBridge.bumpContextRevision();
+        assertNotEquals(base, UnifiedSettingsBridge.contextRevisionKey(412, 1.0f));
+    }
 }

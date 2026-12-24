@@ -23,4 +23,15 @@ public class NativeSettingsMenuTest {
         assertTrue(NativeSettingsMenu.matches("", "Developer", "Local extensions"));
         assertFalse(NativeSettingsMenu.matches("lyrics", "Theme", "Custom and automatic themes"));
     }
+
+    @Test public void forceRefreshOnDetachRequiresActualVisualChange() {
+        int[] basePalette = {0xFF121212, 0xFF1F1F1F, 0xFFFFFFFF, 0xFF1ED760};
+        int[] samePalette = {0xFF121212, 0xFF1F1F1F, 0xFFFFFFFF, 0xFF1ED760};
+        int[] changedPalette = {0xFF102030, 0xFF183048, 0xFFFFFFFF, 0xFF3CC0AE};
+
+        assertFalse(NativeSettingsMenu.shouldForceRefreshOnDetach(false, basePalette, samePalette, "cfgA", "cfgA"));
+        assertTrue(NativeSettingsMenu.shouldForceRefreshOnDetach(true, basePalette, samePalette, "cfgA", "cfgA"));
+        assertTrue(NativeSettingsMenu.shouldForceRefreshOnDetach(false, basePalette, changedPalette, "cfgA", "cfgA"));
+        assertTrue(NativeSettingsMenu.shouldForceRefreshOnDetach(false, basePalette, samePalette, "cfgA", "cfgB"));
+    }
 }

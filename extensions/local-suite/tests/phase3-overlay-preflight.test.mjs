@@ -251,9 +251,18 @@ test("Phase 3 runtime inside compiled bookmarks-plus bundle: overlay HUD, contex
       dispatchReactEvent(b.props.onPress.id, { surfaceId: "sideDrawer" });
     };
 
-    await until(() => text(drawerTree).includes("Up-Next Peek (Phase 3.5)"));
-    assert.ok(text(drawerTree).includes("Smart Auto-Skip & Trashbin (Phase 3.6)"));
-    assert.ok(text(drawerTree).includes("NowPlaying Badges & Spotify Code (Phase 3.8)"));
+    await until(() => Boolean(findBtn("Playback")) && Boolean(findBtn("Filters & Tools")));
+    press("Playback");
+    await until(() => Boolean(findBtn("▸ Up-Next Peek · Lead window")));
+    press("▸ Up-Next Peek · Lead window");
+    await until(() => text(drawerTree).includes("Up-Next Peek"));
+    assert.ok(!text(drawerTree).includes("(Phase 3.5)"));
+    press("Filters & Tools");
+    await until(() => text(drawerTree).includes("Smart Auto-Skip & Trashbin"));
+    assert.ok(text(drawerTree).includes("NowPlaying Badges & Spotify Code"));
+    assert.ok(!text(drawerTree).includes("(Phase 3.6)"));
+    assert.ok(!text(drawerTree).includes("(Phase 3.7b / Item 27)"));
+    assert.ok(!text(drawerTree).includes("(Phase 3.8)"));
 
     const playbackBeforeLinks = skipCount;
     press("Find on Other Services (Odesli)");
@@ -598,6 +607,8 @@ test("Mounted cross-extension discovery prefs: Queue & Bookmarks+ artist exclusi
 
     await waitUntil(() => readSurface("playlistSurface").includes("Load and classify genres"), "Playlist Plus mount");
     pressOn("playlistSurface", "Load and classify genres");
+    await waitUntil(() => readSurface("playlistSurface").includes("Done."), "Playlist Plus load done");
+    pressOn("playlistSurface", "Browse");
     await waitUntil(
       () =>
         readSurface("playlistSurface").includes("Never Gonna Give You Up") &&
@@ -606,6 +617,11 @@ test("Mounted cross-extension discovery prefs: Queue & Bookmarks+ artist exclusi
     );
 
     // 2. Save artist exclusion for Rick Astley inside Queue & Bookmarks+ while Playlist Plus stays open!
+    await waitUntil(
+      () => Boolean(readSurface("bookmarksSurface") && findButton("bookmarksSurface", "Filters & Tools")),
+      "Queue & Bookmarks+ Filters & Tools tab",
+    );
+    pressOn("bookmarksSurface", "Filters & Tools");
     await waitUntil(
       () => Boolean(readSurface("bookmarksSurface") && findButton("bookmarksSurface", "Exclude Rick Astley from Discovery")),
       "Queue & Bookmarks+ exclude button",

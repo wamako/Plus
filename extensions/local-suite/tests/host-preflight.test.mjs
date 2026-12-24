@@ -526,10 +526,16 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         await until(() => text(tree).includes("32-character"), "key validation feedback");
         assert.equal(values.get("com.wamako.genres:lastfm-key"), keyA);
         await open("Playlist Plus");
+        press("Settings");
+        await until(() => text(tree).includes(keyLabel), "playlist settings tab");
         assert.equal(input(keyLabel).props.text, "", "each extension has separate private settings");
         enter(keyLabel, keyB); press("Save key");
         await until(() => text(tree).includes("Last.fm API key saved"), "playlist key save");
+        press("Source");
+        await until(() => text(tree).includes("Load and classify genres"), "playlist source tab");
         press("Load and classify genres");
+        await until(() => text(tree).includes("Done."), "503 fallback load completion");
+        press("Browse");
         await until(() => text(tree).includes("hip hop · 3 (100%)"), "503 fallback classification");
         assert.match(text(tree), /Last.fm.*503/);
         assert.equal(values.get("com.wamako.playlistplus:lastfm-key"), keyB);
@@ -585,6 +591,8 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         assert.equal(http.filter(c => c.url.hostname === "musicbrainz.org").length, 2);
         await open("Playlist Plus");
         press("Load Liked Songs");
+        await until(() => text(tree).includes("Done."), "liked songs load completion");
+        press("Browse");
         await until(() => text(tree).includes("3 tracks in preview"), "all songs preview without genre filters");
         assert.match(text(tree), /3 tracks have unknown genres/);
         assert.equal(
@@ -700,7 +708,13 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
           c.url.hostname === "ws.audioscrobbler.com" || c.url.hostname === "musicbrainz.org"
         ).length, 0, "loading likes does not request genre enrichment");
         assert.ok(!text(tree).includes("hip hop · 3 (100%)"));
+        assert.equal(likedPages, 4, "Sort Play plus Playlist Plus load read two collection pages each");
         press("Load and classify genres");
+        await until(() => text(tree).includes("Done."), "liked classification completes");
+        press("Browse");
+      } else {
+        await until(() => text(tree).includes("Done."), "genre classification load completes");
+        press("Browse");
       }
       if (likedReads) {
         await until(() => text(tree).includes("3 tracks have unknown genres"), "unknown genres retained for metadata-missing likes");
@@ -741,7 +755,7 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
       }
       if (likedReads) {
         assert.match(text(tree), /Spotify saved collection/);
-        assert.equal(likedPages, 4, "cached Sort Play plus Playlist Plus load and explicit classification read two collection pages each");
+        assert.equal(likedPages, 6, "Sort Play plus Playlist Plus load and explicit classification read two collection pages each");
         assert.ok(
           http.every(
             (c) =>
@@ -756,25 +770,37 @@ for (const mode of ["web", "native", "likes", "no-icu", "no-codecs", "large-like
         values.set("com.wamako.playlistplus:liked-username", "other-account");
         await open("Playlist Plus");
         press("Load Liked Songs");
-        await until(() => text(tree).includes("44 tracks in preview") && text(tree).includes("Done."), "other-account membership");
+        await until(() => text(tree).includes("Done.") && text(tree).includes("44 tracks loaded"), "other-account membership");
+        press("Browse");
+        await until(() => text(tree).includes("44 tracks in preview"), "other-account browse preview");
         press("Next page");
         await until(() => /Page\s+2\s+of\s+2/.test(text(tree)), "second preview page");
+        press("Tools");
+        await until(() => text(tree).includes("Metadata Batch Probe & Recovery"), "tools tab");
+        const metaToggle = nodes(tree).find(n => n.props?.onPress?.id && text(n).includes("Metadata Batch Probe & Recovery"));
+        assert.ok(metaToggle, "Missing Metadata Batch Probe & Recovery collapsible");
+        dispatchReactEvent(metaToggle.props.onPress.id, { surfaceId: "sideDrawer" });
+        await until(() => text(tree).includes("3 per request"), "metadata recovery controls");
         press("3 per request");
         press("Fetch current page (up to 40)");
         const button = label => nodes(tree).find(n => n.props?.onPress?.id && text(n) === label);
         await until(() => releaseMetadata && button("Stop after current request"), "pending batch");
         const stopId = button("Stop after current request").props.onPress.id;
         for (const size of [3,5,10,25,50]) assert.equal(button(size + " per request").props.enabled, false);
+        press("Settings");
+        await until(() => text(tree).includes("Liked Songs account options"), "settings tab during pending batch");
         press("Liked Songs account options");
         await until(() => text(tree).includes("Save username option"), "rerender during request");
         assert.equal(button("Stop after current request").props.onPress.id, stopId);
         dispatchReactEvent(stopId, {surfaceId: "sideDrawer"});
         releaseMetadata();
         await until(() => text(tree).includes("Stopped."), "stop completion");
-        assert.match(text(tree), /1 updated, 1 checked, 0 unavailable, 3 remaining\s*; stopped/);
-        assert.match(text(tree), /Page 2 of 2/);
+        press("Tools");
+        await until(() => /1 updated, 1 checked, 0 unavailable, 3 remaining\s*; stopped/.test(text(tree)), "metadata recovery summary");
         assert.deepEqual(metadataRequests, [[uri(41), uri(42), uri(43)]]);
         assert.match(text(tree), /Liked Songs snapshot: not-applicable/);
+        press("Browse");
+        await until(() => /Page 2 of 2/.test(text(tree)), "preserved browse page");
       }
       const removed = "com.wamako.genres";
       runtime.unregisterScript(removed);

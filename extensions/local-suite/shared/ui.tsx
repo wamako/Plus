@@ -154,6 +154,163 @@ export function Toggle({
     />
   );
 }
+export interface TabItem {
+  id: string;
+  label: string;
+  content: React.ReactNode;
+}
+function TabButton({
+  label,
+  active,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+}) {
+  const latest = useRef(onPress);
+  latest.current = onPress;
+  const press = useCallback(() => latest.current(), []);
+  return (
+    <View
+      tag="plus:action"
+      enabled
+      onPress={press}
+      style={{
+        flex: 1,
+        minWidth: 72,
+        minHeight: 44,
+        paddingVertical: 10,
+        paddingHorizontal: 8,
+        borderRadius: 14,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: active ? "#294c40" : palette.card,
+      }}
+    >
+      <Text
+        style={{
+          color: active ? palette.accent : palette.text,
+          fontSize: 14,
+          fontWeight: active ? "700" : "400",
+          textAlign: "center",
+        }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+export function Tabs({
+  items,
+  activeId,
+  onChange,
+}: {
+  items: TabItem[];
+  activeId: string;
+  onChange: (id: string) => void;
+}) {
+  const current = items.find((item) => item.id === activeId) || items[0];
+  if (!current) return null;
+  return (
+    <View>
+      <View
+        tag="plus:tabs"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 6,
+          marginBottom: 12,
+        }}
+      >
+        {items.map((item) => (
+          <TabButton
+            key={item.id}
+            label={item.label}
+            active={item.id === current.id}
+            onPress={() => onChange(item.id)}
+          />
+        ))}
+      </View>
+      <View key={current.id}>{current.content}</View>
+    </View>
+  );
+}
+export function Collapsible({
+  title,
+  summary,
+  defaultOpen = false,
+  open: controlledOpen,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onToggle?: (next: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const isOpen = controlledOpen ?? localOpen;
+  const toggle = () => {
+    const next = !isOpen;
+    if (onToggle) onToggle(next);
+    else setLocalOpen(next);
+  };
+  return (
+    <View
+      style={{
+        backgroundColor: "#1a2321",
+        borderRadius: 14,
+        padding: 10,
+        marginBottom: 10,
+      }}
+    >
+      <Button
+        title={`${isOpen ? "▾" : "▸"} ${title}${summary ? ` · ${summary}` : ""}`}
+        active={isOpen}
+        onPress={toggle}
+      />
+      {isOpen ? <View style={{ marginTop: 4 }}>{children}</View> : null}
+    </View>
+  );
+}
+export function PillGrid({
+  columns = 2,
+  children,
+}: {
+  columns?: number;
+  children: React.ReactNode;
+}) {
+  const items = React.Children.toArray(children).filter(Boolean);
+  const cols = Math.max(1, Math.floor(columns));
+  const rows: React.ReactNode[][] = [];
+  for (let i = 0; i < items.length; i += cols) {
+    rows.push(items.slice(i, i + cols));
+  }
+  return (
+    <View style={{ marginBottom: 8 }}>
+      {rows.map((row, rowIndex) => (
+        <View
+          key={rowIndex}
+          style={{ flexDirection: "row", gap: 6, marginBottom: 6 }}
+        >
+          {row.map((child, colIndex) => (
+            <View key={colIndex} style={{ flex: 1 }}>
+              {child}
+            </View>
+          ))}
+          {row.length < cols
+            ? Array.from({ length: cols - row.length }, (_, pad) => (
+                <View key={`pad-${pad}`} style={{ flex: 1 }} />
+              ))
+            : null}
+        </View>
+      ))}
+    </View>
+  );
+}
 export function Page({
   title,
   children,

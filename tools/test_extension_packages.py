@@ -73,7 +73,7 @@ class ExtensionPackageTests(unittest.TestCase):
         archive_path = self.root / "artifacts/SpotifyPlus-Local-Extensions-0.1.8.zip"
         with zipfile.ZipFile(archive_path) as archive:
             self.assertEqual(archive.read("SpotifyPlus-Local-Extensions/bookmarks-plus/index.js"), accepted)
-        bundle.write_bytes(b"x" * (512 * 1024 + 1))
+        bundle.write_bytes(b"x" * (1024 * 1024 + 1))
         result = self.run_packager()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("bookmarks-plus bundle", result.stderr)

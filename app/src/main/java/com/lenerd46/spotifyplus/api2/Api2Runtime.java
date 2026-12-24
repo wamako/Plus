@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "unified-extension-chrome-1";
+    private static final String SUITE_SEED_REV = "phase2b-nav-0.3.3";
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();

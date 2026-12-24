@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { View } from "spotifyplus/react";
+import { TextInput, View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient } from "../../shared/data.mjs";
 import { formatDuration, spotifyUri } from "../../shared/model.mjs";
@@ -13,12 +13,22 @@ import {
   evaluateAbLoop,
   evaluateOutroSkip,
 } from "../../shared/queue-time.mjs";
+import {
+  QueueSnapshotStore,
+  acknowledgeQueueRestore,
+  applyQueueRestore,
+  captureQueueSnapshot,
+  needsQueueRestoreReview,
+  previewQueueRestore,
+} from "../../shared/queue-snapshots.mjs";
 import { findPlaylistsContainingTrack } from "../../shared/playlist-index.mjs";
 import {
   Page,
   Label,
   Field,
   Button,
+  Collapsible,
+  Tabs,
   Toggle,
   Status,
   useTask,
@@ -33,6 +43,8 @@ const client = new DataClient(S);
 initPhase3Runtime(client);
 const ratingsStore = new RatingsStore(S.Platform.Storage);
 const bookmarksStore = new BookmarksStore(S.Platform.Storage);
+const queueSnapshotStore = new QueueSnapshotStore(S.Platform.Storage);
+const LOCAL_ACCOUNT_FALLBACK = "local-session";
 
 let outroEnabled = S.Platform.Storage.get<boolean>("outro-skip-enabled") === true;
 let outroTimer: ReturnType<typeof setInterval> | undefined;
@@ -120,7 +132,15 @@ function readPlayerSnapshot() {
   return { state, current, pos, upNext };
 }
 
+function readStoredAccountKey() {
+  return safeRead(
+    () => String(S.Platform.Storage.get<string>("liked-username") || "").trim(),
+    "",
+  ) || LOCAL_ACCOUNT_FALLBACK;
+}
+
 function App() {
+  const [activeTab, setActiveTab] = useState("queue");
   const [selectedUri, setSelectedUri] = useState(
     () => S.Platform.Storage.get<string>("selected-uri") || "",
   );
@@ -128,10 +148,25 @@ function App() {
   const [extraDurations, setExtraDurations] = useState<Map<string, number>>(
     () => new Map(),
   );
+  const [snapshotName, setSnapshotName] = useState("");
+  const [snapshotTick, setSnapshotTick] = useState(0);
+  const [snapshotStatus, setSnapshotStatus] = useState("");
+  const [restoreDiff, setRestoreDiff] = useState<any>(null);
   const [note, setNote] = useState("");
+  const [bmFolder, setBmFolder] = useState("");
+  const [bmTags, setBmTags] = useState("");
+  const [bmSearchQuery, setBmSearchQuery] = useState("");
+  const [bmFolderFilter, setBmFolderFilter] = useState<string | null>(null);
+  const [bmTagFilter, setBmTagFilter] = useState<string[]>([]);
+  const [bmImportText, setBmImportText] = useState("");
+  const [bmImportPreview, setBmImportPreview] = useState<any>(null);
+  const [bmStatus, setBmStatus] = useState("");
   const [showAllBookmarks, setShowAllBookmarks] = useState(false);
   const [bookmarkTick, setBookmarkTick] = useState(0);
   const [ratingTick, setRatingTick] = useState(0);
+  const [abOpen, setAbOpen] = useState(false);
+  const [outroOpen, setOutroOpen] = useState(false);
+  const [peekOpen, setPeekOpen] = useState(false);
   const [outroActive, setOutroActive] = useState(outroEnabled);
   const [outroStatus, setOutroStatus] = useState("");
   const [loopState, setLoopState] = useState<{
@@ -148,6 +183,7 @@ function App() {
   } | null>(null);
   const [resolvedTrack, setResolvedTrack] = useState<any>(null);
   const queueTask = useTask();
+  const snapshotTask = useTask();
   const playlistTask = useTask();
   const loopRef = useRef(loopState);
   loopRef.current = loopState;
@@ -274,14 +310,39 @@ function App() {
     [snap, currentTrack, currentUri, resolvedTrack, extraDurations],
   );
 
-  const trackBookmarks = useMemo(
-    () => (activeUri ? bookmarksStore.forTrack(activeUri) : []),
-    [activeUri, bookmarkTick],
-  );
-  const allBookmarks = useMemo(
-    () => (showAllBookmarks ? bookmarksStore.all() : []),
-    [showAllBookmarks, bookmarkTick],
-  );
+  const accountKey = useMemo(() => readStoredAccountKey(), [snapshotTick]);
+  const savedSnapshots = useMemo(() => {
+    void snapshotTick;
+    return queueSnapshotStore.list(accountKey);
+  }, [accountKey, snapshotTick]);
+  const restoreNeedsReview = useMemo(() => {
+    void snapshotTick;
+    return needsQueueRestoreReview(S.Platform.Storage);
+  }, [snapshotTick]);
+
+  const hasBmFilter =
+    Boolean(bmSearchQuery.trim()) ||
+    bmFolderFilter !== null ||
+    bmTagFilter.length > 0;
+  const bookmarkFolders = useMemo(() => {
+    void bookmarkTick;
+    return bookmarksStore.folders();
+  }, [bookmarkTick]);
+  const bookmarkTags = useMemo(() => {
+    void bookmarkTick;
+    return bookmarksStore.tags();
+  }, [bookmarkTick]);
+  const trackBookmarks = useMemo(() => {
+    void bookmarkTick;
+    if (!activeUri && !hasBmFilter) return [];
+    return bookmarksStore.search({
+      ...(showAllBookmarks || hasBmFilter ? {} : { uri: activeUri }),
+      query: bmSearchQuery,
+      ...(bmFolderFilter !== null ? { folder: bmFolderFilter } : {}),
+      tags: bmTagFilter,
+    });
+  }, [activeUri, bookmarkTick, showAllBookmarks, hasBmFilter, bmSearchQuery, bmFolderFilter, bmTagFilter]);
+
   const currentRating = useMemo(
     () => (activeUri ? ratingsStore.get(activeUri) : null),
     [activeUri, ratingTick],
@@ -291,22 +352,144 @@ function App() {
     [activeUri, bookmarkTick],
   );
 
+  function buildLiveQueueObject() {
+    const cur = currentTrack?.uri
+      ? {
+          uri: currentTrack.uri,
+          title: currentTrack.title || "",
+          artist: currentTrack.artist || "",
+          durationMs: currentTrack.durationMs || resolvedTrack?.durationMs || 0,
+        }
+      : null;
+    const nextList = Array.isArray(snap.upNext?.next) ? snap.upNext.next : [];
+    return {
+      accountKey,
+      current: cur,
+      positionMs: Math.max(0, Number(snap.pos) || 0),
+      upcoming: nextList,
+    };
+  }
+
+  function handleSaveQueueSnapshot() {
+    const defaultLabel =
+      snapshotName.trim() ||
+      `Queue · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    snapshotTask.run(
+      async () => {
+        const snapshot = await captureQueueSnapshot(buildLiveQueueObject(), {
+          name: defaultLabel,
+          accountKey,
+        } as any);
+        queueSnapshotStore.save(snapshot);
+        return snapshot;
+      },
+      (saved) => {
+        setSnapshotName("");
+        setSnapshotStatus(`Saved snapshot “${saved.name}” (${saved.upcoming.length} upcoming).`);
+        setSnapshotTick((n) => n + 1);
+      },
+    );
+  }
+
+  function handlePreviewQueueSnapshot(snapshot: any) {
+    setRestoreDiff(null);
+    snapshotTask.run(
+      async () => previewQueueRestore(snapshot, buildLiveQueueObject(), { accountKey }),
+      (diff) => {
+        setRestoreDiff(diff);
+        setSnapshotStatus(`Preview ready for “${snapshot.name}”.`);
+      },
+    );
+  }
+
+  function handleApplyQueueRestore() {
+    if (!restoreDiff) return;
+    const diff = restoreDiff;
+    snapshotTask.run(
+      async () =>
+        applyQueueRestore(
+          diff,
+          {
+            storage: S.Platform.Storage,
+            readQueue: async () => buildLiveQueueObject(),
+          },
+          {
+            storage: S.Platform.Storage,
+            confirmationToken: diff.confirmationToken,
+          },
+        ),
+      (res) => {
+        setRestoreDiff(null);
+        setSnapshotTick((n) => n + 1);
+        setSnapshotStatus(
+          `Restore ${res.status}: ${res.reasons?.join(" ") || "Done."}`,
+        );
+      },
+    );
+  }
+
   function saveBookmark() {
     if (!targetTrack?.uri || !/^spotify:track:/.test(targetTrack.uri)) {
-      queueTask.setStatus("Start or select a track first to save a bookmark.");
+      setBmStatus("Start or select a track first to save a bookmark.");
       return;
     }
     const pos = targetTrack.uri === currentUri ? Math.max(0, Number(snap.pos) || 0) : 0;
-    bookmarksStore.add({
-      uri: targetTrack.uri,
-      title: targetTrack.title,
-      artist: targetTrack.artist,
-      positionMs: pos,
-      note,
-    });
-    setNote("");
-    setBookmarkTick((n) => n + 1);
-    queueTask.setStatus(`Saved bookmark at ${formatDuration(pos)}.`);
+    try {
+      bookmarksStore.add({
+        uri: targetTrack.uri,
+        title: targetTrack.title,
+        artist: targetTrack.artist,
+        positionMs: pos,
+        note,
+        folder: bmFolder,
+        tags: bmTags as any,
+      });
+      setNote("");
+      setBmTags("");
+      setBookmarkTick((n) => n + 1);
+      setBmStatus(`Saved bookmark at ${formatDuration(pos)}.`);
+    } catch (e: any) {
+      setBmStatus(e?.message || "Could not save bookmark.");
+    }
+  }
+
+  function exportBookmarks() {
+    try {
+      const json = bookmarksStore.exportJson();
+      if (json.length > 1000000) {
+        setBmStatus("Bookmark export is too large for the Android clipboard.");
+        return;
+      }
+      S.Platform.Clipboard.writeText(json);
+      setBmStatus(`Copied bookmarks JSON (${json.length} chars) to clipboard.`);
+    } catch (e: any) {
+      setBmStatus(e?.message || "Could not export bookmarks.");
+    }
+  }
+
+  function previewBookmarksImport() {
+    try {
+      const res = bookmarksStore.importJson(bmImportText, { dryRun: true, mode: "merge" });
+      setBmImportPreview(res);
+      setBmStatus(
+        `Import preview: ${res.imported} new, ${res.skippedDuplicates} duplicates, ${res.invalid} invalid.`,
+      );
+    } catch (e: any) {
+      setBmImportPreview(null);
+      setBmStatus(e?.message || "Invalid bookmark JSON.");
+    }
+  }
+
+  function applyBookmarksImport() {
+    try {
+      const res = bookmarksStore.importJson(bmImportText, { dryRun: false, mode: "merge" });
+      setBmImportPreview(null);
+      setBmImportText("");
+      setBookmarkTick((n) => n + 1);
+      setBmStatus(`Imported ${res.imported} bookmark(s) (${res.skippedDuplicates} duplicates skipped).`);
+    } catch (e: any) {
+      setBmStatus(e?.message || "Could not import bookmarks.");
+    }
   }
 
   function saveOutro(ms: number) {
@@ -343,13 +526,8 @@ function App() {
   const posNow = Math.max(0, Number(snap.pos) || 0);
   const isPlayingTarget = Boolean(targetTrack?.uri && targetTrack.uri === currentUri);
 
-  return (
-    <Page title="Queue & Bookmarks+">
-      <Label muted>
-        Live queue remaining time, timestamped bookmarks, A–B section looping,
-        outro auto-skip, track ratings, and playlist reverse-lookup.
-      </Label>
-
+  const queueTab = (
+    <View>
       <Label large>Queue Remaining Time</Label>
       {queueSummary.totalCount > 0 ? (
         <View>
@@ -401,7 +579,102 @@ function App() {
       ) : null}
       <Status task={queueTask} />
 
-      <Label large>Selected Track & Rating</Label>
+      <Label large>Queue Snapshots</Label>
+      <Label muted>Save local queue checkpoints and preview diffs before restoring.</Label>
+      {restoreNeedsReview ? (
+        <View style={{ marginBottom: 6 }}>
+          <Label muted>
+            Previous queue restore outcome is pending or unknown. Inspect Spotify first.
+          </Label>
+          <Button
+            title="Acknowledge previous restore"
+            onPress={() => {
+              acknowledgeQueueRestore(S.Platform.Storage);
+              setSnapshotTick((n) => n + 1);
+            }}
+          />
+        </View>
+      ) : null}
+      <Field
+        label="Snapshot name (optional)"
+        value={snapshotName}
+        onChange={setSnapshotName}
+      />
+      <Button
+        title="Save current queue snapshot"
+        disabled={snapshotTask.busy}
+        onPress={handleSaveQueueSnapshot}
+      />
+      {snapshotStatus ? <Label muted>{snapshotStatus}</Label> : null}
+      <Status task={snapshotTask} />
+
+      {restoreDiff ? (
+        <View
+          style={{
+            padding: 10,
+            backgroundColor: palette.card,
+            borderRadius: 10,
+            marginBottom: 8,
+          }}
+        >
+          <Label>Restore preview: {restoreDiff.snapshot.name}</Label>
+          <Label muted>
+            +{restoreDiff.added.length} / -{restoreDiff.removed.length} tracks ·{" "}
+            {restoreDiff.reordered ? "Reordered" : "Same order"} · Autoplay preserved:{" "}
+            {restoreDiff.preservedAutoplay.length}
+          </Label>
+          {restoreDiff.warnings?.length ? (
+            <Label muted>{restoreDiff.warnings.join(" ")}</Label>
+          ) : null}
+          <Button
+            title="Confirm restore"
+            disabled={snapshotTask.busy || !restoreDiff.canApply}
+            onPress={handleApplyQueueRestore}
+          />
+          <Button title="Cancel restore" onPress={() => setRestoreDiff(null)} />
+        </View>
+      ) : null}
+
+      {savedSnapshots.length ? (
+        savedSnapshots.slice(0, 10).map((s: any) => (
+          <View
+            key={s.id}
+            style={{
+              padding: 10,
+              backgroundColor: palette.card,
+              borderRadius: 10,
+              marginBottom: 6,
+            }}
+          >
+            <Label>{s.name}</Label>
+            <Label muted>
+              {s.upcoming.length} upcoming · {s.current?.title || s.current?.uri || "Stopped"}
+            </Label>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              <Button
+                title="Preview restore"
+                disabled={snapshotTask.busy}
+                onPress={() => handlePreviewQueueSnapshot(s)}
+              />
+              <Button
+                title="Delete"
+                onPress={() => {
+                  queueSnapshotStore.remove(s.id, accountKey);
+                  setSnapshotTick((n) => n + 1);
+                }}
+              />
+            </View>
+          </View>
+        ))
+      ) : (
+        <Label muted>No queue snapshots saved yet.</Label>
+      )}
+    </View>
+  );
+
+  const bookmarksTab = (
+    <View>
+      <Label large>Selected Track &amp; Rating</Label>
       {targetTrack ? (
         <View
           style={{
@@ -441,9 +714,60 @@ function App() {
 
       <Label large>Timestamped Bookmarks</Label>
       <Field label="Bookmark note (optional)" value={note} onChange={setNote} />
+      <Field label="Bookmark folder (optional)" value={bmFolder} onChange={setBmFolder} />
+      <Field label="Bookmark tags (comma-separated)" value={bmTags} onChange={setBmTags} />
       <Button title="Save bookmark at current position" onPress={saveBookmark} />
+      {bmStatus ? <Label muted>{bmStatus}</Label> : null}
+
+      <Field
+        label="Search bookmarks"
+        value={bmSearchQuery}
+        onChange={setBmSearchQuery}
+      />
+      {bookmarkFolders.length ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+          <Button
+            title="All folders"
+            active={bmFolderFilter === null}
+            onPress={() => setBmFolderFilter(null)}
+          />
+          {bookmarkFolders.map((folder: string) => (
+            <Button
+              key={folder}
+              title={folder}
+              active={bmFolderFilter === folder}
+              onPress={() => setBmFolderFilter(bmFolderFilter === folder ? null : folder)}
+            />
+          ))}
+        </View>
+      ) : null}
+      {bookmarkTags.length ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+          {bookmarkTags.map((tag: string) => {
+            const active = bmTagFilter.includes(tag);
+            return (
+              <Button
+                key={tag}
+                title={`#${tag}`}
+                active={active}
+                onPress={() =>
+                  setBmTagFilter((old) =>
+                    old.includes(tag) ? old.filter((t) => t !== tag) : [...old, tag],
+                  )
+                }
+              />
+            );
+          })}
+        </View>
+      ) : null}
+      <Toggle
+        label="Show all saved bookmarks across tracks"
+        value={showAllBookmarks}
+        onChange={setShowAllBookmarks}
+      />
+
       {trackBookmarks.length ? (
-        trackBookmarks.map((bm: any) => (
+        trackBookmarks.slice(0, 40).map((bm: any) => (
           <View
             key={bm.id}
             style={{
@@ -455,143 +779,227 @@ function App() {
           >
             <Label>
               {formatDuration(bm.positionMs)}
+              {bm.folder ? ` · [${bm.folder}]` : ""}
               {bm.note ? ` · ${bm.note}` : ""}
             </Label>
-            <Label muted>{bm.title}</Label>
-            <Button
-              title={bm.uri === currentUri ? "Jump to bookmark" : "Open track in Spotify"}
-              onPress={() => {
-                if (bm.uri === currentUri) S.Player.seek(bm.positionMs);
-                else S.Navigation.openSpotify(spotifyUri(bm.uri));
-              }}
-            />
-            <Button
-              title="Delete bookmark"
-              onPress={() => {
-                bookmarksStore.remove(bm.id);
-                setBookmarkTick((n) => n + 1);
-              }}
-            />
-          </View>
-        ))
-      ) : (
-        <Label muted>No bookmarks saved for this track yet.</Label>
-      )}
-      <Toggle
-        label="Show all saved bookmarks across tracks"
-        value={showAllBookmarks}
-        onChange={setShowAllBookmarks}
-      />
-      {showAllBookmarks ? (
-        allBookmarks.length ? (
-          allBookmarks.slice(0, 40).map((bm: any) => (
-            <View key={`all:${bm.id}`} style={{ marginBottom: 4 }}>
+            <Label muted>
+              {bm.title}
+              {bm.tags?.length ? ` · ${bm.tags.map((t: string) => `#${t}`).join(" ")}` : ""}
+            </Label>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Button
-                title={`${bm.title} @ ${formatDuration(bm.positionMs)}${bm.note ? ` (${bm.note})` : ""}`}
+                title={bm.uri === currentUri ? "Jump to bookmark" : "Open track in Spotify"}
                 onPress={() => {
                   if (bm.uri === currentUri) S.Player.seek(bm.positionMs);
                   else {
                     S.Platform.Storage.set("selected-uri", bm.uri);
                     setSelectedUri(bm.uri);
-                    S.Navigation.openSpotify(bm.uri);
+                    S.Navigation.openSpotify(spotifyUri(bm.uri));
                   }
                 }}
               />
+              {bm.uri === currentUri ? (
+                <Button
+                  title="Update resume"
+                  onPress={() => {
+                    bookmarksStore.recordResume(bm.id, Math.max(0, S.Player.getProgress()));
+                    setBookmarkTick((n) => n + 1);
+                    setBmStatus("Updated resume position.");
+                  }}
+                />
+              ) : null}
+              <Button
+                title="Delete bookmark"
+                onPress={() => {
+                  bookmarksStore.remove(bm.id);
+                  setBookmarkTick((n) => n + 1);
+                }}
+              />
             </View>
-          ))
-        ) : (
-          <Label muted>No bookmarks saved yet.</Label>
-        )
-      ) : null}
+          </View>
+        ))
+      ) : (
+        <Label muted>
+          {hasBmFilter
+            ? "No bookmarks match the current filters."
+            : "No bookmarks saved for this track yet."}
+        </Label>
+      )}
 
-      <Label large>A–B Section Loop</Label>
-      <Label muted>
-        Loops playback cleanly between A and B for practicing or replaying
-        sections. Disables automatically on track change.
-      </Label>
-      <Label>
-        A: {loopState.loopA != null ? formatDuration(loopState.loopA) : "unset"} · B:{" "}
-        {loopState.loopB != null ? formatDuration(loopState.loopB) : "unset"}
-      </Label>
-      <Button
-        title="Set A at current time"
-        disabled={!isPlayingTarget}
-        onPress={() =>
-          setLoopState((prev) => ({
-            ...prev,
-            trackUri: currentUri,
-            loopA: Math.max(0, S.Player.getProgress()),
-          }))
-        }
-      />
-      <Button
-        title="Set B at current time"
-        disabled={!isPlayingTarget}
-        onPress={() =>
-          setLoopState((prev) => ({
-            ...prev,
-            trackUri: currentUri,
-            loopB: Math.max(0, S.Player.getProgress()),
-          }))
-        }
-      />
-      <Toggle
-        label="Enable A–B loop"
-        value={loopState.enabled}
-        onChange={(value) => {
-          if (value && (loopState.loopA == null || loopState.loopB == null || loopState.loopB <= loopState.loopA + 500)) {
-            queueTask.setStatus("Set A before B (at least 0.5s apart) on the playing track first.");
-            return;
-          }
-          setLoopState((prev) => ({ ...prev, enabled: value }));
-        }}
-      />
-      <Button
-        title="Clear A–B loop"
-        onPress={() =>
-          setLoopState({ trackUri: "", loopA: null, loopB: null, enabled: false })
-        }
-      />
-
-      <Label large>Per-Track Outro Auto-Skip</Label>
-      <Toggle
-        label="Enable outro auto-skip watcher"
-        value={outroActive}
-        onChange={(value) => {
-          setOutroWatcher(value);
-          setOutroActive(value);
-        }}
-      />
-      <Label muted>
-        {outroMs != null
-          ? `Saved outro skip: ${formatDuration(outroMs)}`
-          : "No outro skip set for this track."}
-      </Label>
-      <Button
-        title="Set outro skip at current position"
-        disabled={!isPlayingTarget}
-        onPress={() => saveOutro(S.Player.getProgress())}
-      />
-      {outroMs != null ? (
-        <View>
-          <Button title="-5s earlier" onPress={() => saveOutro(outroMs - 5000)} />
-          <Button title="+5s later" onPress={() => saveOutro(outroMs + 5000)} />
+      <Collapsible title="Export / Import Bookmarks" summary="JSON">
+        <Button title="Export bookmarks JSON" onPress={exportBookmarks} />
+        <Label muted>Paste versioned bookmark JSON to merge:</Label>
+        <TextInput
+          tag="plus:field"
+          value={bmImportText}
+          onChangeText={(next) => {
+            setBmImportText(next);
+            setBmImportPreview(null);
+          }}
+          multiline
+          style={{
+            color: palette.text,
+            backgroundColor: palette.card,
+            fontSize: 14,
+            padding: 12,
+            borderRadius: 10,
+            minHeight: 88,
+            marginBottom: 8,
+          }}
+        />
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Button
-            title="Clear outro skip for track"
-            onPress={() => {
-              if (targetTrack?.uri) bookmarksStore.clearOutro(targetTrack.uri);
-              setOutroStatus("Outro skip cleared.");
-              setBookmarkTick((n) => n + 1);
-            }}
+            title="Preview import"
+            disabled={!bmImportText.trim()}
+            onPress={previewBookmarksImport}
           />
+          {bmImportPreview ? (
+            <Button title="Apply merge import" onPress={applyBookmarksImport} />
+          ) : null}
         </View>
-      ) : null}
-      {outroStatus ? <Label muted>{outroStatus}</Label> : null}
+      </Collapsible>
+    </View>
+  );
 
-      <Label large>Which Playlists Contain This Song?</Label>
+  const playbackTab = (
+    <View>
+      <Collapsible
+        title="A–B Section Loop"
+        summary={
+          loopState.enabled
+            ? "Active"
+            : loopState.loopA != null || loopState.loopB != null
+              ? "Points set"
+              : "Off"
+        }
+        open={abOpen}
+        onToggle={setAbOpen}
+      >
+        <Label muted>
+          Loops cleanly between A and B; disables automatically on track change.
+        </Label>
+        <Label>
+          A: {loopState.loopA != null ? formatDuration(loopState.loopA) : "unset"} · B:{" "}
+          {loopState.loopB != null ? formatDuration(loopState.loopB) : "unset"}
+        </Label>
+        <Button
+          title="Set A at current time"
+          disabled={!isPlayingTarget}
+          onPress={() =>
+            setLoopState((prev) => ({
+              ...prev,
+              trackUri: currentUri,
+              loopA: Math.max(0, S.Player.getProgress()),
+            }))
+          }
+        />
+        <Button
+          title="Set B at current time"
+          disabled={!isPlayingTarget}
+          onPress={() =>
+            setLoopState((prev) => ({
+              ...prev,
+              trackUri: currentUri,
+              loopB: Math.max(0, S.Player.getProgress()),
+            }))
+          }
+        />
+        <Toggle
+          label="Enable A–B loop"
+          value={loopState.enabled}
+          onChange={(value) => {
+            if (
+              value &&
+              (loopState.loopA == null ||
+                loopState.loopB == null ||
+                loopState.loopB <= loopState.loopA + 500)
+            ) {
+              queueTask.setStatus(
+                "Set A before B (at least 0.5s apart) on the playing track first.",
+              );
+              return;
+            }
+            setLoopState((prev) => ({ ...prev, enabled: value }));
+          }}
+        />
+        <Button
+          title="Clear A–B loop"
+          onPress={() =>
+            setLoopState({ trackUri: "", loopA: null, loopB: null, enabled: false })
+          }
+        />
+      </Collapsible>
+
+      <Collapsible
+        title="Outro Auto-Skip"
+        summary={outroActive ? "Watcher ON" : "Watcher OFF"}
+        open={outroOpen}
+        onToggle={setOutroOpen}
+      >
+        <Toggle
+          label="Enable outro auto-skip watcher"
+          value={outroActive}
+          onChange={(value) => {
+            setOutroWatcher(value);
+            setOutroActive(value);
+          }}
+        />
+        <Label muted>
+          {outroMs != null
+            ? `Saved outro skip: ${formatDuration(outroMs)}`
+            : "No outro skip set for this track."}
+        </Label>
+        <Button
+          title="Set outro skip at current position"
+          disabled={!isPlayingTarget}
+          onPress={() => saveOutro(S.Player.getProgress())}
+        />
+        {outroMs != null ? (
+          <View>
+            <Button title="-5s earlier" onPress={() => saveOutro(outroMs - 5000)} />
+            <Button title="+5s later" onPress={() => saveOutro(outroMs + 5000)} />
+            <Button
+              title="Clear outro skip for track"
+              onPress={() => {
+                if (targetTrack?.uri) bookmarksStore.clearOutro(targetTrack.uri);
+                setOutroStatus("Outro skip cleared.");
+                setBookmarkTick((n) => n + 1);
+              }}
+            />
+          </View>
+        ) : null}
+        {outroStatus ? <Label muted>{outroStatus}</Label> : null}
+      </Collapsible>
+
+      <Collapsible
+        title="Up-Next Peek"
+        summary="Lead window"
+        open={peekOpen}
+        onToggle={setPeekOpen}
+      >
+        <Phase3Panel
+          client={client}
+          targetTrack={targetTrack}
+          section="peek"
+          hidePeekHeading
+          onExternalStateChange={() => setRatingTick((n) => n + 1)}
+        />
+      </Collapsible>
+    </View>
+  );
+
+  const filtersAndToolsTab = (
+    <View>
+      <Phase3Panel
+        client={client}
+        targetTrack={targetTrack}
+        section="filters"
+        onExternalStateChange={() => setRatingTick((n) => n + 1)}
+      />
+
+      <Label large>Find in Playlists</Label>
       <Label muted>
-        Matches exact URI, ISRC, and normalized title + artist (catches album vs
-        deluxe/single duplicates). Cached for 15 minutes.
+        Matches URI, ISRC, and normalized title + artist (cached 15 min).
       </Label>
       <Button
         title="Find in playlists (cached)"
@@ -635,16 +1043,24 @@ function App() {
           </View>
         ) : (
           <Label muted>
-            Not found in {playlistMatches.scannedPlaylists} scanned library
-            playlists.
+            Not found in {playlistMatches.scannedPlaylists} scanned library playlists.
           </Label>
         )
       ) : null}
+    </View>
+  );
 
-      <Phase3Panel
-        client={client}
-        targetTrack={targetTrack}
-        onExternalStateChange={() => setRatingTick((n) => n + 1)}
+  return (
+    <Page title="Queue & Bookmarks+">
+      <Tabs
+        activeId={activeTab}
+        onChange={setActiveTab}
+        items={[
+          { id: "queue", label: "Queue", content: queueTab },
+          { id: "bookmarks", label: "Bookmarks", content: bookmarksTab },
+          { id: "playback", label: "Playback", content: playbackTab },
+          { id: "filters", label: "Filters & Tools", content: filtersAndToolsTab },
+        ]}
       />
     </Page>
   );

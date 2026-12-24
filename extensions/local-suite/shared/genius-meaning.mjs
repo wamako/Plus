@@ -55,6 +55,19 @@ function clampCacheMax(raw) {
   return Math.min(MAX_LRU_ENTRIES, Math.max(1, n));
 }
 
+function clonePlainValue(value) {
+  if (value == null || typeof value !== "object") return value;
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function redactGeniusErrorText(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  return text
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1[REDACTED]")
+    .replace(/\b((?:genius[_-]?)?(?:client[_-]?)?(?:access[_-]?)?token\s*[:=]\s*)[^\s,;}"&]+/gi, "$1[REDACTED]");
+}
+
 function getCachedValue(key, nowMs) {
   if (!meaningLruCache.has(key)) return null;
   const entry = meaningLruCache.get(key);
@@ -65,7 +78,7 @@ function getCachedValue(key, nowMs) {
   // Refresh recency for LRU ordering
   meaningLruCache.delete(key);
   meaningLruCache.set(key, entry);
-  return structuredClone(entry.value);
+  return clonePlainValue(entry.value);
 }
 
 function setCachedValue(key, value, nowMs, ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_LRU_ENTRIES) {
@@ -74,7 +87,7 @@ function setCachedValue(key, value, nowMs, ttlMs = DEFAULT_CACHE_TTL_MS, maxEntr
     meaningLruCache.delete(key);
   }
   meaningLruCache.set(key, {
-    value: structuredClone(value),
+    value: clonePlainValue(value),
     expiresAt: nowMs + Math.max(1000, Number(ttlMs) || DEFAULT_CACHE_TTL_MS),
   });
   while (meaningLruCache.size > limit) {
@@ -406,15 +419,28 @@ async function geniusFetchJson(url, token, options = {}) {
 
   try {
     const fetchWork = (async () => {
-      const response = await fetchImpl(safeUrl, {
+      const baseInit = {
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
         },
-        redirect: "error",
         ...(controller ? { signal: controller.signal } : {}),
-      });
+      };
+      let response;
+      try {
+        response = await fetchImpl(safeUrl, { ...baseInit, redirect: "error" });
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        if (/redirect/i.test(msg) && !/redirected|manual|error/i.test(String(err?.code || ""))) {
+          response = await fetchImpl(safeUrl, baseInit);
+          if (response?.redirected || (response?.url && !sanitizeGeniusUrl(response.url))) {
+            throw new Error("Genius request redirected to an unexpected host.");
+          }
+        } else {
+          throw err;
+        }
+      }
       return response;
     })();
 
@@ -438,7 +464,11 @@ async function geniusFetchJson(url, token, options = {}) {
     const httpStatus = Number(response?.status || 0);
 
     if (httpStatus === 429) {
-      const waitMs = parseRetryAfterHeaderMs(response?.headers?.get?.("retry-after"), nowAfter);
+      const retryRaw =
+        typeof response?.headers?.get === "function"
+          ? response.headers.get("retry-after")
+          : response?.headers?.["retry-after"] ?? response?.headers?.["Retry-After"];
+      const waitMs = parseRetryAfterHeaderMs(retryRaw, nowAfter);
       setSessionCooldown(nowAfter, waitMs, "rate_limited");
       const waitSec = Math.max(1, Math.ceil(waitMs / 1000));
       return {

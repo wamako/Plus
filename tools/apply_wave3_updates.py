@@ -404,6 +404,7 @@ def apply(assets: Path) -> None:
         patch_phase5_lyrics_controls(bundle_js)
         patch_local_wav_help_labels(bundle_js)
         patch_lyrics_sheet_backing(bundle_js)
+        patch_lyrics_genius_long_press(bundle_js)
 
 
 def patch_lyrics_sheet_backing(bundle: Path) -> None:
@@ -448,19 +449,29 @@ def patch_lyrics_provider_api(loader: Path) -> None:
     api = loader / "script-api.js"
     if api.is_file():
         text = api.read_text(encoding="utf-8")
+        new_genius_api = """showGeniusLyrics: (track, lineText, longPress) => runtime.requestApi('lyrics.genius', {
+                    uri: spotifyUri(track), title: track.title, artist: track.artist,
+                    ...(typeof lineText === 'string' && lineText.trim() ? { lineText: lineText.trim() } : {}),
+                    ...(longPress ? { longPress: true } : {})
+                }),"""
         if "chooseLyricsSource:" not in text:
-            text = replace_lyrics_anchor(text, "lookupWordTiming: (track, original) =>", """chooseLyricsSource: track => runtime.requestApi('lyrics.chooseSource', { uri: spotifyUri(track) }),
-                showGeniusLyrics: track => runtime.requestApi('lyrics.genius', {
-                    uri: spotifyUri(track), title: track.title, artist: track.artist
-                }),
-                alignLocalLyrics: (track, source) => runtime.requestApi('lyrics.alignLocal', {
+            text = replace_lyrics_anchor(text, "lookupWordTiming: (track, original) =>", f"""chooseLyricsSource: track => runtime.requestApi('lyrics.chooseSource', {{ uri: spotifyUri(track) }}),
+                {new_genius_api}
+                alignLocalLyrics: (track, source) => runtime.requestApi('lyrics.alignLocal', {{
                     uri: spotifyUri(track), durationMs: track.durationMs, source
-                }),
-                cancelWordTiming: requestId => runtime.requestApi('lyrics.cancelTiming', { requestId }),
+                }}),
+                cancelWordTiming: requestId => runtime.requestApi('lyrics.cancelTiming', {{ requestId }}),
                 lookupWordTiming: (track, disableAi, source, requestId, retry, translationTarget) =>""")
             text = replace_lyrics_anchor(text, "title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, original",
                                          "id: track.id, title: track.title, artist: track.artist, album: track.album?.title, durationMs: track.durationMs, disableAi, source, requestId, retry, translationTarget")
             api.write_text(text, encoding="utf-8")
+        else:
+            old_genius_api = """showGeniusLyrics: track => runtime.requestApi('lyrics.genius', {
+                    uri: spotifyUri(track), title: track.title, artist: track.artist
+                }),"""
+            if old_genius_api in text:
+                text = text.replace(old_genius_api, new_genius_api, 1)
+                api.write_text(text, encoding="utf-8")
     runtime = loader / "host-runtime.js"
     if runtime.is_file():
         text = runtime.read_text(encoding="utf-8")
@@ -883,4 +894,135 @@ def patch_lyrics_liked_write(bundle: Path) -> None:
     if anchor not in text:
         raise ValueError("Beautiful Lyrics liked state anchor missing")
     text = text.replace(anchor, anchor + "\n  const likedWritePending = (0, import_react29.useRef)(false);", 1)
+    bundle.write_text(text, encoding="utf-8")
+
+
+def patch_lyrics_genius_long_press(bundle: Path) -> None:
+    text = bundle.read_text(encoding="utf-8")
+    if "sp_genius_longpress_line_v1" in text:
+        return
+    # 1. Wire onLongPressLine into ScrollingLyrics and pass down to ScrollingLine
+    text = replace_lyrics_anchor(
+        text,
+        """  onInteractionStart,
+  onInteractionEnd,
+  onSeekInteraction
+}) => {""",
+        """  onInteractionStart,
+  onInteractionEnd,
+  onSeekInteraction,
+  onLongPressLine
+}) => {""",
+    )
+    text = replace_lyrics_anchor(
+        text,
+        "onSeekLine: seekToLine, onRevealControls }, index);",
+        "onSeekLine: seekToLine, onRevealControls, onLongPressLine }, index);",
+    )
+    # 2. Wire Gesture.LongPress worklet into ScrollingLine's Gesture.Race
+    text = replace_lyrics_anchor(
+        text,
+        """  onSeekLine,
+  onRevealControls,
+  viewportWidth
+}) => {""",
+        """  onSeekLine,
+  onRevealControls,
+  onLongPressLine,
+  viewportWidth
+}) => {""",
+    )
+    text = replace_lyrics_anchor(
+        text,
+        """  })()), [index, range, playbackMs, controlsShown, item.Type, onSeekLine, onRevealControls, pressed]);
+  const gesture = (0, import_react15.useMemo)(() => import_Gesture2.Gesture.Race(pan, tap), [pan, tap]);""",
+        """  })()), [index, range, playbackMs, controlsShown, item.Type, onSeekLine, onRevealControls, pressed]);
+  const longPress = (0, import_react15.useMemo)(() => import_Gesture2.Gesture.LongPress().minDuration(500).maxDistance(16).onStart((() => {
+    const _spotifyPlusWorkletLp = function worklet_longpress_line() {
+      if (item.Type !== "Interlude" && onLongPressLine) {
+        pressed.value = false;
+        (0, import_Animated4.runOnJS)(onLongPressLine)(index);
+      }
+    };
+    const _spotifyPlusClosureLp = {
+      index,
+      itemType: item.Type,
+      hasLongPress: Boolean(onLongPressLine),
+      onLongPressLine,
+      pressed,
+      runOnJS: {
+        __spotifyPlusShareable: "workletGlobal",
+        module: "spotifyplus/react/reanimated",
+        name: "runOnJS"
+      }
+    };
+    const _spotifyPlusCodeLp = "function worklet_longpress_line() {\\n  const {\\n    index,\\n    itemType,\\n    hasLongPress,\\n    onLongPressLine,\\n    pressed,\\n    runOnJS\\n  } = this.__closure;\\n  if (itemType !== 'Interlude' && hasLongPress) {\\n    pressed.value = false;\\n    runOnJS(onLongPressLine)(index);\\n  }\\n}";
+    const _spotifyPlusHashLp = "sp_genius_longpress_line_v1";
+    _spotifyPlusWorkletLp.__spotifyPlusWorklet = {
+      version: 2,
+      hash: _spotifyPlusHashLp,
+      code: _spotifyPlusCodeLp,
+      closure: _spotifyPlusClosureLp,
+      location: "src/Lyrics/scrolling-lyrics.tsx:longpress",
+      globals: {
+        "runOnJS": "runOnJS"
+      }
+    };
+    _spotifyPlusWorkletLp.__workletHash = _spotifyPlusHashLp;
+    _spotifyPlusWorkletLp.__closure = _spotifyPlusClosureLp;
+    _spotifyPlusWorkletLp.__initData = {
+      code: _spotifyPlusCodeLp,
+      location: "src/Lyrics/scrolling-lyrics.tsx:longpress",
+      globals: {
+        "runOnJS": "runOnJS"
+      }
+    };
+    return _spotifyPlusWorkletLp;
+  })()), [index, item.Type, onLongPressLine, pressed]);
+  const gesture = (0, import_react15.useMemo)(() => import_Gesture2.Gesture.Race(pan, longPress, tap), [pan, longPress, tap]);""",
+    )
+    # 3. Wire onLongPressLine into StaticLyrics line Views
+    text = replace_lyrics_anchor(
+        text,
+        """var StaticLyrics = ({
+  lyrics,
+  controlsOpacity,
+  controlsHeight,
+  onRevealControls,
+  presentation
+}) => {""",
+        """var StaticLyrics = ({
+  lyrics,
+  controlsOpacity,
+  controlsHeight,
+  onRevealControls,
+  onLongPressLine,
+  presentation
+}) => {""",
+    )
+    text = replace_lyrics_anchor(
+        text,
+        """      return /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(import_react18.View, { onPress: onRevealControls, style: {""",
+        """      return /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(import_react18.View, { onPress: onRevealControls, onLongPress: () => onLongPressLine?.(index), style: {""",
+    )
+    # 4. Pass guarded onLongPressLine from app.tsx into lyrics_view_default
+    text = replace_lyrics_anchor(
+        text,
+        "onInteractionStart: holdControls, onInteractionEnd: releaseControls, onSeekInteraction: seekInteraction }, `${track?.id}:${generationLyrics?.GenerationId ?? \"provider\"}`)",
+        """onInteractionStart: holdControls, onInteractionEnd: releaseControls, onSeekInteraction: seekInteraction, onLongPressLine: (lineIndex) => {
+                if (!track?.uri || !translated.lyrics || !Number.isInteger(lineIndex) || lineIndex < 0) return;
+                const items = translated.lyrics.Type === "Static" ? translated.lyrics.Lines : translated.lyrics.Content;
+                if (!Array.isArray(items) || lineIndex >= items.length) return;
+                const row = items[lineIndex];
+                if (!row || row.Type === "Interlude") return;
+                let lineText = "";
+                if (typeof row.Text === "string") lineText = row.Text;
+                else if (row.Lead && Array.isArray(row.Lead.Syllables)) {
+                  lineText = row.Lead.Syllables.map((s) => (s?.Text || "") + (s?.IsPartOfWord ? "" : " ")).join("").trim();
+                } else if (typeof row.Lead?.Text === "string") lineText = row.Lead.Text;
+                lineText = lineText.trim();
+                if (!lineText) return;
+                void import_spotifyplus11.SpotifyPlus.showGeniusLyrics(track, lineText, true).catch(() => {});
+              } }, `${track?.id}:${generationLyrics?.GenerationId ?? "provider"}`)""",
+    )
     bundle.write_text(text, encoding="utf-8")

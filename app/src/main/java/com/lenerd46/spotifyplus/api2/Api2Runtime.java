@@ -19,9 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
 public final class Api2Runtime {
-    private static final String LYRICS_SEED_REV = "83238365a1-phase5-opaque-lyrics-sheet";
+    private static final String LYRICS_SEED_REV = "83238365a1-phase5-item24-genius-longpress";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase5-item24-genius-0.3.4";
+    private static final String SUITE_SEED_REV = "phase5-item24-genius-0.3.4b";
     public static final String GENIUS_BRIDGE_STATUS_KEY = "@genius/status";
     public static final String GENIUS_BRIDGE_CONFIG_KEY = "@genius/config";
     private static volatile boolean enabled,started;

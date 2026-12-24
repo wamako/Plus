@@ -310,6 +310,24 @@ function App() {
     setSnap(readPlayerSnapshot());
   }
 
+  function handleResolveCurrentTrack() {
+    try {
+      S.Platform.Storage.remove?.("selected-uri");
+    } catch {
+      // Ignore storage removal issues in read-only or test sandboxes.
+    }
+    setSelectedUri("");
+    const next = readPlayerSnapshot();
+    setSnap(next);
+  }
+
+  function handleTabChange(nextTab: string) {
+    setActiveTab(nextTab);
+    if (nextTab === "bookmarks" || nextTab === "filters") {
+      refreshSnapshot();
+    }
+  }
+
   function handleRefreshQueue() {
     const next = readPlayerSnapshot();
     setSnap(next);
@@ -1264,6 +1282,7 @@ function App() {
         client={client}
         targetTrack={targetTrack}
         section="filters"
+        onResolveCurrentTrack={handleResolveCurrentTrack}
         onExternalStateChange={() => setRatingTick((n) => n + 1)}
       />
 
@@ -1324,7 +1343,7 @@ function App() {
     <Page title="Queue & Bookmarks+">
       <Tabs
         activeId={activeTab}
-        onChange={setActiveTab}
+        onChange={handleTabChange}
         items={[
           { id: "queue", label: "Queue", content: queueTab },
           { id: "bookmarks", label: "Bookmarks", content: bookmarksTab },

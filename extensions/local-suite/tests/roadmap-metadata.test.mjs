@@ -25,6 +25,7 @@ import {
   parseCommunityAnnotations,
   parseManualGeniusInput,
   readGeniusBridgeStatus,
+  redactGeniusErrorText,
   resetGeniusSessionStateForTest,
   scoreGeniusHit,
 } from "../shared/genius-meaning.mjs";
@@ -1541,4 +1542,157 @@ test("Genius meaning: bounded in-memory LRU cache stays <= 64 entries and evicts
   assert.equal(evicted1002.fromCache, false);
 
   resetGeniusSessionStateForTest();
+});
+
+test("Genius Item 24 regression: works in VM sandbox without structuredClone, handles Storage @genius/config bridge & redirect fallback, and redacts errors", async () => {
+  resetGeniusSessionStateForTest();
+  const originalStructuredClone = globalThis.structuredClone;
+  try {
+    // Simulate API-2 Node VM sandbox where structuredClone is not exposed on globalThis
+    Object.defineProperty(globalThis, "structuredClone", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    const storageMap = new Map([
+      [
+        "@genius/config",
+        JSON.stringify({
+          available: true,
+          enabled: true,
+          hasToken: true,
+          token: "sandbox_genius_token_secret_999",
+        }),
+      ],
+      [
+        "@genius/status",
+        JSON.stringify({
+          available: true,
+          enabled: true,
+          hasToken: true,
+        }),
+      ],
+    ]);
+    const bridgeApi = {
+      Platform: {
+        Storage: {
+          get: (key) => (storageMap.has(key) ? JSON.parse(storageMap.get(key)) : null),
+        },
+      },
+    };
+
+    const statusOnly = await readGeniusBridgeStatus(bridgeApi);
+    assert.deepEqual(statusOnly, { available: true, enabled: true, hasToken: true });
+    const withTok = await readGeniusBridgeStatus(bridgeApi, { includeToken: true });
+    assert.equal(withTok.token, "sandbox_genius_token_secret_999");
+
+    // Simulate a QuickJS/host fetch that throws TypeError when redirect:"error" is passed
+    let calls = 0;
+    const compatFetch = async (url, init = {}) => {
+      if (init.redirect === "error") {
+        throw new TypeError("Unsupported fetch option: redirect");
+      }
+      calls += 1;
+      assert.equal(init.headers?.Authorization, "Bearer sandbox_genius_token_secret_999");
+      if (url.includes("/search?")) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          redirected: false,
+          headers: { get: () => null },
+          json: async () => ({
+            response: {
+              hits: [
+                {
+                  type: "song",
+                  result: {
+                    id: 4242,
+                    title: "Sandbox Song",
+                    primary_artist: { name: "Sandbox Artist" },
+                    url: "https://genius.com/Sandbox-artist-sandbox-song-lyrics",
+                    path: "/Sandbox-artist-sandbox-song-lyrics",
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes("/songs/4242")) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          redirected: false,
+          headers: { get: () => null },
+          json: async () => ({
+            response: {
+              song: {
+                id: 4242,
+                title: "Sandbox Song",
+                primary_artist: { name: "Sandbox Artist" },
+                url: "https://genius.com/Sandbox-artist-sandbox-song-lyrics",
+                description: { plain: "Loaded cleanly without structuredClone." },
+              },
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url,
+        redirected: false,
+        headers: { get: () => null },
+        json: async () => ({
+          response: {
+            referents: [
+              {
+                id: 1,
+                song_id: 4242,
+                fragment: "Line one",
+                annotations: [{ id: 10, votes_total: 3, body: { plain: "Community note" } }],
+              },
+            ],
+          },
+        }),
+      };
+    };
+
+    const res = await getMeaning(
+      { title: "Sandbox Song", artist: "Sandbox Artist" },
+      { api: bridgeApi, fetchImpl: compatFetch },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.story, "Loaded cleanly without structuredClone.");
+    assert.equal(res.annotations.length, 1);
+    assert.equal(res.annotationsLabel, "Community annotations");
+    assert.equal(calls, 3);
+
+    // Second call hits cache without structuredClone and without hitting network
+    const cached = await getMeaning(
+      { title: "Sandbox Song", artist: "Sandbox Artist" },
+      { api: bridgeApi, fetchImpl: compatFetch },
+    );
+    assert.equal(cached.ok, true);
+    assert.equal(cached.fromCache, true);
+    assert.equal(calls, 3);
+
+    // Error redaction strips Bearer and token values
+    const redacted = redactGeniusErrorText(
+      "Failed with Authorization: Bearer secret_abc123 and genius_token=secret_xyz987",
+    );
+    assert.equal(redacted.includes("secret_abc123"), false);
+    assert.equal(redacted.includes("secret_xyz987"), false);
+    assert.equal(redacted.includes("[REDACTED]"), true);
+  } finally {
+    Object.defineProperty(globalThis, "structuredClone", {
+      value: originalStructuredClone,
+      configurable: true,
+      writable: true,
+    });
+    resetGeniusSessionStateForTest();
+  }
 });

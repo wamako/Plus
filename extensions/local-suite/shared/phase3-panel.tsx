@@ -48,6 +48,7 @@ import {
   buildGeniusSearchUrl,
   getMeaning,
   parseManualGeniusInput,
+  redactGeniusErrorText,
 } from "./genius-meaning.mjs";
 import {
   notifyPhase3Subscribers,
@@ -85,6 +86,7 @@ export function Phase3Panel({
   client,
   targetTrack,
   onExternalStateChange,
+  onResolveCurrentTrack,
   section = "all",
   hidePeekHeading = false,
 }: {
@@ -107,6 +109,7 @@ export function Phase3Panel({
     identitySource?: string;
   } | null;
   onExternalStateChange?: () => void;
+  onResolveCurrentTrack?: () => void;
   section?: "all" | "peek" | "filters";
   hidePeekHeading?: boolean;
 }) {
@@ -1000,8 +1003,27 @@ export function Phase3Panel({
                         if (parsed.songId) opts.manualSongId = parsed.songId;
                         else if (parsed.url) opts.manualUrl = parsed.url;
                       }
-                      const res = await getMeaning(effectiveTrack || targetTrack, opts);
-                      return { trackUri: reqUri, ...res };
+                      try {
+                        const res = await getMeaning(effectiveTrack || targetTrack, opts);
+                        return { trackUri: reqUri, ...res };
+                      } catch (err: any) {
+                        const safeDetail = redactGeniusErrorText(err?.message || String(err || ""));
+                        return {
+                          trackUri: reqUri,
+                          ok: false,
+                          status: "error",
+                          message: safeDetail
+                            ? `Could not load Genius song meaning (${safeDetail}). Open on Genius instead.`
+                            : "Could not load Genius song meaning. Open on Genius instead.",
+                          song: null,
+                          story: "",
+                          annotations: [],
+                          annotationsLabel: COMMUNITY_ANNOTATIONS_LABEL,
+                          attribution: GENIUS_ATTRIBUTION,
+                          fallbackUrl: buildGeniusSearchUrl(effectiveTrack || targetTrack),
+                          fromCache: false,
+                        };
+                      }
                     },
                     (res) => {
                       if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
@@ -1102,9 +1124,17 @@ export function Phase3Panel({
             ) : null}
           </View>
         ) : (
-          <Label muted>
-            Select or play a track to load Genius song meaning and community annotations.
-          </Label>
+          <View>
+            <Label muted>
+              Select or play a track to load Genius song meaning and community annotations.
+            </Label>
+            {onResolveCurrentTrack ? (
+              <Button
+                title="Use current track"
+                onPress={onResolveCurrentTrack}
+              />
+            ) : null}
+          </View>
         )}
       </Collapsible>
 

@@ -489,6 +489,31 @@ public class GeniusMeaningClientTest {
         assertEquals("ext_secret_token_123", store.loadCredential(authPrefs, extEndpoint));
     }
 
+    @Test
+    public void extensionLyricLineLongPressRequiresBothOptInTogglesAndNonEmptyLine() {
+        MemPrefs prefs = new MemPrefs();
+        // Both toggles default false
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, "Sit down, be humble"));
+
+        // Only Genius enabled -> still false
+        prefs.edit().putBoolean(GeniusMeaningClient.PREF_ENABLED, true).apply();
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, "Sit down, be humble"));
+
+        // Only line long-press enabled -> still false
+        prefs.edit()
+                .putBoolean(GeniusMeaningClient.PREF_ENABLED, false)
+                .putBoolean(GeniusMeaningClient.PREF_LINE_LONG_PRESS_ENABLED, true)
+                .apply();
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, "Sit down, be humble"));
+
+        // Both enabled -> requires non-blank line text
+        prefs.edit().putBoolean(GeniusMeaningClient.PREF_ENABLED, true).apply();
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, ""));
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, "   "));
+        assertFalse(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, null));
+        assertTrue(WordTimedLyrics.shouldHandleExtensionGeniusLongPress(prefs, "Sit down, be humble"));
+    }
+
     private static final class InMemoryKeyProvider implements KeyProvider {
         private SecretKey key;
 

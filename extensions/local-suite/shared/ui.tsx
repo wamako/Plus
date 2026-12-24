@@ -177,11 +177,12 @@ function TabButton({
       enabled
       onPress={press}
       style={{
-        flex: 1,
-        minWidth: 72,
+        flexGrow: 1,
+        flexShrink: 0,
+        minWidth: 116,
         minHeight: 44,
-        paddingVertical: 10,
-        paddingHorizontal: 8,
+        paddingVertical: 9,
+        paddingHorizontal: 12,
         borderRadius: 14,
         alignItems: "center",
         justifyContent: "center",
@@ -189,9 +190,10 @@ function TabButton({
       }}
     >
       <Text
+        numberOfLines={1}
         style={{
           color: active ? palette.accent : palette.text,
-          fontSize: 14,
+          fontSize: 13.5,
           fontWeight: active ? "700" : "400",
           textAlign: "center",
         }}
@@ -377,8 +379,15 @@ export function useTask() {
         setStatus(job.cancelled ? "Stopped." : "Done.");
       }
     } catch (error) {
-      if (mounted.current)
-        setStatus(job.cancelled ? "Stopped." : error instanceof Error ? error.message : "Operation failed.");
+      if (mounted.current) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : error && typeof (error as any).message === "string"
+              ? String((error as any).message).trim()
+              : "";
+        setStatus(job.cancelled ? "Stopped." : msg || "Operation failed.");
+      }
     } finally {
       if (current.current === job) current.current = null;
       if (mounted.current) setBusy(false);

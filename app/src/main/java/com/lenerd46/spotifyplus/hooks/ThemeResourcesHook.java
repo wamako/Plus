@@ -52,7 +52,7 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
         if (resources == null || !enabled) return;
 
         replace(resources, "dark_base_background_base", background);
-        replace(resources, "dark_base_background_highlight", blend(background, Color.BLACK, 0.06f));
+        replace(resources, "dark_base_background_highlight", readableSurface(blend(background, surface, 0.50f)));
         replace(resources, "dark_base_background_press", blend(background, Color.BLACK, 0.12f));
 
         replace(resources, "dark_base_background_elevated_base", surface);

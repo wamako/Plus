@@ -194,7 +194,7 @@ public class ThemeHook extends SpotifyHook {
     private static int amoledTintedSurface(int themeSlot, float tintAmount, int fallbackGray) {
         if (!themeEnabled) return fallbackGray;
         int blended = ThemeContrast.blend(0xff000000, themeSlot | 0xff000000, appearance().highContrast() ? tintAmount * 0.65f : tintAmount) | 0xff000000;
-        double minRatio = appearance().highContrast() ? 7.0 : 7.0;
+        double minRatio = appearance().highContrast() ? 7.0 : (autoThemeStyle == ThemePaletteGenerator.Style.LIGHT ? 4.5 : 7.0);
         if (ThemeContrast.ratio(0xffffffff, blended) < minRatio) {
             int scrim = ThemeContrast.scrimAlpha(blended, 0, minRatio);
             blended = ThemeContrast.blend(blended, 0xff000000, scrim / 255f) | 0xff000000;

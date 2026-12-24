@@ -96,10 +96,10 @@ public class ThemePaletteGeneratorTest {
 
             assertTrue(tag + " textSubdued on bg >= 4.5:1", ThemeContrast.ratio(subText, bg) >= 4.5);
             assertTrue(tag + " textSubdued on surface >= 4.5:1", ThemeContrast.ratio(subText, surf) >= 4.5);
-            assertTrue(tag + " textSubdued on surfaceHighlight >= 3.5:1", ThemeContrast.ratio(subText, surfHi) >= 3.5);
+            assertTrue(tag + " textSubdued on surfaceHighlight >= 3.8:1", ThemeContrast.ratio(subText, surfHi) >= 3.8);
             assertTrue(tag + " essentialSubdued on bg >= 4.5:1", ThemeContrast.ratio(subIcon, bg) >= 4.5);
             assertTrue(tag + " essentialSubdued on surface >= 4.5:1", ThemeContrast.ratio(subIcon, surf) >= 4.5);
-            assertTrue(tag + " essentialSubdued on surfaceHighlight >= 3.5:1", ThemeContrast.ratio(subIcon, surfHi) >= 3.5);
+            assertTrue(tag + " essentialSubdued on surfaceHighlight >= 3.8:1", ThemeContrast.ratio(subIcon, surfHi) >= 3.8);
 
             ThemePaletteGenerator.LegacySlots legacy = ThemePaletteGenerator.generateLegacy(seed, ThemePaletteGenerator.Style.LIGHT);
             assertEquals(0xFFFFFFFF, legacy.text());
@@ -124,9 +124,9 @@ public class ThemePaletteGeneratorTest {
                 assertTrue(tag + " surface hue drifted too far: seed=" + seedHue + " surf=" + surfHsl[0],
                         ThemePaletteGenerator.hueDistance(seedHue, surfHsl[0]) <= 8.0f);
 
-                float minBgSat = style == ThemePaletteGenerator.Style.DARK ? 0.65f
+                float minBgSat = style == ThemePaletteGenerator.Style.DARK ? 0.50f
                         : style == ThemePaletteGenerator.Style.NEUTRAL ? 0.78f : 0.85f;
-                float minSurfSat = style == ThemePaletteGenerator.Style.DARK ? 0.75f
+                float minSurfSat = style == ThemePaletteGenerator.Style.DARK ? 0.68f
                         : style == ThemePaletteGenerator.Style.NEUTRAL ? 0.85f : 0.90f;
                 assertTrue(tag + " bg must have rich jewel saturation >= " + minBgSat + " (was " + bgHsl[1] + ")",
                         bgHsl[1] >= minBgSat);
@@ -162,9 +162,13 @@ public class ThemePaletteGeneratorTest {
         }
     }
 
+    private static double cieLStar(double y) {
+        return y <= 216.0 / 24389.0 ? y * (24389.0 / 27.0) : Math.cbrt(y) * 116.0 - 16.0;
+    }
+
     @Test
     public void stylesStepVisiblyBrighterFromDarkToNeutralToLight() {
-        for (int seed : new int[]{NEON_TEAL, 0xFFE62B45, BRIGHT_YELLOW, MID_GRAY}) {
+        for (int seed : new int[]{NEON_TEAL, 0xFFD81B60, BRIGHT_YELLOW, MID_GRAY, PURE_WHITE, NEAR_BLACK}) {
             Map<String, Integer> dark = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.DARK);
             Map<String, Integer> neutral = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.NEUTRAL);
             Map<String, Integer> light = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.LIGHT);
@@ -173,18 +177,49 @@ public class ThemePaletteGeneratorTest {
             double darkBg = ThemeContrast.luminance(dark.get("background"));
             double neutralBg = ThemeContrast.luminance(neutral.get("background"));
             double lightBg = ThemeContrast.luminance(light.get("background"));
-            assertTrue(tag + " Neutral bg must step noticeably above Dark (" + darkBg + " -> " + neutralBg + ")",
-                    neutralBg >= darkBg * 2.0);
-            assertTrue(tag + " Light bg must step noticeably above Neutral (" + neutralBg + " -> " + lightBg + ")",
-                    lightBg >= neutralBg * 1.6);
+            assertTrue(tag + " Dark bg lum <= 0.018 (was " + darkBg + ")", darkBg <= 0.018);
+            assertTrue(tag + " Neutral bg lum in [0.042, 0.065] (was " + neutralBg + ")",
+                    neutralBg >= 0.042 && neutralBg <= 0.065);
+            assertTrue(tag + " Light bg lum in [0.110, 0.145] (was " + lightBg + ")",
+                    lightBg >= 0.110 && lightBg <= 0.145);
+
+            double dToNL = cieLStar(neutralBg) - cieLStar(darkBg);
+            double nToLL = cieLStar(lightBg) - cieLStar(neutralBg);
+            assertTrue(tag + " Dark->Neutral bg separation >= 2.2x or >= 10 L* (ratio=" + (neutralBg / Math.max(darkBg, 1e-6)) + ", dL*=" + dToNL + ")",
+                    neutralBg >= darkBg * 2.2 || dToNL >= 10.0);
+            assertTrue(tag + " Neutral->Light bg separation >= 2.2x or >= 10 L* (ratio=" + (lightBg / neutralBg) + ", dL*=" + nToLL + ")",
+                    lightBg >= neutralBg * 2.2 || nToLL >= 10.0);
+
+            double darkCard = ThemeContrast.luminance(dark.get("backgroundHighlight"));
+            double neutralCard = ThemeContrast.luminance(neutral.get("backgroundHighlight"));
+            double lightCard = ThemeContrast.luminance(light.get("backgroundHighlight"));
+            assertTrue(tag + " Dark card lum <= 0.037 (was " + darkCard + ")", darkCard <= 0.037);
+            assertTrue(tag + " Neutral card lum in [0.072, 0.099] (was " + neutralCard + ")",
+                    neutralCard >= 0.072 && neutralCard <= 0.099);
+            assertTrue(tag + " Light card lum in [0.148, 0.181] (was " + lightCard + ")",
+                    lightCard >= 0.148 && lightCard <= 0.181);
+
+            assertTrue(tag + " Dark bg white contrast >= 13:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, dark.get("background")) >= 13.0);
+            assertTrue(tag + " Dark card white contrast >= 12:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, dark.get("backgroundHighlight")) >= 12.0);
+            assertTrue(tag + " Dark surface white contrast >= 12:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, dark.get("surface")) >= 12.0);
+            assertTrue(tag + " Neutral bg white contrast >= 9:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, neutral.get("background")) >= 9.0);
+            assertTrue(tag + " Neutral card white contrast >= 7:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, neutral.get("backgroundHighlight")) >= 7.0);
+            assertTrue(tag + " Light card white contrast >= 4.5:1",
+                    ThemeContrast.ratio(0xFFFFFFFF, light.get("backgroundHighlight")) >= 4.5);
 
             double darkSurf = ThemeContrast.luminance(dark.get("surface"));
             double neutralSurf = ThemeContrast.luminance(neutral.get("surface"));
             double lightSurf = ThemeContrast.luminance(light.get("surface"));
-            assertTrue(tag + " Neutral surface must step noticeably above Dark (" + darkSurf + " -> " + neutralSurf + ")",
-                    neutralSurf >= darkSurf * 1.7);
-            assertTrue(tag + " Light surface must step noticeably above Neutral (" + neutralSurf + " -> " + lightSurf + ")",
-                    lightSurf >= neutralSurf * 1.5);
+            assertTrue(tag + " Dark surface lum <= 0.037 (was " + darkSurf + ")", darkSurf <= 0.037);
+            assertTrue(tag + " Neutral surface lum in [0.072, 0.099] (was " + neutralSurf + ")",
+                    neutralSurf >= 0.072 && neutralSurf <= 0.099);
+            assertTrue(tag + " Light surface lum in [0.148, 0.181] (was " + lightSurf + ")",
+                    lightSurf >= 0.148 && lightSurf <= 0.181);
         }
     }
 

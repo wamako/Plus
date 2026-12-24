@@ -104,44 +104,44 @@ public final class ThemePaletteGenerator {
 
         switch (resolved) {
             case DARK -> {
-                // Deepest obsidian jewel tint (~1.6–5.2% luminance), crisp #FFFFFF >= 7:1.
-                bgSat = chromatic ? clamp(Math.max(boosted * 0.96f, 0.74f), 0.74f, 0.94f) * tint : 0f;
-                cardSat = chromatic ? clamp(Math.max(boosted * 1.04f, 0.84f), 0.82f, 0.98f) * tint : 0f;
-                bgLum = 0.016;
-                bgHiLum = 0.032;
-                bgPressLum = 0.009;
-                frameLum = 0.024;
-                surfLum = 0.038;
-                surfHiLum = 0.052;
-                surfPressLum = 0.026;
-                maxSurfaceLum = 0.098; // CR(#FFFFFF) >= 7.09:1
-                primaryMinRatio = 7.0;
+                // Near-AMOLED obsidian tint (bg Y = 0.008–0.016, cards Y = 0.024–0.037), crisp #FFFFFF >= 12:1 on cards.
+                bgSat = chromatic ? clamp(Math.max(boosted * 0.82f, 0.56f), 0.56f, 0.78f) * tint : 0f;
+                cardSat = chromatic ? clamp(Math.max(boosted * 0.96f, 0.70f), 0.70f, 0.90f) * tint : 0f;
+                bgLum = 0.012;
+                bgHiLum = 0.028;
+                bgPressLum = 0.006;
+                frameLum = 0.019;
+                surfLum = 0.030;
+                surfHiLum = 0.036;
+                surfPressLum = 0.022;
+                maxSurfaceLum = 0.0368; // CR(#FFFFFF) >= 12.1:1
+                primaryMinRatio = 12.0;
             }
             case LIGHT -> {
-                // Noticeably lifted vibrant dark-mid jewel tint (~11.8–17.4% luminance), crisp #FFFFFF >= 4.5:1.
+                // Vivid lifted mid-tone pushed up to the 4.5:1 #FFFFFF ceiling (bg Y = 0.115–0.135, cards Y = 0.152–0.178).
                 bgSat = chromatic ? clamp(Math.max(boosted * 1.14f, 0.92f), 0.90f, 1.00f) * tint : 0f;
-                cardSat = chromatic ? clamp(Math.max(boosted * 1.18f, 0.96f), 0.94f, 1.00f) * tint : 0f;
-                bgLum = 0.118;
-                bgHiLum = 0.138;
-                bgPressLum = 0.096;
-                frameLum = 0.130;
-                surfLum = 0.148;
-                surfHiLum = 0.174;
-                surfPressLum = 0.124;
+                cardSat = chromatic ? clamp(Math.max(boosted * 1.20f, 0.96f), 0.94f, 1.00f) * tint : 0f;
+                bgLum = 0.128;
+                bgHiLum = 0.158;
+                bgPressLum = 0.104;
+                frameLum = 0.144;
+                surfLum = 0.164;
+                surfHiLum = 0.178;
+                surfPressLum = 0.140;
                 maxSurfaceLum = 0.181; // CR(#FFFFFF) >= 4.54:1
                 primaryMinRatio = 4.5;
             }
             default -> {
-                // NEUTRAL: balanced rich dark jewel tint (~5.8–9.5% luminance), crisp #FFFFFF >= 7:1.
+                // NEUTRAL: balanced deep jewel tone (bg Y = 0.045–0.060, cards Y = 0.075–0.098), crisp #FFFFFF >= 7:1.
                 bgSat = chromatic ? clamp(Math.max(boosted * 1.06f, 0.86f), 0.84f, 0.98f) * tint : 0f;
                 cardSat = chromatic ? clamp(Math.max(boosted * 1.12f, 0.92f), 0.90f, 1.00f) * tint : 0f;
-                bgLum = 0.058;
-                bgHiLum = 0.074;
-                bgPressLum = 0.042;
-                frameLum = 0.068;
-                surfLum = 0.082;
-                surfHiLum = 0.095;
-                surfPressLum = 0.064;
+                bgLum = 0.052;
+                bgHiLum = 0.079;
+                bgPressLum = 0.038;
+                frameLum = 0.066;
+                surfLum = 0.084;
+                surfHiLum = 0.096;
+                surfPressLum = 0.068;
                 maxSurfaceLum = 0.098; // CR(#FFFFFF) >= 7.09:1
                 primaryMinRatio = 7.0;
             }
@@ -158,18 +158,20 @@ public final class ThemePaletteGenerator {
         int text = WHITE;
         int essential = WHITE;
 
-        // Secondary text & icons: light hue-tinted off-white guaranteed >= 4.5:1 on background & surface
-        // (and >= 4.5:1 on Dark/Neutral highlight cards, >= 3.5:1 on Light highlight cards).
-        float subduedSat = chromatic ? clamp(cardSat * 0.24f, 0.08f, 0.22f) : 0f;
-        int subduedBase = hslToRgb(hue, subduedSat, resolved == Style.LIGHT ? 0.92f : 0.84f);
-        int iconSubduedBase = hslToRgb(hue, subduedSat, resolved == Style.LIGHT ? 0.90f : 0.80f);
+        // Secondary text & icons: crisp hue-tinted near-white on Light (Y >= 0.85+) so card surfaces never clamp down;
+        // guaranteed >= 4.5:1 on background & surface (>= 4.5:1 on Dark/Neutral highlight cards, >= 3.8:1 on Light highlight cards).
+        float subduedSat = chromatic
+                ? clamp(cardSat * (resolved == Style.LIGHT ? 0.14f : 0.24f), 0.06f, resolved == Style.LIGHT ? 0.14f : 0.22f)
+                : 0f;
+        int subduedBase = hslToRgb(hue, subduedSat, resolved == Style.LIGHT ? 0.95f : 0.84f);
+        int iconSubduedBase = hslToRgb(hue, subduedSat, resolved == Style.LIGHT ? 0.94f : 0.80f);
 
         int worstPrimarySurface = resolved == Style.LIGHT ? surface : surfaceHighlight;
         int textSubdued = ensureOnMultiple(subduedBase, new int[]{background, surface, worstPrimarySurface}, 4.55);
         int essentialSubdued = ensureOnMultiple(iconSubduedBase, new int[]{background, surface, worstPrimarySurface}, 4.55);
         if (resolved == Style.LIGHT) {
-            textSubdued = ThemeContrast.ensure(textSubdued, surfaceHighlight, WHITE, 3.6);
-            essentialSubdued = ThemeContrast.ensure(essentialSubdued, surfaceHighlight, WHITE, 3.6);
+            textSubdued = ThemeContrast.ensure(textSubdued, surfaceHighlight, WHITE, 3.85);
+            essentialSubdued = ThemeContrast.ensure(essentialSubdued, surfaceHighlight, WHITE, 3.85);
         }
 
         // Accent: punchy, jewel-saturated pop for active filter chips ("All"), Play buttons, and mini-player checkmarks.
@@ -277,7 +279,7 @@ public final class ThemePaletteGenerator {
     static int colorAtLuminance(float hue, float saturation, double targetLuminance, double maxLuminance, double minWhiteContrast) {
         double clampedTarget = Math.min(targetLuminance, maxLuminance);
         float lo = 0.01f;
-        float hi = 0.72f;
+        float hi = 0.80f;
         int best = hslToRgb(hue, saturation, lo);
         for (int i = 0; i < 24; i++) {
             float mid = (lo + hi) * 0.5f;

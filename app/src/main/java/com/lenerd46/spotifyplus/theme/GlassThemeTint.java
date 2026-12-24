@@ -68,23 +68,17 @@ public final class GlassThemeTint {
         int opaqueHighlight = themeHighlight | 0xFF000000;
         int opaqueAccent = themeAccent | 0xFF000000;
 
-        // Luminous jewel-toned glass base; in AMOLED mode keep deep obsidian while retaining the song hue.
-        // In translucent frosted mode (blur active, Reduced Transparency off), smoothly compress luminance
-        // above 0.065 into [0.065, 0.096] so Dark < Neutral < Light steps cleanly while Light pills stay
-        // frosted translucent instead of pegging opaque to protect #FFFFFF contrast.
+        // Luminous jewel-toned glass base preserving the full Dark < Neutral < Light separation.
+        // In translucent frosted mode (blur active, Reduced Transparency off), cap only near the upper
+        // Light ceiling (Y <= 0.124 normal, 0.062 High Contrast) so Dark pills stay deep obsidian, Neutral
+        // stays rich jewel-toned, and Light pills stay visibly lifted AND frosted translucent with >= 4.5:1 #FFFFFF.
         int glassBase;
         if (config.amoled()) {
             glassBase = ThemeContrast.blend(0xFF000000, opaqueHighlight, config.highContrast() ? 0.30f : 0.48f) | 0xFF000000;
         } else if (!config.reducedTransparency() && config.captureEnabled()) {
             glassBase = ThemeContrast.blend(opaqueSurface, opaqueHighlight, 0.15f) | 0xFF000000;
-            double lum = ThemeContrast.luminance(glassBase);
-            double ceiling = config.highContrast() ? 0.062 : 0.096;
-            if (lum > 0.065) {
-                double compressed = Math.min(ceiling, 0.065 + (lum - 0.065) * 0.34);
-                glassBase = capLuminance(glassBase, compressed);
-            } else {
-                glassBase = capLuminance(glassBase, ceiling);
-            }
+            double ceiling = config.highContrast() ? 0.062 : 0.124;
+            glassBase = capLuminance(glassBase, ceiling);
         } else {
             glassBase = ThemeContrast.blend(opaqueSurface, opaqueHighlight, 0.30f) | 0xFF000000;
         }
@@ -93,7 +87,7 @@ public final class GlassThemeTint {
         // Specular sheen gradient: subtle song-hue-tinted luminous glass reflection (keeps Light frosted, never washed out).
         int sheenAlpha = (config.highContrast() || config.amoled() || config.reducedTransparency())
                 ? 0
-                : Math.max(12, Math.min(28, Math.round(config.tintAlpha() * 0.42f)));
+                : Math.max(10, Math.min(18, Math.round(config.tintAlpha() * 0.28f)));
 
         int topSheenRgb = ThemeContrast.blend(opaqueAccent, 0xFFFFFFFF, 0.42f) & 0x00FFFFFF;
         int midSheenRgb = ThemeContrast.blend(opaqueHighlight, 0xFFFFFFFF, 0.22f) & 0x00FFFFFF;
@@ -195,7 +189,7 @@ public final class GlassThemeTint {
         if (!isNativeTranslucentPill(original)) return original;
         int alpha = original >>> 24;
         int safeSurface = ensureWhiteContrast(
-                reducedTransparency ? (themeSurface | 0xFF000000) : capLuminance(themeSurface | 0xFF000000, 0.105),
+                reducedTransparency ? (themeSurface | 0xFF000000) : capLuminance(themeSurface | 0xFF000000, 0.165),
                 4.5
         );
         int outAlpha = reducedTransparency ? 0xFF : Math.min(0xD4, Math.max(alpha, 0xA8));

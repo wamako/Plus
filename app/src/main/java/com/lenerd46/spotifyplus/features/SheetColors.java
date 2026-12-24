@@ -25,7 +25,8 @@ record SheetColors(int page, int surface, int accent, int preferred, boolean gla
     }
 
     int line(int background) {
-        return ThemeContrast.ensure(0xff475955, background, ThemeContrast.bestText(background), 3);
+        int tinted = ThemeContrast.blend(background | 0xff000000, accent | 0xff000000, 0.35f) | 0xff000000;
+        return ThemeContrast.ensure(tinted, background, ThemeContrast.bestText(background), 3);
     }
 
     int selected() {

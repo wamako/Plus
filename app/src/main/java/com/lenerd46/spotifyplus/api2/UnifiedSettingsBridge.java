@@ -8,6 +8,7 @@ import com.lenerd46.spotifyplus.features.LayoutPreferences;
 import com.lenerd46.spotifyplus.features.LayoutProfiles;
 import com.lenerd46.spotifyplus.hooks.RemoveCreateButtonHook;
 import org.json.JSONObject;
+import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -136,14 +137,14 @@ public final class UnifiedSettingsBridge {
         int[] base = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
         int background = base[0];
         int surface = base[1];
-        int pressed = ThemeContrast.blend(surface, 0xffffffff, 0.08f) | 0xff000000;
-        int border = ThemeContrast.ensure(0xff4c5e56,surface,0xffffffff,2.4);
-        int text = ThemeContrast.ensure(base[2],surface,0xffffffff,config.highContrast()?7:4.5);
-        int secondary = ThemeContrast.ensure(0xffd2dcd8,surface,0xffffffff,config.highContrast()?7:4.5);
         int accent = base[3];
-        return new JSONObject().put("background",hex(background)).put("surface",hex(surface))
-                .put("pressed",hex(pressed)).put("border",hex(border)).put("text",hex(text))
-                .put("secondary",hex(secondary)).put("accent",hex(accent));
+        int pressed = ThemeContrast.blend(surface, 0xffffffff, 0.08f) | 0xff000000;
+        int border = GlassThemeTint.subtleBorder(surface, accent, config.highContrast());
+        int text = ThemeContrast.ensure(base[2], surface, 0xffffffff, config.highContrast() ? 7 : 4.5);
+        int secondary = ThemeContrast.ensure(com.lenerd46.spotifyplus.hooks.ThemeHook.activeSubduedText(), surface, 0xffffffff, config.highContrast() ? 7 : 4.5);
+        return new JSONObject().put("background", hex(background)).put("surface", hex(surface))
+                .put("pressed", hex(pressed)).put("border", hex(border)).put("text", hex(text))
+                .put("secondary", hex(secondary)).put("accent", hex(accent));
     }
 
     private static String hex(int color) {

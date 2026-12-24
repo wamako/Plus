@@ -185,6 +185,18 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if not theme_path.is_file():
         return
     theme_text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V3' not in theme_text:
+        change(
+            theme_path,
+            '            for (View root : roots) root.invalidate();',
+            '            // UNIFIED_THEME_SYNC_V3\n            for (View root : roots) {\n                root.requestLayout();\n                root.invalidate();\n            }',
+        )
+        change(
+            theme_path,
+            '    public static void onPlayerState(Object state) {\n        ThemeHook instance = installed;\n        if (instance != null) instance.updateArtwork(state);\n    }',
+            '    public static void onPlayerState(Object state) {\n        ThemeHook instance = installed;\n        if (instance != null) instance.updateArtwork(state);\n    }\n\n    public static void forceRefresh() {\n        ThemeHook instance = installed;\n        if (instance == null || !instance.supported) return;\n        Runnable task = () -> {\n            try { instance.applyPalette(instance.active, true); }\n            catch (ReflectiveOperationException | RuntimeException error) { instance.logError(error); }\n        };\n        if (Looper.myLooper() == Looper.getMainLooper()) task.run();\n        else new Handler(Looper.getMainLooper()).post(task);\n    }',
+        )
+        theme_text = theme_path.read_text(encoding='utf-8')
     if 'UNIFIED_THEME_SYNC_V2' in theme_text:
         return
 

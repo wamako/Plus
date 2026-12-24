@@ -279,6 +279,29 @@ public class ThemeHook extends SpotifyHook {
     public static int activeGlassSurface() { return SURFACE; }
     public static int activeGlassHighlight() { return SURFACE_HIGHLIGHT; }
     public static int activeGlassAccent() { return ACCENT; }
+    public static int activeSubduedText() { return subduedColor(); }
+
+    /** Forces an immediate live repaint of mounted Home, chrome, and glass views. */
+    public static void forceRefreshMountedViews() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            themeHandler.post(ThemeHook::forceRefreshMountedViews);
+            return;
+        }
+        try {
+            Class.forName("com.lenerd.spotifyplus.module.hooks.ThemeHook")
+                    .getMethod("forceRefresh")
+                    .invoke(null);
+        } catch (Throwable ignored) {}
+        onPaletteChanged(appearanceLoader);
+        refreshAlbumGradients();
+        GlassStyle.refreshForTheme();
+        Activity activity = visibleActivity.get();
+        if (activity != null && !activity.isDestroyed() && activity.getWindow() != null) {
+            View decor = activity.getWindow().getDecorView();
+            decor.requestLayout();
+            decor.invalidate();
+        }
+    }
 
     public static void addPaletteListener(Runnable listener) {
         if (listener != null) paletteListeners.addIfAbsent(listener);
@@ -346,6 +369,7 @@ public class ThemeHook extends SpotifyHook {
     private static final Map<View, HomeHeaderOriginal> homeHeaderOriginals=Collections.synchronizedMap(new WeakHashMap<>());
     private record HomeHeaderOriginal(ColorStateList tint, Drawable status, WeakReference<View> fade, int[] fadeColors) {}
     private static final Map<View, Boolean> homeHeaders = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, Integer> homeShortcutCards = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, NativeAccentBinding> nativeAccentIcons = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Activity, Integer> activityPaletteGenerations = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile int paletteGeneration;
@@ -916,13 +940,11 @@ public class ThemeHook extends SpotifyHook {
                 XposedBridge.hookMethod(shortcutConstructor, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!paletteEnabled()) return;
                         try {
                             View card = findRootViewWithId(param.thisObject, titleId, 2);
                             if (card == null) return;
-                            card.setBackgroundTintList(ColorStateList.valueOf(tintedColor()));
-                            TextView title = card.findViewById(titleId);
-                            if (title != null) title.setTextColor(textColor());
+                            homeShortcutCards.put(card, titleId);
+                            applyHomeShortcutCardPalette(card, titleId);
                         } catch (Throwable throwable) {
                             XposedBridge.log(throwable);
                         }
@@ -933,6 +955,14 @@ public class ThemeHook extends SpotifyHook {
         } catch (Throwable throwable) {
             XposedBridge.log(throwable);
         }
+    }
+
+    private static void applyHomeShortcutCardPalette(View card, int titleId) {
+        if (card == null || !paletteEnabled()) return;
+        card.setBackgroundTintList(ColorStateList.valueOf(surfaceColor()));
+        TextView title = card.findViewById(titleId);
+        if (title != null) title.setTextColor(textColor());
+        card.invalidate();
     }
 
     private void hookHomeHeader() {
@@ -2020,6 +2050,14 @@ public class ThemeHook extends SpotifyHook {
             try { applyHomeHeaderPalette(header); }
             catch (Throwable throwable) { XposedBridge.log(throwable); }
         }
+        Map<View, Integer> shortcuts;
+        synchronized (homeShortcutCards) { shortcuts = new IdentityHashMap<>(homeShortcutCards); }
+        for (Map.Entry<View, Integer> entry : shortcuts.entrySet()) {
+            try {
+                View card = entry.getKey();
+                if (card != null && card.isAttachedToWindow()) applyHomeShortcutCardPalette(card, entry.getValue());
+            } catch (Throwable throwable) { XposedBridge.log(throwable); }
+        }
         Map<Object, NativeAccentBinding> icons;
         synchronized (nativeAccentIcons) { icons = new IdentityHashMap<>(nativeAccentIcons); }
         for (Map.Entry<Object, NativeAccentBinding> entry : icons.entrySet()) {
@@ -2033,7 +2071,11 @@ public class ThemeHook extends SpotifyHook {
         for (Activity activity : activities) {
             if (activity.isDestroyed()) continue;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activity.getTheme().rebase();
-            activity.getWindow().getDecorView().invalidate();
+            if (activity.getWindow() != null) {
+                View decor = activity.getWindow().getDecorView();
+                decor.requestLayout();
+                decor.invalidate();
+            }
         }
         XposedBridge.log("[SpotifyPlus] Live palette " + paletteGeneration + ": refreshed " + updated + " native views across " + activities.size() + " activities");
     }

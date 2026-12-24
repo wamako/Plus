@@ -162,22 +162,22 @@ export function generateTheme(seed: string, style: ThemeStyle): Record<string, s
     if (style === 'dark') {
         bgSat = chromatic ? clamp(Math.max(boosted * 0.96, 0.74), 0.74, 0.94) * tint : 0;
         cardSat = chromatic ? clamp(Math.max(boosted * 1.04, 0.84), 0.82, 0.98) * tint : 0;
-        bgLum = 0.020; bgHiLum = 0.036; bgPressLum = 0.011; frameLum = 0.028;
-        surfLum = 0.044; surfHiLum = 0.066; surfPressLum = 0.030;
+        bgLum = 0.016; bgHiLum = 0.032; bgPressLum = 0.009; frameLum = 0.024;
+        surfLum = 0.038; surfHiLum = 0.052; surfPressLum = 0.026;
         maxSurfaceLum = 0.098;
         primaryMinRatio = 7.0;
     } else if (style === 'light') {
         bgSat = chromatic ? clamp(Math.max(boosted * 1.14, 0.92), 0.90, 1.00) * tint : 0;
         cardSat = chromatic ? clamp(Math.max(boosted * 1.18, 0.96), 0.94, 1.00) * tint : 0;
-        bgLum = 0.122; bgHiLum = 0.144; bgPressLum = 0.098; frameLum = 0.132;
-        surfLum = 0.152; surfHiLum = 0.176; surfPressLum = 0.126;
+        bgLum = 0.118; bgHiLum = 0.138; bgPressLum = 0.096; frameLum = 0.130;
+        surfLum = 0.148; surfHiLum = 0.174; surfPressLum = 0.124;
         maxSurfaceLum = 0.181;
         primaryMinRatio = 4.5;
     } else {
         bgSat = chromatic ? clamp(Math.max(boosted * 1.06, 0.86), 0.84, 0.98) * tint : 0;
         cardSat = chromatic ? clamp(Math.max(boosted * 1.12, 0.92), 0.90, 1.00) * tint : 0;
-        bgLum = 0.052; bgHiLum = 0.068; bgPressLum = 0.036; frameLum = 0.060;
-        surfLum = 0.078; surfHiLum = 0.095; surfPressLum = 0.062;
+        bgLum = 0.058; bgHiLum = 0.074; bgPressLum = 0.042; frameLum = 0.068;
+        surfLum = 0.082; surfHiLum = 0.095; surfPressLum = 0.064;
         maxSurfaceLum = 0.098;
         primaryMinRatio = 7.0;
     }

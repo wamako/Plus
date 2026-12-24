@@ -104,44 +104,44 @@ public final class ThemePaletteGenerator {
 
         switch (resolved) {
             case DARK -> {
-                // Deep obsidian base with clearly visible, saturated jewel-toned cards, surfaces, and search pill.
+                // Deepest obsidian jewel tint (~1.6–5.2% luminance), crisp #FFFFFF >= 7:1.
                 bgSat = chromatic ? clamp(Math.max(boosted * 0.96f, 0.74f), 0.74f, 0.94f) * tint : 0f;
                 cardSat = chromatic ? clamp(Math.max(boosted * 1.04f, 0.84f), 0.82f, 0.98f) * tint : 0f;
-                bgLum = 0.020;
-                bgHiLum = 0.036;
-                bgPressLum = 0.011;
-                frameLum = 0.028;
-                surfLum = 0.044;
-                surfHiLum = 0.066;
-                surfPressLum = 0.030;
+                bgLum = 0.016;
+                bgHiLum = 0.032;
+                bgPressLum = 0.009;
+                frameLum = 0.024;
+                surfLum = 0.038;
+                surfHiLum = 0.052;
+                surfPressLum = 0.026;
                 maxSurfaceLum = 0.098; // CR(#FFFFFF) >= 7.09:1
                 primaryMinRatio = 7.0;
             }
             case LIGHT -> {
-                // Maximum sRGB-gamut chroma at the >= 4.5:1 #FFFFFF luminance ceiling — vivid jewel pop without washing out.
+                // Noticeably lifted vibrant dark-mid jewel tint (~11.8–17.4% luminance), crisp #FFFFFF >= 4.5:1.
                 bgSat = chromatic ? clamp(Math.max(boosted * 1.14f, 0.92f), 0.90f, 1.00f) * tint : 0f;
                 cardSat = chromatic ? clamp(Math.max(boosted * 1.18f, 0.96f), 0.94f, 1.00f) * tint : 0f;
-                bgLum = 0.122;
-                bgHiLum = 0.144;
-                bgPressLum = 0.098;
-                frameLum = 0.132;
-                surfLum = 0.152;
-                surfHiLum = 0.176;
-                surfPressLum = 0.126;
+                bgLum = 0.118;
+                bgHiLum = 0.138;
+                bgPressLum = 0.096;
+                frameLum = 0.130;
+                surfLum = 0.148;
+                surfHiLum = 0.174;
+                surfPressLum = 0.124;
                 maxSurfaceLum = 0.181; // CR(#FFFFFF) >= 4.54:1
                 primaryMinRatio = 4.5;
             }
             default -> {
-                // NEUTRAL: rich, punchy jewel-toned saturation across background, cards, and search bar (>= 7:1 white text).
+                // NEUTRAL: balanced rich dark jewel tint (~5.8–9.5% luminance), crisp #FFFFFF >= 7:1.
                 bgSat = chromatic ? clamp(Math.max(boosted * 1.06f, 0.86f), 0.84f, 0.98f) * tint : 0f;
                 cardSat = chromatic ? clamp(Math.max(boosted * 1.12f, 0.92f), 0.90f, 1.00f) * tint : 0f;
-                bgLum = 0.052;
-                bgHiLum = 0.068;
-                bgPressLum = 0.036;
-                frameLum = 0.060;
-                surfLum = 0.078;
+                bgLum = 0.058;
+                bgHiLum = 0.074;
+                bgPressLum = 0.042;
+                frameLum = 0.068;
+                surfLum = 0.082;
                 surfHiLum = 0.095;
-                surfPressLum = 0.062;
+                surfPressLum = 0.064;
                 maxSurfaceLum = 0.098; // CR(#FFFFFF) >= 7.09:1
                 primaryMinRatio = 7.0;
             }

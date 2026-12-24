@@ -163,6 +163,32 @@ public class ThemePaletteGeneratorTest {
     }
 
     @Test
+    public void stylesStepVisiblyBrighterFromDarkToNeutralToLight() {
+        for (int seed : new int[]{NEON_TEAL, 0xFFE62B45, BRIGHT_YELLOW, MID_GRAY}) {
+            Map<String, Integer> dark = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.DARK);
+            Map<String, Integer> neutral = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.NEUTRAL);
+            Map<String, Integer> light = ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.LIGHT);
+            String tag = String.format("#%06X", seed & 0xFFFFFF);
+
+            double darkBg = ThemeContrast.luminance(dark.get("background"));
+            double neutralBg = ThemeContrast.luminance(neutral.get("background"));
+            double lightBg = ThemeContrast.luminance(light.get("background"));
+            assertTrue(tag + " Neutral bg must step noticeably above Dark (" + darkBg + " -> " + neutralBg + ")",
+                    neutralBg >= darkBg * 2.0);
+            assertTrue(tag + " Light bg must step noticeably above Neutral (" + neutralBg + " -> " + lightBg + ")",
+                    lightBg >= neutralBg * 1.6);
+
+            double darkSurf = ThemeContrast.luminance(dark.get("surface"));
+            double neutralSurf = ThemeContrast.luminance(neutral.get("surface"));
+            double lightSurf = ThemeContrast.luminance(light.get("surface"));
+            assertTrue(tag + " Neutral surface must step noticeably above Dark (" + darkSurf + " -> " + neutralSurf + ")",
+                    neutralSurf >= darkSurf * 1.7);
+            assertTrue(tag + " Light surface must step noticeably above Neutral (" + neutralSurf + " -> " + lightSurf + ")",
+                    lightSurf >= neutralSurf * 1.5);
+        }
+    }
+
+    @Test
     public void artworkExtractorPrefersVividAccentOverLargeDarkOrGrayAreas() {
         // 88% dark obsidian/charcoal + 12% vivid crimson-red accent (like dark album art with neon/red graphic)
         int total = 64 * 64;

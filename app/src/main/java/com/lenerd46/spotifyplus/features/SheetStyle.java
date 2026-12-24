@@ -28,9 +28,11 @@ public final class SheetStyle {
             public void onViewAttachedToWindow(View v) {
                 update.run();
                 AppearanceController.addListener(update);
+                ThemeHook.addPaletteListener(update);
             }
             public void onViewDetachedFromWindow(View v) {
                 AppearanceController.removeListener(update);
+                ThemeHook.removePaletteListener(update);
                 if (GlassTargets.taggedCategory(v.getTag()) != null) GlassStyle.detach(v);
             }
         };

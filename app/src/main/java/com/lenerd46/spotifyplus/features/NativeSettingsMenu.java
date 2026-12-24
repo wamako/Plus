@@ -15,6 +15,7 @@ import android.widget.TextView;
 import com.lenerd46.spotifyplus.R;
 import com.lenerd46.spotifyplus.hooks.ThemeHook;
 import com.lenerd.spotifyplus.module.hooks.SideDrawerHook;
+import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,8 +66,10 @@ public final class NativeSettingsMenu {
         search.setContentDescription("Search settings");
         search.setMinHeight(FeatureSheets.dp(context, 48));
         search.setTextSize(16);
-        search.setPadding(FeatureSheets.dp(context, 12), 0, FeatureSheets.dp(context, 12), 0);
-        pane.addView(search, new LinearLayout.LayoutParams(-1, -2));
+        search.setPadding(FeatureSheets.dp(context, 16), 0, FeatureSheets.dp(context, 16), 0);
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, -2);
+        searchParams.topMargin = FeatureSheets.dp(context, 8);
+        pane.addView(search, searchParams);
         LinearLayout groupContainer = FeatureSheets.column(context);
         pane.addView(groupContainer, new LinearLayout.LayoutParams(-1, -2));
         List<Rendered> rendered = new ArrayList<>();
@@ -77,13 +80,14 @@ public final class NativeSettingsMenu {
             groupContainer.addView(section, sectionParams);
             TextView heading = text(context, group.label, 14, true);
             heading.setAccessibilityHeading(true);
-            heading.setPadding(0, 0, 0, FeatureSheets.dp(context, 6));
+            heading.setPadding(FeatureSheets.dp(context, 4), 0, 0, FeatureSheets.dp(context, 8));
             section.addView(heading);
             LinearLayout card = FeatureSheets.column(context);
             section.addView(card, new LinearLayout.LayoutParams(-1, -2));
             List<LinearLayout> rows = new ArrayList<>();
             for (Entry entry : group.entries) {
                 LinearLayout row = new LinearLayout(context);
+                row.setTag("plus:card");
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 android.widget.ImageView icon = new android.widget.ImageView(context);
                 icon.setImageResource(iconFor(entry.id));
@@ -97,10 +101,10 @@ public final class NativeSettingsMenu {
                 row.setFocusable(true);
                 row.setClickable(true);
                 row.setOnClickListener(v -> entry.action.run());
-                labels.addView(text(context, entry.title, 17, true));
+                labels.addView(text(context, entry.title, 16, true));
                 labels.addView(text(context, entry.detail, 13, false));
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-                if (!rows.isEmpty()) rowParams.topMargin = FeatureSheets.dp(context, 4);
+                if (!rows.isEmpty()) rowParams.topMargin = FeatureSheets.dp(context, 8);
                 card.addView(row, rowParams);
                 rows.add(row);
             }
@@ -150,41 +154,57 @@ public final class NativeSettingsMenu {
         });
         Runnable recolor = () -> {
             int[] palette = ThemeHook.settingsPalette();
+            int bg = palette[0];
             int surface = palette[1];
+            int accent = palette[3];
             var appearance = AppearanceController.getActiveConfig();
             double contrast = appearance.highContrast() ? 7 : 4.5;
             int primary = ThemeContrast.ensure(palette[2], surface, Color.WHITE, contrast);
-            int glassPrimary = ThemeContrast.ensure(Color.WHITE, appearance.flatGlassBase(), Color.WHITE, contrast);
-            int secondary = ThemeContrast.ensure(0xffbfcac5, surface, primary, contrast);
-            int border = ThemeContrast.ensure(0xff40534a, surface, primary, 3);
+            int headerText = ThemeContrast.ensure(palette[2], bg, Color.WHITE, contrast);
+            int subduedSeed = ThemeHook.activeSubduedText();
+            int secondary = ThemeContrast.ensure(subduedSeed, surface, primary, contrast);
+            int headingColor = ThemeContrast.ensure(subduedSeed, bg, headerText, contrast);
+            int border = GlassThemeTint.subtleBorder(surface, accent, appearance.highContrast());
             page.setClickable(true);
-            page.setBackgroundColor(palette[0]);
+            page.setBackgroundColor(bg);
+            if (page instanceof androidx.coordinatorlayout.widget.CoordinatorLayout coordinator) {
+                coordinator.setStatusBarBackgroundColor(bg);
+            }
+            content.setBackgroundColor(bg);
+            if (content.getParent() instanceof View scroll) {
+                scroll.setBackgroundColor(bg);
+            }
+            View appbar = page.findViewById(R.id.appbar);
+            if (appbar != null) {
+                appbar.setBackgroundColor(bg);
+                appbar.setElevation(0f);
+                appbar.setStateListAnimator(null);
+            }
             View toolbar = page.findViewById(R.id.toolbar);
             if (toolbar instanceof com.google.android.material.appbar.MaterialToolbar bar) {
                 GlassStyle.restore(bar);
-                bar.setBackgroundColor(surface);
-                bar.setTitleTextColor(appearance.wantsGlass("headers", false) ? glassPrimary : primary);
-                bar.setNavigationIconTint(appearance.wantsGlass("headers", false) ? glassPrimary : primary);
-                GlassStyle.apply(bar);
+                bar.setBackgroundColor(bg);
+                bar.setTitleTextColor(headerText);
+                bar.setNavigationIconTint(headerText);
             }
             search.setTextColor(primary);
             search.setHintTextColor(secondary);
-            search.setBackground(LayoutUi.surface(context, surface, border, 14));
+            search.setBackground(LayoutUi.surface(context, surface, border, 16));
             var spacing = LayoutUi.spacing(context);
             for (Rendered group : rendered) {
-                ((TextView) group.section.getChildAt(0)).setTextColor(ThemeContrast.ensure(secondary, palette[0], primary, contrast));
-                group.card.setBackground(LayoutUi.surface(context, surface, border, 16));
+                ((TextView) group.section.getChildAt(0)).setTextColor(headingColor);
+                group.card.setBackground(null);
                 for (LinearLayout row : group.rows) {
                     GlassStyle.restore(row);
                     row.setPadding(FeatureSheets.dp(context, 14), FeatureSheets.dp(context, spacing.gapDp()),
                             FeatureSheets.dp(context, 14), FeatureSheets.dp(context, spacing.gapDp()));
-                    row.setMinimumHeight(FeatureSheets.dp(context, Math.max(56, spacing.targetDp())));
-                    row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), null, LayoutUi.surface(context, Color.WHITE, Color.WHITE, 12)));
-                    boolean glass = appearance.wantsGlass("cards", false);
-                    ((android.widget.ImageView) row.getChildAt(0)).setImageTintList(ColorStateList.valueOf(glass ? glassPrimary : primary));
+                    row.setMinimumHeight(FeatureSheets.dp(context, Math.max(58, spacing.targetDp())));
+                    row.setBackground(LayoutUi.surface(context, surface, border, 20));
+                    row.setForeground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), null, LayoutUi.surface(context, Color.WHITE, Color.WHITE, 20)));
+                    ((android.widget.ImageView) row.getChildAt(0)).setImageTintList(ColorStateList.valueOf(primary));
                     LinearLayout labels = (LinearLayout) row.getChildAt(1);
-                    ((TextView) labels.getChildAt(0)).setTextColor(glass ? glassPrimary : primary);
-                    ((TextView) labels.getChildAt(1)).setTextColor(glass ? glassPrimary : secondary);
+                    ((TextView) labels.getChildAt(0)).setTextColor(primary);
+                    ((TextView) labels.getChildAt(1)).setTextColor(secondary);
                     if (row.getId() != View.NO_ID) GlassStyle.apply(row);
                 }
             }
@@ -201,6 +221,7 @@ public final class NativeSettingsMenu {
                 AppearanceController.removeListener(recolor);
                 ThemeHook.removePaletteListener(recolor);
                 if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
+                ThemeHook.forceRefreshMountedViews();
             }
         });
         // Avoid automatically opening the keyboard on entry.
@@ -214,6 +235,9 @@ public final class NativeSettingsMenu {
             int[] palette = ThemeHook.settingsPalette();
             page.setClickable(true);
             page.setBackgroundColor(palette[0]);
+            if (page instanceof androidx.coordinatorlayout.widget.CoordinatorLayout coordinator) {
+                coordinator.setStatusBarBackgroundColor(palette[0]);
+            }
             styleToolbars(page, palette);
         };
         update.run();
@@ -229,15 +253,18 @@ public final class NativeSettingsMenu {
     }
 
     private static void styleToolbars(View view, int[] palette) {
-        if (view instanceof com.google.android.material.appbar.MaterialToolbar toolbar) {
-            toolbar.setTag("plus:header");
+        if (view instanceof com.google.android.material.appbar.AppBarLayout appbar) {
+            appbar.setBackgroundColor(palette[0]);
+            appbar.setElevation(0f);
+            appbar.setStateListAnimator(null);
+            for (int i = 0; i < appbar.getChildCount(); i++) styleToolbars(appbar.getChildAt(i), palette);
+        } else if (view instanceof com.google.android.material.appbar.MaterialToolbar toolbar) {
             GlassStyle.restore(toolbar);
-            toolbar.setBackgroundColor(palette[1]);
-            int color = ThemeContrast.ensure(palette[2], palette[1], Color.WHITE,
+            toolbar.setBackgroundColor(palette[0]);
+            int color = ThemeContrast.ensure(palette[2], palette[0], Color.WHITE,
                     AppearanceController.getActiveConfig().highContrast() ? 7 : 4.5);
             toolbar.setTitleTextColor(color);
             toolbar.setNavigationIconTint(color);
-            GlassStyle.apply(toolbar);
         } else if (view instanceof android.view.ViewGroup group) {
             for (int i = 0; i < group.getChildCount(); i++) styleToolbars(group.getChildAt(i), palette);
         }

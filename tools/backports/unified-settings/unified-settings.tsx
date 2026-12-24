@@ -34,15 +34,33 @@ function write(key: string, request: object): Result {
     return { token, ok: false, message: 'Settings service unavailable. Reopen Settings.' };
 }
 
+const windowListeners = new Set<() => void>();
+
+export function refreshSettingsWindow() {
+    const next = read<Window>('context');
+    if (next?.palette) updateSettingsPalette(next.palette);
+    for (const listener of windowListeners) {
+        try { listener(); } catch { /* ignore listener errors */ }
+    }
+}
+
 export function useSettingsWindow(): Window {
     const [window, setWindow] = useState<Window>(() => read<Window>('context') ?? { width: 360, fontScale: 1 });
     updateSettingsPalette(window.palette);
     useEffect(() => {
-        const timer = setInterval(() => {
+        const pull = () => {
             const next = read<Window>('context');
-            if (next) setWindow(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
-        }, 1000);
-        return () => clearInterval(timer);
+            if (next) {
+                updateSettingsPalette(next.palette);
+                setWindow(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+            }
+        };
+        windowListeners.add(pull);
+        const timer = setInterval(pull, 1000);
+        return () => {
+            windowListeners.delete(pull);
+            clearInterval(timer);
+        };
     }, []);
     return window;
 }

@@ -1,4 +1,5 @@
 import { settingsColors } from './settings-palette';
+import { refreshSettingsWindow } from './unified-settings';
 import React, { useState } from 'react';
 import { SpotifyPlus } from 'spotifyplus';
 import { Image, Pressable, ScrollView, Text, View } from 'spotifyplus/react';
@@ -59,6 +60,7 @@ export const ThemePage = () => {
         try {
             const result = SpotifyPlus.Theme.set(next as BaseThemeConfiguration);
             const savedNext = result.saved as UnifiedThemeConfiguration;
+            refreshSettingsWindow();
             setState(result);
             setDraft(savedNext);
             setError('');

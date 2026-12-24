@@ -55,6 +55,13 @@ jobs:
           path: .api2-cache/runtime-inputs
           key: spotifyplus-runtime-inputs-v1-${{ runner.os }}-${{ hashFiles('tools/runtime-inputs.json') }}
 
+      - name: Restore pinned upstream source archives
+        uses: actions/cache@v4
+        id: upstream-archives
+        with:
+          path: .api2-cache/archives
+          key: spotifyplus-upstream-archives-v1-${{ runner.os }}-${{ hashFiles('tools/prepare_api2.py') }}
+
       - name: Check locked legacy scripting dependencies
         working-directory: scripting
         run: |

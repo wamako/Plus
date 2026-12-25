@@ -115,8 +115,15 @@ public final class SheetStyle {
 
     static void notice(View panel, TextView label) {
         bind(label, c -> {
-            panel.setBackground(LayoutUi.surface(panel.getContext(), c.selected(), c.line(c.selected()), 18));
-            label.setTextColor(c.text(c.selected(), c.preferred()));
+            int textColor = c.text(c.selected(), c.preferred());
+            android.graphics.drawable.Drawable surface = LayoutUi.surface(panel.getContext(), c.selected(), c.line(c.selected()), 18);
+            if (panel.isClickable()) {
+                int rippleColor = (textColor & 0x00ffffff) | 0x26000000;
+                panel.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), surface, null));
+            } else {
+                panel.setBackground(surface);
+            }
+            label.setTextColor(textColor);
         });
     }
 

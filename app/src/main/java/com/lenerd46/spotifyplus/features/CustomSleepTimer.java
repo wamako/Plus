@@ -88,6 +88,10 @@ public final class CustomSleepTimer {
         return playerUri;
     }
 
+    static MediaController activeMediaController() {
+        return controller;
+    }
+
     public static long activeDurationRemainingMs() {
         return coordinator.activeDurationRemainingMs(SystemClock.elapsedRealtime());
     }

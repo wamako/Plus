@@ -999,6 +999,132 @@
                                         android:contentDescription="@string/lyrics_keep_screen_on_title" />
                         </LinearLayout>
 
+                        <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:minHeight="64dp"
+                                android:orientation="horizontal"
+                                android:gravity="center_vertical"
+                                android:layout_marginBottom="16dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:background="@drawable/row_click_bg">
+
+                                <LinearLayout
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:orientation="vertical">
+
+                                        <TextView
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/lyrics_keep_screen_on_pause_guard_title"
+                                                android:textColor="@color/white"
+                                                android:textSize="15sp"
+                                                android:paddingBottom="4dp" />
+
+                                        <TextView
+                                                style="@style/TextAppearance.Material3.BodySmall"
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/lyrics_keep_screen_on_pause_guard_desc"
+                                                android:textColor="?attr/colorOnSurfaceVariant" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                        android:id="@+id/switch_lyrics_keep_screen_on_pause_guard"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:paddingHorizontal="8dp"
+                                        android:checked="true"
+                                        android:contentDescription="@string/lyrics_keep_screen_on_pause_guard_title" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:minHeight="64dp"
+                                android:orientation="horizontal"
+                                android:gravity="center_vertical"
+                                android:layout_marginBottom="16dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:background="@drawable/row_click_bg">
+
+                                <LinearLayout
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:orientation="vertical">
+
+                                        <TextView
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/lyrics_keep_screen_on_proximity_guard_title"
+                                                android:textColor="@color/white"
+                                                android:textSize="15sp"
+                                                android:paddingBottom="4dp" />
+
+                                        <TextView
+                                                style="@style/TextAppearance.Material3.BodySmall"
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/lyrics_keep_screen_on_proximity_guard_desc"
+                                                android:textColor="?attr/colorOnSurfaceVariant" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                        android:id="@+id/switch_lyrics_keep_screen_on_proximity_guard"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:paddingHorizontal="8dp"
+                                        android:checked="true"
+                                        android:contentDescription="@string/lyrics_keep_screen_on_proximity_guard_title" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:minHeight="64dp"
+                                android:orientation="horizontal"
+                                android:gravity="center_vertical"
+                                android:layout_marginBottom="16dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:background="@drawable/row_click_bg">
+
+                                <LinearLayout
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:orientation="vertical">
+
+                                        <TextView
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/display_force_120hz_title"
+                                                android:textColor="@color/white"
+                                                android:textSize="15sp"
+                                                android:paddingBottom="4dp" />
+
+                                        <TextView
+                                                style="@style/TextAppearance.Material3.BodySmall"
+                                                android:layout_width="wrap_content"
+                                                android:layout_height="wrap_content"
+                                                android:text="@string/display_force_120hz_desc"
+                                                android:textColor="?attr/colorOnSurfaceVariant" />
+                                </LinearLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                        android:id="@+id/switch_display_force_120hz"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:paddingHorizontal="8dp"
+                                        android:checked="false"
+                                        android:contentDescription="@string/display_force_120hz_title" />
+                        </LinearLayout>
+
                         <RadioGroup
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"

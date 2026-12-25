@@ -95,6 +95,8 @@ public class RemoveCreateButtonHook extends SpotifyHook {
             }
             registerSideButton("Bookmarks", -401, com.lenerd46.spotifyplus.features.BookmarksFeature::show);
             registerSideButton("Liquid Glass", -402, com.lenerd46.spotifyplus.features.GlassStyle::show);
+            registerSideButton("Pocket lock", -410, com.lenerd46.spotifyplus.features.PocketTouchLock::show);
+            registerSideButton("Desk HUD", -411, com.lenerd46.spotifyplus.features.DeskHud::show);
 
             // var clazz =
             // bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("tracks_section",
@@ -1086,8 +1088,35 @@ public class RemoveCreateButtonHook extends SpotifyHook {
 
                                 MaterialSwitch keepScreenOnSwitch = view.findViewById(R.id.switch_lyrics_keep_screen_on);
                                 keepScreenOnSwitch.setChecked(LyricsPhase3Settings.isKeepScreenOn(prefs));
-                                keepScreenOnSwitch.setOnCheckedChangeListener((check, value) -> prefs.edit().putBoolean(LyricsPhase3Settings.PREF_KEEP_SCREEN_ON, value).apply());
+                                keepScreenOnSwitch.setOnCheckedChangeListener((check, value) -> {
+                                    prefs.edit().putBoolean(LyricsPhase3Settings.PREF_KEEP_SCREEN_ON, value).apply();
+                                    BeautifulLyricsHook.refreshKeepScreenOnState();
+                                });
                                 ((View) keepScreenOnSwitch.getParent()).setOnClickListener(row -> keepScreenOnSwitch.toggle());
+
+                                MaterialSwitch keepScreenOnPauseGuardSwitch = view.findViewById(R.id.switch_lyrics_keep_screen_on_pause_guard);
+                                keepScreenOnPauseGuardSwitch.setChecked(LyricsPhase3Settings.isKeepScreenOnPauseGuard(prefs));
+                                keepScreenOnPauseGuardSwitch.setOnCheckedChangeListener((check, value) -> {
+                                    prefs.edit().putBoolean(LyricsPhase3Settings.PREF_KEEP_SCREEN_ON_PAUSE_GUARD, value).apply();
+                                    BeautifulLyricsHook.refreshKeepScreenOnState();
+                                });
+                                ((View) keepScreenOnPauseGuardSwitch.getParent()).setOnClickListener(row -> keepScreenOnPauseGuardSwitch.toggle());
+
+                                MaterialSwitch keepScreenOnProximityGuardSwitch = view.findViewById(R.id.switch_lyrics_keep_screen_on_proximity_guard);
+                                keepScreenOnProximityGuardSwitch.setChecked(LyricsPhase3Settings.isKeepScreenOnProximityGuard(prefs));
+                                keepScreenOnProximityGuardSwitch.setOnCheckedChangeListener((check, value) -> {
+                                    prefs.edit().putBoolean(LyricsPhase3Settings.PREF_KEEP_SCREEN_ON_PROXIMITY_GUARD, value).apply();
+                                    BeautifulLyricsHook.refreshKeepScreenOnState();
+                                });
+                                ((View) keepScreenOnProximityGuardSwitch.getParent()).setOnClickListener(row -> keepScreenOnProximityGuardSwitch.toggle());
+
+                                MaterialSwitch displayForce120HzSwitch = view.findViewById(R.id.switch_display_force_120hz);
+                                displayForce120HzSwitch.setChecked(LyricsPhase3Settings.isDisplayForce120Hz(prefs));
+                                displayForce120HzSwitch.setOnCheckedChangeListener((check, value) -> {
+                                    prefs.edit().putBoolean(LyricsPhase3Settings.PREF_DISPLAY_FORCE_120HZ, value).apply();
+                                    GlassStyleHook.applyPreferredDisplayMode(activity);
+                                });
+                                ((View) displayForce120HzSwitch.getParent()).setOnClickListener(row -> displayForce120HzSwitch.toggle());
 
                                 int[] paletteButtonIds = new int[]{
                                         R.id.rb_palette_artwork,

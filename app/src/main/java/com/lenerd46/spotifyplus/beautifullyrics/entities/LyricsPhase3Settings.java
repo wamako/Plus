@@ -22,6 +22,9 @@ public final class LyricsPhase3Settings {
     public static final String PREF_STATIC_PALETTE = "lyrics_static_palette";
     public static final String PREF_CALMER_MOTION = "lyrics_calmer_motion";
     public static final String PREF_KEEP_SCREEN_ON = "lyrics_keep_screen_on";
+    public static final String PREF_KEEP_SCREEN_ON_PAUSE_GUARD = "lyrics_keep_screen_on_pause_guard";
+    public static final String PREF_KEEP_SCREEN_ON_PROXIMITY_GUARD = "lyrics_keep_screen_on_proximity_guard";
+    public static final String PREF_DISPLAY_FORCE_120HZ = "display_force_120hz";
     public static final String PREF_SHOW_ROMANIZED = "lyrics_show_romanized";
 
     public static final String PALETTE_ARTWORK = "artwork";
@@ -168,6 +171,18 @@ public final class LyricsPhase3Settings {
 
     public static boolean isKeepScreenOn(SharedPreferences prefs) {
         return prefs == null || prefs.getBoolean(PREF_KEEP_SCREEN_ON, true);
+    }
+
+    public static boolean isKeepScreenOnPauseGuard(SharedPreferences prefs) {
+        return prefs == null || prefs.getBoolean(PREF_KEEP_SCREEN_ON_PAUSE_GUARD, true);
+    }
+
+    public static boolean isKeepScreenOnProximityGuard(SharedPreferences prefs) {
+        return prefs == null || prefs.getBoolean(PREF_KEEP_SCREEN_ON_PROXIMITY_GUARD, true);
+    }
+
+    public static boolean isDisplayForce120Hz(SharedPreferences prefs) {
+        return prefs != null && prefs.getBoolean(PREF_DISPLAY_FORCE_120HZ, false);
     }
 
     /**

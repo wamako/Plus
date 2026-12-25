@@ -10,20 +10,40 @@ import com.lenerd46.spotifyplus.features.PodcastSponsorSegments;
 import com.lenerd46.spotifyplus.features.SheetStyle;
 import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd.spotifyplus.module.Utils;
+import com.lenerd.spotifyplus.module.fingerprint.FingerprintMapping;
+import com.lenerd.spotifyplus.module.fingerprint.HookFingerprints;
 import com.lenerd.spotifyplus.module.hooks.*;
 import com.lenerd.spotifyplus.module.scripting.*;
 import com.lenerd.spotifyplus.module.scripting.entities.PlatformData;
+import com.lenerd.spotifyplus.module.symbols.CoreSymbols;
+import com.lenerd.spotifyplus.module.symbols.MenuSymbols;
+import com.lenerd.spotifyplus.module.symbols.NativeUiSymbols;
+import com.lenerd.spotifyplus.module.symbols.NavigationSymbols;
 import com.lenerd.spotifyplus.module.symbols.Optionals;
+import com.lenerd.spotifyplus.module.symbols.PageSymbols;
+import com.lenerd.spotifyplus.module.symbols.PlayerSymbols;
+import com.lenerd.spotifyplus.module.symbols.ProtoSymbols;
+import com.lenerd.spotifyplus.module.symbols.RegionSymbols;
+import com.lenerd.spotifyplus.module.symbols.ServiceSymbols;
+import com.lenerd.spotifyplus.module.symbols.SleepTimerSymbols;
+import com.lenerd.spotifyplus.module.symbols.ThemeSymbols;
+import com.lenerd.spotifyplus.module.symbols.VectorSymbols;
 import de.robv.android.xposed.*;
 import org.luckypray.dexkit.DexKitBridge;
 import org.json.JSONObject;
 import java.io.*;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
@@ -197,6 +217,64 @@ public final class Api2Runtime {
         }
     }
 
+    static final Class<?>[] RUNTIME_LAZY_SYMBOL_CLASSES = {
+            PlayerSymbols.class,
+            CoreSymbols.class,
+            ServiceSymbols.class,
+            ProtoSymbols.class,
+            NativeUiSymbols.class,
+            MenuSymbols.class,
+            NavigationSymbols.class,
+            VectorSymbols.class,
+            ThemeSymbols.class,
+            SleepTimerSymbols.class,
+            PageSymbols.class,
+            RegionSymbols.class
+    };
+
+    static List<FingerprintMapping<?>> collectFingerprintMappings(Class<?>... symbolClasses) {
+        Map<String, FingerprintMapping<?>> ordered = new LinkedHashMap<>();
+        if (symbolClasses == null) return List.of();
+        for (Class<?> catalog : symbolClasses) {
+            if (catalog == null) continue;
+            for (Field field : catalog.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())
+                        || !FingerprintMapping.class.isAssignableFrom(field.getType())) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(null);
+                    if (value instanceof FingerprintMapping<?> mapping) {
+                        ordered.putIfAbsent(mapping.key(), mapping);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return new ArrayList<>(ordered.values());
+    }
+
+    static int preResolveFingerprintMappings(
+            List<FingerprintMapping<?>> mappings,
+            Consumer<FingerprintMapping<?>> resolver
+    ) {
+        if (mappings == null || resolver == null) return 0;
+        int attempted = 0;
+        for (FingerprintMapping<?> mapping : mappings) {
+            if (mapping == null) continue;
+            attempted++;
+            try {
+                resolver.accept(mapping);
+            } catch (Throwable ignored) {}
+        }
+        return attempted;
+    }
+
+    private static void preResolveLazyFingerprints() {
+        List<FingerprintMapping<?>> mappings = collectFingerprintMappings(RUNTIME_LAZY_SYMBOL_CLASSES);
+        preResolveFingerprintMappings(mappings, HookFingerprints::find);
+    }
+
     private static void initializeDeferredHooks(){
         if(!deferredHooksInitialized.compareAndSet(false,true))return;
         try{
@@ -224,6 +302,9 @@ public final class Api2Runtime {
                 new RegionUITargets().init(loader,dex);
                 new ComposeRegionTargets().init(loader,dex);
             }
+            // Pre-resolve runtime-lazy fingerprints (e.g. PlayerSymbols.QUEUE) while DexKitBridge
+            // is still open so they populate FingerprintResolver's memory + disk cache before close().
+            preResolveLazyFingerprints();
             com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
             if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);

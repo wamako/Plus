@@ -1,7 +1,11 @@
 package com.lenerd46.spotifyplus.api2;
 
+import com.lenerd.spotifyplus.module.fingerprint.FingerprintMapping;
 import org.junit.Test;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
@@ -188,5 +192,47 @@ public class Api2RuntimeDispatchTest {
         lc3.markXposedDeferredDone();
         assertTrue(lc3.isClosed());
         assertEquals(1, closes3.get());
+    }
+
+    @Test
+    public void runtimeLazyFingerprintsIncludePlayerQueueAndPreResolveBeforeBridgeClose() {
+        List<FingerprintMapping<?>> mappings = Api2Runtime.collectFingerprintMappings(
+                Api2Runtime.RUNTIME_LAZY_SYMBOL_CLASSES
+        );
+        Set<String> keys = new HashSet<>();
+        for (FingerprintMapping<?> mapping : mappings) {
+            keys.add(mapping.key());
+        }
+        assertTrue("Expected player.queue to be pre-resolved", keys.contains("player.queue"));
+        assertTrue("Expected player.queue.<init> to be pre-resolved", keys.contains("player.queue.<init>"));
+        assertTrue("Expected player.queue.add to be pre-resolved", keys.contains("player.queue.add"));
+        assertTrue("Expected player.queue.set to be pre-resolved", keys.contains("player.queue.set"));
+        assertTrue("Expected player.queue.stream to be pre-resolved", keys.contains("player.queue.stream"));
+        assertTrue("Expected player.options to be pre-resolved", keys.contains("player.options"));
+        assertTrue("Expected player.state to be pre-resolved", keys.contains("player.state"));
+
+        // Verify pre-resolution runs while DexKitLifecycle is still open, tolerates individual errors,
+        // and closes immediately after markApi2DeferredDone().
+        AtomicInteger closedCount = new AtomicInteger();
+        Api2Runtime.DexKitLifecycle lifecycle = new Api2Runtime.DexKitLifecycle();
+        lifecycle.register(closedCount::incrementAndGet, true, null);
+        lifecycle.markXposedDeferredDone();
+        assertFalse(lifecycle.isClosed());
+
+        AtomicInteger seenWhileOpen = new AtomicInteger();
+        int attempted = Api2Runtime.preResolveFingerprintMappings(mappings, mapping -> {
+            assertFalse("DexKitBridge must stay open during pre-resolution of " + mapping.key(), lifecycle.isClosed());
+            if ("player.queue".equals(mapping.key())) {
+                throw new RuntimeException("simulated transient error");
+            }
+            seenWhileOpen.incrementAndGet();
+        });
+        assertEquals(mappings.size(), attempted);
+        assertEquals(mappings.size() - 1, seenWhileOpen.get());
+        assertEquals(0, closedCount.get());
+
+        lifecycle.markApi2DeferredDone();
+        assertTrue(lifecycle.isClosed());
+        assertEquals(1, closedCount.get());
     }
 }

@@ -26,6 +26,7 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
     private static volatile int currentTextSubdued = 0xFFB3B3B3;
     private static volatile int currentAccent = 0xFF1ED760;
     private static volatile int currentOnAccent = 0xFF000000;
+    private static volatile String lastAppliedKey;
     private static final Map<String, Integer> originalColors = new LinkedHashMap<>();
 
     @Override
@@ -51,6 +52,11 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
 
         if (resources == null || !enabled) return;
 
+        int activeTextAccent = ThemeHook.activeTrackAccentColor(accent, background, surface);
+        String key = background + "|" + surface + "|" + tinted + "|" + text + "|" + textSubdued + "|" + accent + "|" + onAccent + "|" + activeTextAccent;
+        if (key.equals(lastAppliedKey)) return;
+        lastAppliedKey = key;
+
         replace(resources, "dark_base_background_base", background);
         replace(resources, "dark_base_background_highlight", readableSurface(blend(background, surface, 0.50f)));
         replace(resources, "dark_base_background_press", blend(background, Color.BLACK, 0.12f));
@@ -65,11 +71,11 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
 
         replace(resources, "dark_base_text_base", text);
         replace(resources, "dark_base_text_subdued", textSubdued);
-        replace(resources, "dark_base_text_brightaccent", accent);
+        replace(resources, "dark_base_text_brightaccent", activeTextAccent);
 
         replace(resources, "dark_base_essential_base", text);
         replace(resources, "dark_base_essential_subdued", textSubdued);
-        replace(resources, "dark_base_essential_brightaccent", accent);
+        replace(resources, "dark_base_essential_brightaccent", activeTextAccent);
 
         replace(resources, "encore_row_title", text);
         replace(resources, "encore_row_subtitle", textSubdued);
@@ -181,6 +187,7 @@ public final class ThemeResourcesHook implements IXposedHookInitPackageResources
 
     private static void restoreOriginalPalette() {
         XResources resources = spotifyResources;
+        lastAppliedKey = null;
         if (resources == null) return;
         for (Map.Entry<String, Integer> color : originalColors.entrySet()) {
             try {

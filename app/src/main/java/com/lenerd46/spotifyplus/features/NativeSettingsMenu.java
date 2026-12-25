@@ -18,8 +18,11 @@ import com.lenerd.spotifyplus.module.hooks.SideDrawerHook;
 import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** The native settings overlay is the only settings category navigator. */
 public final class NativeSettingsMenu {
@@ -210,18 +213,33 @@ public final class NativeSettingsMenu {
             }
             pane.requestLayout();
         };
+        int[] initialPalette = ThemeHook.settingsPalette();
+        var initialAppearance = AppearanceController.getActiveConfig();
+        AtomicBoolean visualSettingsDirty = new AtomicBoolean(false);
         recolor.run();
-        AppearanceController.addListener(recolor);
-        ThemeHook.addPaletteListener(recolor);
+        Runnable onVisualSettingsChanged = () -> {
+            visualSettingsDirty.set(true);
+            recolor.run();
+        };
+        AppearanceController.addListener(onVisualSettingsChanged);
+        ThemeHook.addPaletteListener(onVisualSettingsChanged);
         android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> { if (focused) recolor.run(); };
         page.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
             public void onViewDetachedFromWindow(View v) {
-                AppearanceController.removeListener(recolor);
-                ThemeHook.removePaletteListener(recolor);
+                AppearanceController.removeListener(onVisualSettingsChanged);
+                ThemeHook.removePaletteListener(onVisualSettingsChanged);
                 if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
-                ThemeHook.forceRefreshMountedViews();
+                if (shouldForceRefreshOnDetach(
+                        visualSettingsDirty.get(),
+                        initialPalette,
+                        ThemeHook.settingsPalette(),
+                        initialAppearance,
+                        AppearanceController.getActiveConfig()
+                )) {
+                    ThemeHook.forceRefreshMountedViews();
+                }
             }
         });
         // Avoid automatically opening the keyboard on entry.
@@ -268,6 +286,18 @@ public final class NativeSettingsMenu {
         } else if (view instanceof android.view.ViewGroup group) {
             for (int i = 0; i < group.getChildCount(); i++) styleToolbars(group.getChildAt(i), palette);
         }
+    }
+
+    static boolean shouldForceRefreshOnDetach(
+            boolean listenerFired,
+            int[] initialPalette,
+            int[] currentPalette,
+            Object initialAppearance,
+            Object currentAppearance
+    ) {
+        if (listenerFired) return true;
+        if (!Arrays.equals(initialPalette, currentPalette)) return true;
+        return !Objects.equals(initialAppearance, currentAppearance);
     }
 
     static boolean twoColumns(int widthDp, float fontScale) { return widthDp >= 600 && fontScale < 1.3f; }

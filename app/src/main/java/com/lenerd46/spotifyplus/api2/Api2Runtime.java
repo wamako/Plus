@@ -6,16 +6,45 @@ import android.os.*;
 import android.util.Log;
 import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.features.FeatureSheets;
+import com.lenerd46.spotifyplus.features.PodcastSponsorSegments;
 import com.lenerd46.spotifyplus.features.SheetStyle;
+import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd.spotifyplus.module.Utils;
+import com.lenerd.spotifyplus.module.fingerprint.FingerprintMapping;
+import com.lenerd.spotifyplus.module.fingerprint.HookFingerprints;
 import com.lenerd.spotifyplus.module.hooks.*;
 import com.lenerd.spotifyplus.module.scripting.*;
 import com.lenerd.spotifyplus.module.scripting.entities.PlatformData;
+import com.lenerd.spotifyplus.module.symbols.CoreSymbols;
+import com.lenerd.spotifyplus.module.symbols.MenuSymbols;
+import com.lenerd.spotifyplus.module.symbols.NativeUiSymbols;
+import com.lenerd.spotifyplus.module.symbols.NavigationSymbols;
+import com.lenerd.spotifyplus.module.symbols.Optionals;
+import com.lenerd.spotifyplus.module.symbols.PageSymbols;
+import com.lenerd.spotifyplus.module.symbols.PlayerSymbols;
+import com.lenerd.spotifyplus.module.symbols.ProtoSymbols;
+import com.lenerd.spotifyplus.module.symbols.RegionSymbols;
+import com.lenerd.spotifyplus.module.symbols.ServiceSymbols;
+import com.lenerd.spotifyplus.module.symbols.SleepTimerSymbols;
+import com.lenerd.spotifyplus.module.symbols.ThemeSymbols;
+import com.lenerd.spotifyplus.module.symbols.VectorSymbols;
 import de.robv.android.xposed.*;
 import org.luckypray.dexkit.DexKitBridge;
 import org.json.JSONObject;
 import java.io.*;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
 public final class Api2Runtime {
@@ -24,9 +53,25 @@ public final class Api2Runtime {
     private static final String SUITE_SEED_REV = "phase5-item24-genius-0.3.4b";
     public static final String GENIUS_BRIDGE_STATUS_KEY = "@genius/status";
     public static final String GENIUS_BRIDGE_CONFIG_KEY = "@genius/config";
+    static final long REFRESH_NO_POLL = -1L;
+    static final long REFRESH_ACTIVE_PODCAST_FG_MS = 1000L;
+    static final long REFRESH_ACTIVE_PODCAST_BG_MS = 1500L;
+    static final long REFRESH_FG_PLAYING_MS = 5000L;
+    static final long REFRESH_FG_TOKEN_SYNC_MS = 3000L;
+    static final long REFRESH_FG_IDLE_MS = 15000L;
+    static final long REFRESH_BG_PLAYING_MS = 30000L;
+    private static final long SPONSOR_POSITION_DELTA_MS = 250L;
     private static volatile boolean enabled,started;
     private static final AtomicBoolean starting=new AtomicBoolean();
     private static final AtomicBoolean deferredHooksInitialized=new AtomicBoolean();
+    private static final Set<Activity> activeActivities=Collections.newSetFromMap(new WeakHashMap<>());
+    private static volatile boolean appForeground=false;
+    private static final Runnable REFRESH_RUNNABLE=Api2Runtime::refresh;
+    private static final PlayerStateDispatchGate DISPATCH_GATE=new PlayerStateDispatchGate();
+    private static final DexKitLifecycle DEXKIT_LIFECYCLE=new DexKitLifecycle();
+    private record SnapshotCache(WeakReference<Object> stateRef, PlayerStateSnapshot snapshot) {}
+    private static volatile SnapshotCache lastSnapshotCache;
+    private static volatile WeakReference<Object> lastServicesState=new WeakReference<>(null);
     private static volatile ClassLoader hookLoader;
     private static volatile DexKitBridge hookDex;
     private static volatile String hookDataDir;
@@ -50,6 +95,7 @@ public final class Api2Runtime {
     }
     public static void startFailed(Throwable error){
         started=false;enabled=false;
+        DEXKIT_LIFECYCLE.markApi2DeferredDone();
         Throwable cause=error;
         for(int i=0;i<8 && cause.getCause()!=null && cause.getCause()!=cause;i++)cause=cause.getCause();
         failure="Stage: "+stage+"\n"+cause.getClass().getSimpleName()+": "+String.valueOf(cause.getMessage());
@@ -85,7 +131,15 @@ public final class Api2Runtime {
             enabled=true;
             XposedHelpers.findAndHookMethod(Activity.class,"onResume",new XC_MethodHook(){protected void afterHookedMethod(MethodHookParam p){
                 Activity activity=(Activity)p.thisObject;com.lenerd.spotifyplus.module.SpotifyHook.currentActivity=activity;
+                synchronized(activeActivities){activeActivities.add(activity);appForeground=true;}
                 if(enabled && starting.compareAndSet(false,true))new Thread(()->start(activity),"SpotifyPlus-API2-Start").start();
+                else if(started)scheduleRefresh(250L);
+            }});
+            XposedHelpers.findAndHookMethod(Activity.class,"onStop",new XC_MethodHook(){protected void afterHookedMethod(MethodHookParam p){
+                Activity activity=(Activity)p.thisObject;
+                boolean stillForeground;
+                synchronized(activeActivities){activeActivities.remove(activity);stillForeground=!activeActivities.isEmpty();appForeground=stillForeground;}
+                if(started && !stillForeground)rescheduleRefreshForCurrentState();
             }});
             XposedHelpers.findAndHookMethod(Activity.class,"onActivityResult",int.class,int.class,Intent.class,new XC_MethodHook(){protected void beforeHookedMethod(MethodHookParam p){
                 if(p.args==null||p.args.length<3||!(p.args[0] instanceof Integer))return;
@@ -97,32 +151,166 @@ public final class Api2Runtime {
             }});
         }catch(Throwable e){startFailed(e);}
     }
+    public static void registerDexKitBridge(DexKitBridge dex, Runnable onClose) {
+        DEXKIT_LIFECYCLE.register(dex, enabled, () -> {
+            hookDex = null;
+            if (Utils.bridge == dex) Utils.bridge = null;
+            if (onClose != null) onClose.run();
+        });
+    }
+
+    public static void markXposedDeferredHooksComplete() {
+        DEXKIT_LIFECYCLE.markXposedDeferredDone();
+    }
+
+    static final class DexKitLifecycle {
+        private AutoCloseable bridge;
+        private Runnable onClose;
+        private boolean api2Required = true;
+        private boolean xposedDone;
+        private boolean api2Done;
+        private boolean closed;
+
+        synchronized void register(AutoCloseable bridge, boolean api2Required, Runnable onClose) {
+            if (this.closed) {
+                closeSafely(bridge, onClose);
+                return;
+            }
+            this.bridge = bridge;
+            this.api2Required = api2Required;
+            this.onClose = onClose;
+            if (!api2Required) this.api2Done = true;
+            maybeCloseLocked();
+        }
+
+        synchronized void markXposedDeferredDone() {
+            xposedDone = true;
+            maybeCloseLocked();
+        }
+
+        synchronized void markApi2DeferredDone() {
+            api2Done = true;
+            maybeCloseLocked();
+        }
+
+        synchronized boolean isClosed() {
+            return closed;
+        }
+
+        private void maybeCloseLocked() {
+            if (closed || bridge == null || !xposedDone || (api2Required && !api2Done)) return;
+            closed = true;
+            AutoCloseable toClose = bridge;
+            Runnable callback = onClose;
+            bridge = null;
+            onClose = null;
+            closeSafely(toClose, callback);
+        }
+
+        private static void closeSafely(AutoCloseable toClose, Runnable callback) {
+            if (callback != null) {
+                try { callback.run(); } catch (Throwable ignored) {}
+            }
+            if (toClose != null) {
+                try { toClose.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    static final Class<?>[] RUNTIME_LAZY_SYMBOL_CLASSES = {
+            PlayerSymbols.class,
+            CoreSymbols.class,
+            ServiceSymbols.class,
+            ProtoSymbols.class,
+            NativeUiSymbols.class,
+            MenuSymbols.class,
+            NavigationSymbols.class,
+            VectorSymbols.class,
+            ThemeSymbols.class,
+            SleepTimerSymbols.class,
+            PageSymbols.class,
+            RegionSymbols.class
+    };
+
+    static List<FingerprintMapping<?>> collectFingerprintMappings(Class<?>... symbolClasses) {
+        Map<String, FingerprintMapping<?>> ordered = new LinkedHashMap<>();
+        if (symbolClasses == null) return List.of();
+        for (Class<?> catalog : symbolClasses) {
+            if (catalog == null) continue;
+            for (Field field : catalog.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())
+                        || !FingerprintMapping.class.isAssignableFrom(field.getType())) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(null);
+                    if (value instanceof FingerprintMapping<?> mapping) {
+                        ordered.putIfAbsent(mapping.key(), mapping);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return new ArrayList<>(ordered.values());
+    }
+
+    static int preResolveFingerprintMappings(
+            List<FingerprintMapping<?>> mappings,
+            Consumer<FingerprintMapping<?>> resolver
+    ) {
+        if (mappings == null || resolver == null) return 0;
+        int attempted = 0;
+        for (FingerprintMapping<?> mapping : mappings) {
+            if (mapping == null) continue;
+            attempted++;
+            try {
+                resolver.accept(mapping);
+            } catch (Throwable ignored) {}
+        }
+        return attempted;
+    }
+
+    private static void preResolveLazyFingerprints() {
+        List<FingerprintMapping<?>> mappings = collectFingerprintMappings(RUNTIME_LAZY_SYMBOL_CLASSES);
+        preResolveFingerprintMappings(mappings, HookFingerprints::find);
+    }
+
     private static void initializeDeferredHooks(){
         if(!deferredHooksInitialized.compareAndSet(false,true))return;
-        ClassLoader loader=hookLoader;
-        DexKitBridge dex=hookDex;
-        String dataDir=hookDataDir;
-        if(loader==null||dex==null||dataDir==null)return;
-        new ThemeHook().init(dataDir,loader,dex);
-        Object initialPlayerState = References.playerState.get();
-        if (initialPlayerState != null) {
-            Utils.playerState = initialPlayerState;
-            try { ThemeHook.onPlayerState(initialPlayerState); } catch (Throwable ignored) {}
-        }
-        new UiInspectorHook().init(loader,dex);
-        new SongChangeHook().init(loader,dex);
-        new SleepTimerHook().init(loader,dex);
-        // Compose renderer hooks are provisional on Spotify 9.2.
-        if (!"9.2.0.2053".equals(Utils.spotifyVersion)) {
-            new ComposeHeaderTarget().init(loader,dex);
-            new MenuUITargets().init(loader,dex);
-            new PageUITargets().init(loader,dex);
-            new RegionUITargets().init(loader,dex);
-            new ComposeRegionTargets().init(loader,dex);
-        }
-        com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
-        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);
+        try{
+            ClassLoader loader=hookLoader;
+            DexKitBridge dex=hookDex;
+            String dataDir=hookDataDir;
+            if(loader==null||dex==null||dataDir==null)return;
+            new ThemeHook().init(dataDir,loader,dex);
+            Object initialPlayerState = References.playerState.get();
+            if (initialPlayerState != null) {
+                Utils.playerState = initialPlayerState;
+                PlayerStateSnapshot snap = extractPlayerStateSnapshot(initialPlayerState);
+                if (DISPATCH_GATE.shouldDispatchApi2Theme(snap)) {
+                    try { ThemeHook.onPlayerState(initialPlayerState); } catch (Throwable ignored) {}
+                }
+            }
+            new UiInspectorHook().init(loader,dex);
+            new SongChangeHook().init(loader,dex);
+            new SleepTimerHook().init(loader,dex);
+            // Compose renderer hooks are provisional on Spotify 9.2.
+            if (!"9.2.0.2053".equals(Utils.spotifyVersion)) {
+                new ComposeHeaderTarget().init(loader,dex);
+                new MenuUITargets().init(loader,dex);
+                new PageUITargets().init(loader,dex);
+                new RegionUITargets().init(loader,dex);
+                new ComposeRegionTargets().init(loader,dex);
+            }
+            // Pre-resolve runtime-lazy fingerprints (e.g. PlayerSymbols.QUEUE) while DexKitBridge
+            // is still open so they populate FingerprintResolver's memory + disk cache before close().
+            preResolveLazyFingerprints();
+            com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
+            if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);
+            }
+        } finally {
+            DEXKIT_LIFECYCLE.markApi2DeferredDone();
         }
     }
     private static void logUiPlacementDiagnostics() {
@@ -157,7 +345,7 @@ public final class Api2Runtime {
             stage="native libraries";
             ScriptManager manager=new ScriptManager(activity);
             stage="extension host";
-            manager.start();if(enabled){started=true;mainHandler().post(Api2Runtime::refresh);}
+            manager.start();if(enabled){started=true;scheduleRefresh(0L);}
         }catch(Throwable e){starting.set(false);startFailed(e);}
     }
     public static void showFailure(){
@@ -246,30 +434,336 @@ public final class Api2Runtime {
         File parent=target.getParentFile();if(parent!=null&&!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Cannot create extension folder");
         try(InputStream in=assets.open(path);OutputStream out=new FileOutputStream(target)){byte[] buffer=new byte[65536];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);}
     }
+    static final class PlayerStateSnapshot {
+        final String uri;
+        final String artworkKey;
+        final boolean isEpisode;
+        final boolean isPlaying;
+        final boolean isPaused;
+        final boolean isBuffering;
+        final long positionMs;
+        final long timestampMs;
+        final double playbackSpeed;
+        final boolean inspectable;
+
+        PlayerStateSnapshot(
+                String uri,
+                String artworkKey,
+                boolean isEpisode,
+                boolean isPlaying,
+                boolean isPaused,
+                boolean isBuffering,
+                long positionMs,
+                long timestampMs,
+                double playbackSpeed,
+                boolean inspectable
+        ) {
+            this.uri = uri == null ? "" : uri;
+            this.artworkKey = artworkKey == null ? "" : artworkKey;
+            this.isEpisode = isEpisode;
+            this.isPlaying = isPlaying;
+            this.isPaused = isPaused;
+            this.isBuffering = isBuffering;
+            this.positionMs = positionMs;
+            this.timestampMs = timestampMs;
+            this.playbackSpeed = Double.isFinite(playbackSpeed) && playbackSpeed > 0.0 ? playbackSpeed : 1.0;
+            this.inspectable = inspectable;
+        }
+
+        long livePositionMs(long nowMs) {
+            return PodcastSponsorSegments.interpolatePositionMs(
+                    positionMs,
+                    timestampMs,
+                    nowMs,
+                    playbackSpeed,
+                    0L,
+                    isPlaying && !isPaused && !isBuffering
+            );
+        }
+
+        String themeSignature() {
+            return uri + "\0" + artworkKey;
+        }
+    }
+
+    static final class PlayerStateDispatchGate {
+        private String lastLegacyThemeSignature;
+        private String lastApi2ThemeSignature;
+        private boolean lastSponsorWasEpisode;
+        private String lastSponsorUri = "";
+        private boolean lastSponsorPlaying;
+        private boolean lastSponsorPaused;
+        private boolean lastSponsorBuffering;
+        private long lastSponsorRawPositionMs = Long.MIN_VALUE;
+        private long lastSponsorLivePositionMs = Long.MIN_VALUE;
+
+        synchronized boolean shouldDispatchLegacyTheme(PlayerStateSnapshot snap) {
+            if (snap == null) return false;
+            String sig = snap.themeSignature();
+            if (!snap.inspectable) {
+                if (lastLegacyThemeSignature == null) {
+                    lastLegacyThemeSignature = sig;
+                    return true;
+                }
+                return false;
+            }
+            if (sig.equals(lastLegacyThemeSignature)) return false;
+            lastLegacyThemeSignature = sig;
+            return true;
+        }
+
+        synchronized boolean shouldDispatchApi2Theme(PlayerStateSnapshot snap) {
+            if (snap == null) return false;
+            String sig = snap.themeSignature();
+            if (!snap.inspectable) {
+                if (lastApi2ThemeSignature == null) {
+                    lastApi2ThemeSignature = sig;
+                    return true;
+                }
+                return false;
+            }
+            if (sig.equals(lastApi2ThemeSignature)) return false;
+            lastApi2ThemeSignature = sig;
+            return true;
+        }
+
+        synchronized boolean shouldDispatchPodcastSponsorSkip(PlayerStateSnapshot snap, long nowMs) {
+            if (snap == null) return false;
+            if (!snap.inspectable) return lastSponsorWasEpisode;
+            if (!snap.isEpisode) {
+                if (lastSponsorWasEpisode) {
+                    lastSponsorWasEpisode = false;
+                    lastSponsorUri = "";
+                    lastSponsorPlaying = false;
+                    lastSponsorPaused = false;
+                    lastSponsorBuffering = false;
+                    lastSponsorRawPositionMs = Long.MIN_VALUE;
+                    lastSponsorLivePositionMs = Long.MIN_VALUE;
+                    return true;
+                }
+                return false;
+            }
+            boolean activelyPlaying = snap.isPlaying && !snap.isPaused && !snap.isBuffering;
+            long effectivePos = activelyPlaying ? snap.livePositionMs(nowMs) : snap.positionMs;
+            if (!lastSponsorWasEpisode
+                    || !snap.uri.equals(lastSponsorUri)
+                    || lastSponsorPlaying != snap.isPlaying
+                    || lastSponsorPaused != snap.isPaused
+                    || lastSponsorBuffering != snap.isBuffering) {
+                lastSponsorWasEpisode = true;
+                lastSponsorUri = snap.uri;
+                lastSponsorPlaying = snap.isPlaying;
+                lastSponsorPaused = snap.isPaused;
+                lastSponsorBuffering = snap.isBuffering;
+                lastSponsorRawPositionMs = snap.positionMs;
+                lastSponsorLivePositionMs = effectivePos;
+                return true;
+            }
+            if (!activelyPlaying) {
+                if (snap.positionMs != lastSponsorRawPositionMs) {
+                    lastSponsorRawPositionMs = snap.positionMs;
+                    lastSponsorLivePositionMs = effectivePos;
+                    return true;
+                }
+                return false;
+            }
+            if (snap.positionMs != lastSponsorRawPositionMs
+                    || Math.abs(effectivePos - lastSponsorLivePositionMs) >= SPONSOR_POSITION_DELTA_MS) {
+                lastSponsorRawPositionMs = snap.positionMs;
+                lastSponsorLivePositionMs = effectivePos;
+                return true;
+            }
+            return false;
+        }
+
+        synchronized void reset() {
+            lastLegacyThemeSignature = null;
+            lastApi2ThemeSignature = null;
+            lastSponsorWasEpisode = false;
+            lastSponsorUri = "";
+            lastSponsorPlaying = false;
+            lastSponsorPaused = false;
+            lastSponsorBuffering = false;
+            lastSponsorRawPositionMs = Long.MIN_VALUE;
+            lastSponsorLivePositionMs = Long.MIN_VALUE;
+        }
+    }
+
+    static long computeRefreshDelayMs(boolean foreground, PlayerStateSnapshot snap, boolean needsTokenSync) {
+        boolean activePodcast = snap != null && snap.isEpisode && snap.isPlaying && !snap.isPaused && !snap.isBuffering;
+        if (activePodcast) {
+            return foreground ? REFRESH_ACTIVE_PODCAST_FG_MS : REFRESH_ACTIVE_PODCAST_BG_MS;
+        }
+        boolean activePlayback = snap != null && snap.isPlaying && !snap.isPaused;
+        if (foreground) {
+            if (activePlayback) return REFRESH_FG_PLAYING_MS;
+            if (needsTokenSync) return REFRESH_FG_TOKEN_SYNC_MS;
+            return REFRESH_FG_IDLE_MS;
+        }
+        if (activePlayback) return REFRESH_BG_PLAYING_MS;
+        return REFRESH_NO_POLL;
+    }
+
+    private static void scheduleRefresh(long delayMs) {
+        Handler h = mainHandler();
+        h.removeCallbacks(REFRESH_RUNNABLE);
+        if (!started || delayMs < 0L) return;
+        h.postDelayed(REFRESH_RUNNABLE, delayMs);
+    }
+
+    private static void rescheduleRefreshForCurrentState() {
+        Object state = References.playerState.get();
+        PlayerStateSnapshot snap = extractPlayerStateSnapshot(state);
+        boolean needsTokenSync = token.isEmpty() && (References.accessToken == null || References.accessToken.isEmpty());
+        scheduleRefresh(computeRefreshDelayMs(appForeground, snap, needsTokenSync));
+    }
+
+    static PlayerStateSnapshot memoizedSnapshot(Object state, Function<Object, PlayerStateSnapshot> extractor) {
+        if (state == null) return null;
+        SnapshotCache cached = lastSnapshotCache;
+        if (cached != null && cached.stateRef().get() == state) {
+            return cached.snapshot();
+        }
+        PlayerStateSnapshot computed = extractor.apply(state);
+        lastSnapshotCache = new SnapshotCache(new WeakReference<>(state), computed);
+        return computed;
+    }
+
+    static void clearSnapshotCacheForTest() {
+        lastSnapshotCache = null;
+    }
+
+    private static PlayerStateSnapshot extractPlayerStateSnapshot(Object state) {
+        return memoizedSnapshot(state, Api2Runtime::extractPlayerStateSnapshotUncached);
+    }
+
+    private static PlayerStateSnapshot extractPlayerStateSnapshotUncached(Object state) {
+        if (state == null) return null;
+        try {
+            Object track = null;
+            try {
+                track = Optionals.get(XposedHelpers.callMethod(state, "track"));
+            } catch (Throwable ignored) {
+                try {
+                    Object opt = XposedHelpers.callMethod(state, "track");
+                    if (opt != null && Boolean.TRUE.equals(XposedHelpers.callMethod(opt, "c"))) {
+                        track = XposedHelpers.callMethod(opt, "b");
+                    }
+                } catch (Throwable ignoredFallback) {}
+            }
+            String uri = "";
+            String artworkKey = "";
+            if (track != null) {
+                try {
+                    Object rawUri = XposedHelpers.callMethod(track, "uri");
+                    if (rawUri != null) uri = String.valueOf(rawUri);
+                } catch (Throwable ignored) {}
+                try {
+                    Object rawMeta = XposedHelpers.callMethod(track, "metadata");
+                    if (rawMeta instanceof Map<?, ?> metadata) {
+                        ArtworkUrlResolver.ResolvedArtwork resolved = ArtworkUrlResolver.resolve(metadata);
+                        if (resolved != null) {
+                            String url = resolved.url() == null ? "" : resolved.url();
+                            String fallback = resolved.fallbackColor() == null ? "" : String.valueOf(resolved.fallbackColor());
+                            artworkKey = url + "|" + fallback;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            boolean isEpisode = PodcastSponsorSegments.extractEpisodeId(uri) != null;
+            boolean paused = Boolean.TRUE.equals(callOptionalMethod(state, "isPaused"));
+            boolean playing = Boolean.TRUE.equals(callOptionalMethod(state, "isPlaying")) && !paused;
+            boolean buffering = Boolean.TRUE.equals(callOptionalMethod(state, "isBuffering"));
+            long timestampMs = extractOptionalLong(state, "timestamp", 0L);
+            long positionMs = extractOptionalLong(state, "positionAsOfTimestamp", 0L);
+            double playbackSpeed = extractOptionalDouble(state, "playbackSpeed", 1.0);
+            return new PlayerStateSnapshot(
+                    uri, artworkKey, isEpisode, playing, paused, buffering,
+                    positionMs, timestampMs, playbackSpeed, true
+            );
+        } catch (Throwable ignored) {
+            return new PlayerStateSnapshot("", "", false, false, false, false, 0L, 0L, 1.0, false);
+        }
+    }
+
+    private static Object callOptionalMethod(Object target, String name) {
+        try {
+            return XposedHelpers.callMethod(target, name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static long extractOptionalLong(Object target, String name, long defaultValue) {
+        Object raw = callOptionalMethod(target, name);
+        if (raw == null) return defaultValue;
+        try {
+            Object unwrapped = Optionals.get(raw);
+            if (unwrapped instanceof Number n) return n.longValue();
+        } catch (Throwable ignored) {}
+        if (raw instanceof Number n) return n.longValue();
+        return defaultValue;
+    }
+
+    private static double extractOptionalDouble(Object target, String name, double defaultValue) {
+        Object raw = callOptionalMethod(target, name);
+        if (raw == null) return defaultValue;
+        try {
+            Object unwrapped = Optionals.get(raw);
+            if (unwrapped instanceof Number n) return n.doubleValue();
+        } catch (Throwable ignored) {}
+        if (raw instanceof Number n) return n.doubleValue();
+        return defaultValue;
+    }
+
+    private static void dispatchServicesIfNew(Object state) {
+        if (lastServicesState.get() == state) return;
+        SpotifyServices.onPlayerState(state);
+        lastServicesState = new WeakReference<>(state);
+    }
+
     private static void refresh(){
         if(!started)return;
+        PlayerStateSnapshot snap=null;
+        boolean needsTokenSync=false;
         try{
             Utils.clientToken=References.clientToken;PlayerHook.username=References.spotifyUsername;
             Object repository=com.lenerd46.spotifyplus.player.NextUpQueue.currentRepository();if(repository!=null)PlayerHook.adoptFallbackCore(repository);
             String current=References.accessToken;
             if(current!=null&&!current.isEmpty()&&!current.equals(token)){token=current;Utils.token=current;SpotifyNativeBridge.sendJsonEvent("event.updateToken",new JSONObject().put("accessToken",current));}
+            needsTokenSync=token.isEmpty()&&(current==null||current.isEmpty());
             Object state=References.playerState.get();
             if(state!=null){
                 Utils.playerState=state;
-                SpotifyServices.onPlayerState(state);
-                try{ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
-                try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
-                try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
+                snap=extractPlayerStateSnapshot(state);
+                dispatchServicesIfNew(state);
+                if(DISPATCH_GATE.shouldDispatchApi2Theme(snap)){try{ThemeHook.onPlayerState(state);}catch(Throwable ignored){}}
+                if(DISPATCH_GATE.shouldDispatchLegacyTheme(snap)){try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}}
+                if(DISPATCH_GATE.shouldDispatchPodcastSponsorSkip(snap,System.currentTimeMillis())){try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}}
             }
         }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not refresh extension player state",e);}
-        mainHandler().postDelayed(Api2Runtime::refresh,500);
+        scheduleRefresh(computeRefreshDelayMs(appForeground,snap,needsTokenSync));
     }
     public static void onPlayerState(Object state){
-        try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
-        try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
+        if(state==null)return;
+        PlayerStateSnapshot snap=extractPlayerStateSnapshot(state);
+        long nowMs=System.currentTimeMillis();
+        if(DISPATCH_GATE.shouldDispatchPodcastSponsorSkip(snap,nowMs)){
+            try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}
+        }
+        if(DISPATCH_GATE.shouldDispatchLegacyTheme(snap)){
+            try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}
+        }
         if(!enabled)return;
         Utils.playerState=state;
-        if(started){try{SpotifyServices.onPlayerState(state);ThemeHook.onPlayerState(state);NowPlayingUITarget.refresh();}catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}}
+        if(started){
+            try{
+                dispatchServicesIfNew(state);
+                if(DISPATCH_GATE.shouldDispatchApi2Theme(snap))ThemeHook.onPlayerState(state);
+                if(appForeground)NowPlayingUITarget.refresh();
+            }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}
+            scheduleRefresh(computeRefreshDelayMs(appForeground,snap,token.isEmpty()));
+        }
     }
 
     public static boolean isGeniusBridgeKey(String key){

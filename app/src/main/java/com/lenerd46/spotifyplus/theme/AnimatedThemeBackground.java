@@ -60,6 +60,9 @@ public final class AnimatedThemeBackground {
     }
     public void refreshAppearance() {
         if (activity == null) return;
+        forceChromeUpdate = true;
+        dimmingDirty = true;
+        surfacesDirty = true;
         updateChrome();
         var next=config();
         var previous=previousConfig;
@@ -86,6 +89,9 @@ public final class AnimatedThemeBackground {
         if (activity == null || view == null) return;
         var next = config();
         brightnessSampleTime = 0;
+        dimmingDirty = true;
+        surfacesDirty = true;
+        forceChromeUpdate = true;
         dimming.setColor(AnimatedThemePalette.backdropOverlay(
                 ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
         if (artwork == null) {
@@ -107,12 +113,19 @@ public final class AnimatedThemeBackground {
 
     private LyricsBackgroundView view;
     private Bitmap artwork;
+    private Canvas artworkCanvas;
+    private final Paint artworkPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect artworkBounds = new Rect(0, 0, 100, 100);
     private final ColorDrawable dimming = new ColorDrawable(AnimatedThemePalette.SCRIM);
     private double lastSampledMaxLum = 0.25;
     private Bitmap brightnessSample;
     private Canvas brightnessCanvas;
     private final int[] brightnessPixels = new int[16 * 32];
     private long brightnessSampleTime;
+    private boolean dimmingDirty = true;
+    private boolean surfacesDirty = true;
+    private boolean forceChromeUpdate = true;
+    private long lastLayoutSignature = Long.MIN_VALUE;
     private View contentRoot;
     private View player;
     private View navigation;
@@ -135,7 +148,7 @@ public final class AnimatedThemeBackground {
     };
     private final ViewTreeObserver.OnWindowFocusChangeListener focusListener=focused->{
         if(contentRoot==null) return;
-        if(focused) { updateChrome();contentRoot.invalidate(); }
+        if(focused) { forceChromeUpdate=true; dimmingDirty=true; surfacesDirty=true; updateChrome(); contentRoot.invalidate(); }
         else {
             contentRoot.removeCallbacks(scheduledChromeUpdate);
             chromeUpdateScheduled=false;
@@ -209,10 +222,18 @@ public final class AnimatedThemeBackground {
             {-android.R.attr.state_enabled}, {android.R.attr.state_selected},
             {android.R.attr.state_activated}, {}},
             new int[]{0x80EBEDF2, AnimatedThemePalette.TEXT, AnimatedThemePalette.TEXT, 0xFFCCD3DF});
+    private final ViewTreeObserver.OnScrollChangedListener scrollListener = () -> {
+        surfacesDirty = true;
+    };
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = () -> {
         com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.CHROME_LAYOUT.record();
         if (contentRoot == null || !contentRoot.hasWindowFocus()) return;
         long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastChromeUpdateAt >= 600L) {
+            forceChromeUpdate = true;
+        }
+        long signature = layoutSignature(contentRoot);
+        if (!forceChromeUpdate && signature == lastLayoutSignature) return;
         if (now - lastChromeUpdateAt >= 80) {
             updateChrome();
         } else if (!chromeUpdateScheduled) {
@@ -223,7 +244,9 @@ public final class AnimatedThemeBackground {
     private final ViewTreeObserver.OnPreDrawListener drawListener = () -> {
         com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.CHROME_DRAW.record();
         if (contentRoot == null || !contentRoot.hasWindowFocus()) { releaseBackdrops(); return true; }
-        updateDimming();
+        if (dimmingDirty) {
+            updateDimming();
+        }
         for (Map.Entry<View, HeaderBackground> entry : headers.entrySet()) {
             View target = entry.getKey();
             entry.getValue().scrims(target, false);
@@ -235,16 +258,43 @@ public final class AnimatedThemeBackground {
             if (player.getBackgroundTintList() != null) player.setBackgroundTintList(null);
             if (player.getBackground() != glass) player.setBackground(glass);
         }
-        long now = android.os.SystemClock.uptimeMillis();
-        boolean refresh = config().backgroundMotion() && now - surfacesInvalidatedAt >= config().frostedInterval();
-        for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
-            View target = entry.getKey();
-            entry.getValue().apply(target);
-            if (refresh && target.isShown()) entry.getValue().animated.invalidateSelf();
+        boolean shouldRefresh = surfacesDirty || config().backgroundMotion();
+        if (shouldRefresh) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - surfacesInvalidatedAt >= config().frostedInterval()) {
+                for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
+                    View target = entry.getKey();
+                    entry.getValue().apply(target);
+                    if (target.isShown()) entry.getValue().animated.invalidateSelf();
+                }
+                surfacesInvalidatedAt = now;
+                surfacesDirty = false;
+            }
         }
-        if (refresh) surfacesInvalidatedAt = now;
         return true;
     };
+
+    private static long layoutSignature(View root) {
+        long hash = 1469598103934665603L;
+        hash = (hash ^ root.getWidth()) * 1099511628211L;
+        hash = (hash ^ root.getHeight()) * 1099511628211L;
+        if (root instanceof ViewGroup group) {
+            int count = group.getChildCount();
+            hash = (hash ^ count) * 1099511628211L;
+            for (int i = 0; i < count; i++) {
+                View child = group.getChildAt(i);
+                hash = (hash ^ child.getId()) * 1099511628211L;
+                hash = (hash ^ child.getVisibility()) * 1099511628211L;
+                hash = (hash ^ child.getWidth()) * 1099511628211L;
+                hash = (hash ^ child.getHeight()) * 1099511628211L;
+                hash = (hash ^ child.getTop()) * 1099511628211L;
+                if (child instanceof ViewGroup inner) {
+                    hash = (hash ^ inner.getChildCount()) * 1099511628211L;
+                }
+            }
+        }
+        return hash;
+    }
 
     public void show(Activity next) {
         if (activity == next && view != null) return;
@@ -271,6 +321,7 @@ public final class AnimatedThemeBackground {
         contentRoot = content;
         content.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
         content.getViewTreeObserver().addOnPreDrawListener(drawListener);
+        content.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         content.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         updateChrome();
     }
@@ -283,7 +334,11 @@ public final class AnimatedThemeBackground {
         if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
         long now = android.os.SystemClock.uptimeMillis();
         var activeConfig = config();
-        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.reducedTransparency() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE || now - brightnessSampleTime < activeConfig.brightnessInterval()) return;
+        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.reducedTransparency() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
+            dimmingDirty = false;
+            return;
+        }
+        if (now - brightnessSampleTime < activeConfig.brightnessInterval()) return;
         try {
             brightnessSampleTime = now;
             if (brightnessSample == null) {
@@ -308,13 +363,20 @@ public final class AnimatedThemeBackground {
             int currentColor = dimming.getColor();
             if ((currentColor & 0x00FFFFFF) != (targetColor & 0x00FFFFFF)) {
                 dimming.setColor(targetColor);
+                dimmingDirty = false;
             } else {
                 int currentAlpha = currentColor >>> 24;
                 int targetAlpha = targetColor >>> 24;
                 int nextAlpha = targetAlpha >= currentAlpha ? targetAlpha : Math.max(targetAlpha, currentAlpha - 8);
-                if (nextAlpha != currentAlpha) dimming.setColor((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
+                if (nextAlpha != currentAlpha) {
+                    dimming.setColor((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
+                    dimmingDirty = nextAlpha != targetAlpha;
+                } else {
+                    dimmingDirty = false;
+                }
             }
         } catch (RuntimeException | OutOfMemoryError error) {
+            dimmingDirty = false;
             releaseBackdrops();
             dimming.setColor(initialDimming(activeConfig));
             com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
@@ -335,7 +397,12 @@ public final class AnimatedThemeBackground {
 
     private void updateChrome() {
         if (contentRoot == null) return;
+        long signature = layoutSignature(contentRoot);
+        boolean shouldWalk = forceChromeUpdate || signature != lastLayoutSignature;
+        forceChromeUpdate = false;
+        lastLayoutSignature = signature;
         lastChromeUpdateAt = android.os.SystemClock.uptimeMillis();
+        if (!shouldWalk) return;
         View nextPlayer = find("now_playing_bar_layout");
         if(nextPlayer!=null && com.lenerd46.spotifyplus.features.GlassStyle.wantsGlass(nextPlayer,true)) nextPlayer=null;
         if (nextPlayer != player) {
@@ -408,7 +475,10 @@ public final class AnimatedThemeBackground {
             }
         }
         for (Map.Entry<View, FrostedSurfaceDrawable.Surface> entry : desired.entrySet()) {
-            if (!surfaces.containsKey(entry.getKey())) surfaces.put(entry.getKey(), new SurfaceBackground(entry.getKey(), entry.getValue()));
+            if (!surfaces.containsKey(entry.getKey())) {
+                surfaces.put(entry.getKey(), new SurfaceBackground(entry.getKey(), entry.getValue()));
+                surfacesDirty = true;
+            }
         }
     }
 
@@ -551,9 +621,13 @@ public final class AnimatedThemeBackground {
     }
 
     public void updateImage(Bitmap image) {
-        if (artwork == null) artwork = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
-        new Canvas(artwork).drawBitmap(image, null, new Rect(0, 0, 100, 100),
-                new Paint(Paint.FILTER_BITMAP_FLAG));
+        if (artwork == null) {
+            artwork = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+            artworkCanvas = new Canvas(artwork);
+        }
+        artworkCanvas.drawBitmap(image, null, artworkBounds, artworkPaint);
+        dimmingDirty = true;
+        surfacesDirty = true;
         if (view != null) view.updateImage(artwork);
     }
 
@@ -567,11 +641,16 @@ public final class AnimatedThemeBackground {
             if (contentRoot.getViewTreeObserver().isAlive()) {
                 contentRoot.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
                 contentRoot.getViewTreeObserver().removeOnPreDrawListener(drawListener);
+                contentRoot.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
                 contentRoot.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
             }
         }
         chromeUpdateScheduled = false;
         lastChromeUpdateAt = 0;
+        lastLayoutSignature = Long.MIN_VALUE;
+        forceChromeUpdate = true;
+        dimmingDirty = true;
+        surfacesDirty = true;
         restorePlayer();
         restoreNavigation();
         for (Map.Entry<View, HeaderBackground> entry : headers.entrySet()) restoreHeader(entry.getKey(), entry.getValue());

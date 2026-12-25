@@ -17,6 +17,15 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /**
  * Single source of truth for Spotify Plus Theme settings.
@@ -44,6 +53,104 @@ public final class UnifiedThemeStore {
     /** Previous upstream API-2 light-lavender default background, used to detect untouched defaults. */
     private static final int UPSTREAM_LAVENDER_DEFAULT_BG = 0xFFF3EBFF;
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Gson COMPACT_GSON = new Gson();
+    private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SpotifyPlus-ThemeStore-IO");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final Object CACHE_LOCK = new Object();
+    private static volatile CacheEntry cachedEntry;
+    private static final AtomicLong writeSeq = new AtomicLong(0L);
+    private static volatile long completedWriteSeq = 0L;
+    private static final AtomicInteger internalPrefWriteDepth = new AtomicInteger(0);
+    private static SharedPreferences registeredPrefs;
+    private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_LISTENER = (sp, key) -> {
+        if (internalPrefWriteDepth.get() > 0 || !isThemePrefKey(key)) {
+            return;
+        }
+        Object newValue = null;
+        if (key != null && sp != null) {
+            try {
+                newValue = sp.getAll().get(key);
+            } catch (Throwable ignored) {
+                newValue = null;
+            }
+        }
+        synchronized (CACHE_LOCK) {
+            if (shouldInvalidateForPrefChange(key, newValue, cachedEntry, completedWriteSeq)) {
+                cachedEntry = null;
+            }
+        }
+    };
+
+    static boolean shouldInvalidateForPrefChange(String key, Object newValue, CacheEntry entry, long completedSeq) {
+        if (!isThemePrefKey(key)) return false;
+        if (entry == null) return false;
+        if (completedSeq < entry.seq) return false;
+        if (key == null) return true;
+        Map<String, Object> expected = toLegacyMap(entry.state);
+        if (expected.containsKey(key) && Objects.equals(expected.get(key), newValue)) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean shouldInvalidateForPrefChangeForTest(
+            String key, Object newValue, State cachedState, long entrySeq, long completedSeq
+    ) {
+        CacheEntry entry = cachedState == null ? null : new CacheEntry(null, cachedState, "", entrySeq, null);
+        return shouldInvalidateForPrefChange(key, newValue, entry, completedSeq);
+    }
+
+    private static final class DiskStamp {
+        final boolean exists;
+        final long length;
+        final long lastModifiedMillis;
+
+        DiskStamp(boolean exists, long length, long lastModifiedMillis) {
+            this.exists = exists;
+            this.length = length;
+            this.lastModifiedMillis = lastModifiedMillis;
+        }
+
+        static DiskStamp of(File file) {
+            if (file == null || !file.isFile()) {
+                return new DiskStamp(false, 0L, 0L);
+            }
+            long len = file.length();
+            long mtime;
+            try {
+                mtime = Files.getLastModifiedTime(file.toPath()).toMillis();
+            } catch (Throwable ignored) {
+                mtime = file.lastModified();
+            }
+            return new DiskStamp(true, len, mtime);
+        }
+
+        boolean matches(File file) {
+            DiskStamp current = of(file);
+            return this.exists == current.exists
+                    && this.length == current.length
+                    && this.lastModifiedMillis == current.lastModifiedMillis;
+        }
+    }
+
+    private static final class CacheEntry {
+        final File jsonFile;
+        final State state;
+        final String compactApi2Json;
+        final long seq;
+        volatile DiskStamp diskStamp;
+
+        CacheEntry(File jsonFile, State state, String compactApi2Json, long seq, DiskStamp diskStamp) {
+            this.jsonFile = jsonFile;
+            this.state = state;
+            this.compactApi2Json = compactApi2Json;
+            this.seq = seq;
+            this.diskStamp = diskStamp;
+        }
+    }
 
     public static final class State {
         public final boolean enabled;
@@ -434,33 +541,172 @@ public final class UnifiedThemeStore {
 
     public static void writeToPrefs(SharedPreferences prefs, State state) {
         if (prefs == null || state == null) return;
-        SharedPreferences.Editor editor = prefs.edit();
-        for (Map.Entry<String, Object> entry : toLegacyMap(state).entrySet()) {
-            Object val = entry.getValue();
-            if (val instanceof Boolean b) editor.putBoolean(entry.getKey(), b);
-            else if (val instanceof Integer i) editor.putInt(entry.getKey(), i);
-            else if (val instanceof String s) editor.putString(entry.getKey(), s);
+        internalPrefWriteDepth.incrementAndGet();
+        try {
+            SharedPreferences.Editor editor = prefs.edit();
+            for (Map.Entry<String, Object> entry : toLegacyMap(state).entrySet()) {
+                Object val = entry.getValue();
+                if (val instanceof Boolean b) editor.putBoolean(entry.getKey(), b);
+                else if (val instanceof Integer i) editor.putInt(entry.getKey(), i);
+                else if (val instanceof String s) editor.putString(entry.getKey(), s);
+            }
+            editor.apply();
+        } finally {
+            internalPrefWriteDepth.decrementAndGet();
         }
-        editor.apply();
     }
 
-    public static synchronized State loadAndMigrate(Context context) {
+    static boolean isThemePrefKey(String key) {
+        if (key == null) return true;
+        return key.startsWith("theme_")
+                || KEY_AUTO_THEME.equals(key)
+                || KEY_AUTO_STYLE.equals(key)
+                || KEY_AUTO_FADE.equals(key)
+                || KEY_GENERATOR_STYLE.equals(key);
+    }
+
+    private static void ensurePrefsListenerRegistered(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        Context target = app != null ? app : context;
+        SharedPreferences prefs = target.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        synchronized (CACHE_LOCK) {
+            if (registeredPrefs != prefs) {
+                if (registeredPrefs != null) {
+                    try { registeredPrefs.unregisterOnSharedPreferenceChangeListener(PREFS_LISTENER); } catch (Throwable ignored) {}
+                }
+                registeredPrefs = prefs;
+                try { prefs.registerOnSharedPreferenceChangeListener(PREFS_LISTENER); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    public static void invalidateCache() {
+        synchronized (CACHE_LOCK) {
+            cachedEntry = null;
+        }
+    }
+
+    static void awaitPendingWritesForTest() {
+        try {
+            IO_EXECUTOR.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new RuntimeException("Timed out waiting for theme store IO executor", e);
+        }
+    }
+
+    private static CacheEntry getFreshEntry(File jsonFile) {
+        CacheEntry entry = cachedEntry;
+        if (entry == null || !Objects.equals(entry.jsonFile, jsonFile)) {
+            return null;
+        }
+        if (completedWriteSeq < entry.seq) {
+            return entry;
+        }
+        DiskStamp stamp = entry.diskStamp;
+        if (stamp != null && stamp.matches(jsonFile)) {
+            return entry;
+        }
+        return null;
+    }
+
+    static State loadAndMigrateCore(
+            File jsonFile,
+            Supplier<Map<String, ?>> prefsMapSupplier,
+            IntSupplier schemaVersionSupplier,
+            Consumer<State> persistCallback
+    ) {
+        CacheEntry fresh = getFreshEntry(jsonFile);
+        if (fresh != null) {
+            return fresh.state;
+        }
+        synchronized (CACHE_LOCK) {
+            fresh = getFreshEntry(jsonFile);
+            if (fresh != null) {
+                return fresh.state;
+            }
+            String api2Raw = readRawFile(jsonFile);
+            DiskStamp readStamp = DiskStamp.of(jsonFile);
+            State state = migrateJsonText(prefsMapSupplier.get(), api2Raw);
+            boolean needsPersist = schemaVersionSupplier.getAsInt() < SCHEMA_VERSION
+                    || (api2Raw == null && (state.enabled || state.autoTheme));
+            if (needsPersist && persistCallback != null) {
+                persistCallback.accept(state);
+            } else {
+                long seq = writeSeq.get();
+                String compactJson = COMPACT_GSON.toJson(toGsonObject(state));
+                cachedEntry = new CacheEntry(jsonFile, state, compactJson, seq, readStamp);
+                if (seq > completedWriteSeq) {
+                    completedWriteSeq = seq;
+                }
+            }
+            return state;
+        }
+    }
+
+    static void saveCore(File jsonFile, State state, Runnable prefsWriter) {
+        if (jsonFile == null || state == null) return;
+        String compactJson = COMPACT_GSON.toJson(toGsonObject(state));
+        final long seq;
+        final CacheEntry entry;
+        synchronized (CACHE_LOCK) {
+            seq = writeSeq.incrementAndGet();
+            entry = new CacheEntry(jsonFile, state, compactJson, seq, null);
+            cachedEntry = entry;
+        }
+        if (prefsWriter != null) {
+            prefsWriter.run();
+        }
+        IO_EXECUTOR.execute(() -> {
+            if (writeSeq.get() > seq) {
+                return;
+            }
+            writeJsonFile(jsonFile, state);
+            DiskStamp stamp = DiskStamp.of(jsonFile);
+            synchronized (CACHE_LOCK) {
+                entry.diskStamp = stamp;
+                if (seq > completedWriteSeq) {
+                    completedWriteSeq = seq;
+                }
+            }
+        });
+    }
+
+    public static State loadAndMigrate(Context context) {
         if (context == null) return defaultState();
+        ensurePrefsListenerRegistered(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         File jsonFile = new File(context.getFilesDir(), THEME_JSON_NAME);
-        String api2Raw = readRawFile(jsonFile);
-        State state = migrateJsonText(prefs.getAll(), api2Raw);
-        if (prefs.getInt(SCHEMA_KEY, 0) < SCHEMA_VERSION || (api2Raw == null && (state.enabled || state.autoTheme))) {
-            save(context, state);
-        }
-        return state;
+        return loadAndMigrateCore(
+                jsonFile,
+                prefs::getAll,
+                () -> prefs.getInt(SCHEMA_KEY, 0),
+                state -> saveCore(jsonFile, state, () -> writeToPrefs(prefs, state))
+        );
     }
 
-    public static synchronized void save(Context context, State state) {
+    public static String loadCachedApi2Json(Context context) {
+        if (context == null) return COMPACT_GSON.toJson(toGsonObject(defaultState()));
+        ensurePrefsListenerRegistered(context);
+        File jsonFile = new File(context.getFilesDir(), THEME_JSON_NAME);
+        CacheEntry fresh = getFreshEntry(jsonFile);
+        if (fresh != null) {
+            return fresh.compactApi2Json;
+        }
+        State state = loadAndMigrate(context);
+        fresh = cachedEntry;
+        if (fresh != null && Objects.equals(fresh.jsonFile, jsonFile) && fresh.compactApi2Json != null) {
+            return fresh.compactApi2Json;
+        }
+        return COMPACT_GSON.toJson(toGsonObject(state));
+    }
+
+    public static void save(Context context, State state) {
         if (context == null || state == null) return;
+        ensurePrefsListenerRegistered(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        writeToPrefs(prefs, state);
-        writeJsonFile(new File(context.getFilesDir(), THEME_JSON_NAME), state);
+        File jsonFile = new File(context.getFilesDir(), THEME_JSON_NAME);
+        saveCore(jsonFile, state, () -> writeToPrefs(prefs, state));
     }
 
     public static String readRawFile(File file) {

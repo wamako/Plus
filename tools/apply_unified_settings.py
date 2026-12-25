@@ -205,6 +205,8 @@ def patch_api2_theme_hooks(source: Path) -> None:
         )
         theme_text = theme_path.read_text(encoding='utf-8')
     if 'UNIFIED_THEME_SYNC_V2' in theme_text:
+        _apply_theme_v5(theme_path)
+        _apply_theme_v6(theme_path)
         return
 
     # Upgrade translucent floating mini-player / bottom-nav pill tinting (applies cleanly on both pristine and V1-patched ThemeHook).
@@ -284,6 +286,8 @@ def patch_api2_theme_hooks(source: Path) -> None:
     change(theme_path, old_neutral_surface, new_neutral_surface)
 
     if 'UNIFIED_THEME_SYNC_V1' in theme_text:
+        _apply_theme_v5(theme_path)
+        _apply_theme_v6(theme_path)
         return
 
     # 1. Replace light lavender DEFAULT_COLORS with rich dark default colors.
@@ -738,6 +742,537 @@ def patch_api2_theme_hooks(source: Path) -> None:
         return new JSONObject().put("active", instance.withAuto(json(instance.active))).put("saved", instance.withAuto(json(instance.saved))).put("restartRequired", !instance.active.sameAs(instance.target())).put("supported", instance.supported).put("supportedVersion", JSONObject.NULL).put("compatibility", "fingerprints").put("installedHooks", instance.targets.size()).put("failures", new org.json.JSONArray(instance.failures));
     }"""
     change(theme_path, old_with_auto, new_with_auto)
+    _apply_theme_v5(theme_path)
+    _apply_theme_v6(theme_path)
+
+
+def _apply_theme_v5(theme_path: Path) -> None:
+    """Slice 1 performance & active-track contrast patch (idempotent via UNIFIED_THEME_SYNC_V5)."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V5' in text:
+        return
+
+    change(
+        theme_path,
+        '''    private volatile int fadeToken;
+    private static final long FADE_MILLIS = 1000;''',
+        '''    private volatile int fadeToken;
+    // UNIFIED_THEME_SYNC_V5
+    private static final long FADE_MILLIS = 480L;
+    static final int MAX_FADE_STEPS = 6;
+    static final long MIN_STEP_INTERVAL_MS = 75L;
+    static final long RAPID_SKIP_WINDOW_MS = 450L;
+    static final long RAPID_SKIP_DEBOUNCE_MS = 120L;
+    private static final Handler FADE_HANDLER = new Handler(Looper.getMainLooper());
+    private android.view.Choreographer.FrameCallback activeFadeCallback;
+    private Runnable activeDebounceRunnable;
+    private final FadeCoordinator fadeCoordinator = new FadeCoordinator(FADE_MILLIS, MAX_FADE_STEPS, MIN_STEP_INTERVAL_MS, RAPID_SKIP_WINDOW_MS, RAPID_SKIP_DEBOUNCE_MS);''',
+    )
+
+    change(
+        theme_path,
+        '''        int resourceColor(String name, int original) {
+            if (!enabled) return original;
+            if (name.equals("bg_gradient_start_color")) return color("background") & 0xffffff;
+            String role = resourceRole(name);
+            return role == null ? original : withAlpha(color(role), original);
+        }''',
+        '''        int resourceColor(String name, int original) {
+            if (!enabled) return original;
+            if (name.equals("bg_gradient_start_color")) return color("background") & 0xffffff;
+            String role = resourceRole(name);
+            if (role == null) return original;
+            int resolved = color(role);
+            if ("accentText".equals(role)
+                    && ("cat_text_primary_active".equals(name)
+                    || "dark_base_text_brightaccent".equals(name)
+                    || "dark_base_essential_brightaccent".equals(name))) {
+                resolved = com.lenerd46.spotifyplus.hooks.ThemeHook.activeTrackAccentColor(
+                        resolved, color("background"), color("surface"));
+            }
+            return withAlpha(resolved, original);
+        }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void applyPalette(Palette next) throws ReflectiveOperationException { applyPalette(next, true); }
+
+    private void applyPalette(Palette next, boolean report) throws ReflectiveOperationException {
+        active = next;''',
+        '''    private void applyPalette(Palette next) throws ReflectiveOperationException { applyPalette(next, true, true); }
+
+    private void applyPalette(Palette next, boolean report) throws ReflectiveOperationException { applyPalette(next, report, true); }
+
+    private void applyPalette(Palette next, boolean report, boolean syncNative) throws ReflectiveOperationException {
+        boolean enabledChanged = active.enabled != next.enabled;
+        active = next;''',
+    )
+
+    change(
+        theme_path,
+        '''            int invalidated = 0;
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                Object composition = entry.getKey();
+                if (compositionState.getInt(composition) == 3) continue;
+                // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                pendingComposers.put(compositionComposer.get(composition), true);
+                Object[] slots;
+                synchronized (compositionLock.get(composition)) { slots = ((Object[]) slotValues.get(compositionSlots.get(composition))).clone(); }
+                for (Object value : slots) {
+                    if (scopeType.isInstance(value) && seen.add(value) && (Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            }
+            if (currentActivity != null && currentActivity.getWindow() != null) roots.add(currentActivity.getWindow().getDecorView());
+            // UNIFIED_THEME_SYNC_V3
+            for (View root : roots) {
+                root.requestLayout();
+                root.invalidate();
+            }
+            if (report) {
+                syncNativeThemeHook(next);
+                log("Theme applied live: " + snapshot.size() + " cached objects, " + invalidated + " Compose scopes, " + roots.size() + " windows");
+            }''',
+        '''            int invalidated = 0;
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            List<Object> matchingScopes = new ArrayList<>();
+            for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                Object composition = entry.getKey();
+                if (compositionState.getInt(composition) == 3) continue;
+                // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                pendingComposers.put(compositionComposer.get(composition), true);
+                matchingScopes.clear();
+                synchronized (compositionLock.get(composition)) {
+                    Object[] slots = (Object[]) slotValues.get(compositionSlots.get(composition));
+                    if (slots != null) {
+                        for (Object value : slots) {
+                            if (scopeType.isInstance(value) && seen.add(value)) {
+                                matchingScopes.add(value);
+                            }
+                        }
+                    }
+                }
+                for (Object value : matchingScopes) {
+                    if ((Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            }
+            if (currentActivity != null && currentActivity.getWindow() != null) roots.add(currentActivity.getWindow().getDecorView());
+            // UNIFIED_THEME_SYNC_V3
+            for (View root : roots) {
+                if (enabledChanged) root.requestLayout();
+                root.invalidate();
+            }
+            if (report) {
+                if (syncNative) syncNativeThemeHook(next);
+                log("Theme applied live: " + snapshot.size() + " cached objects, " + invalidated + " Compose scopes, " + roots.size() + " windows");
+            }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void applySaved() throws Exception {
+        Palette next = target();
+        if (!supported || active.sameAs(next)) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) { fadeToken++; applyPalette(next); }
+        else {
+            FutureTask<Void> update = new FutureTask<>(() -> { fadeToken++; applyPalette(next); return null; });
+            new Handler(Looper.getMainLooper()).post(update);
+            update.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Fades from the showing colors to {@code next}. Each step re-themes every bound view and Compose scope, which can take
+     * longer than a frame, so progress follows elapsed time: slow devices get fewer steps but the fade still ends on time.
+     */
+    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        int token = ++fadeToken;
+        Palette from = active;
+        if (from.enabled != next.enabled) { applyPalette(next); return; }
+        long start = android.os.SystemClock.uptimeMillis();
+        int[] steps = { 0 };
+        Handler handler = new Handler(Looper.getMainLooper());
+        Runnable step = new Runnable() {
+            @Override
+            public void run() {
+                if (token != fadeToken) return;
+                long elapsed = android.os.SystemClock.uptimeMillis() - start;
+                double progress = Math.min(1, elapsed / (double) FADE_MILLIS), eased = progress * progress * (3 - 2 * progress);
+                try {
+                    applyPalette(progress >= 1 ? next : from.blend(next, eased), progress >= 1);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    logError(error);
+                    return;
+                }
+                steps[0]++;
+                if (progress < 1) handler.post(this);
+                else log("Auto theme faded in " + steps[0] + " steps over " + (android.os.SystemClock.uptimeMillis() - start) + "ms");
+            }
+        };
+        step.run();
+    }''',
+        '''    private void applySaved() throws Exception { applySaved(true); }
+
+    private void applySaved(boolean syncNative) throws Exception {
+        Palette next = target();
+        if (!supported || active.sameAs(next)) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) { cancelFade(); applyPalette(next, true, syncNative); }
+        else {
+            FutureTask<Void> update = new FutureTask<>(() -> { cancelFade(); applyPalette(next, true, syncNative); return null; });
+            FADE_HANDLER.post(update);
+            update.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private void cancelFade() {
+        fadeToken++;
+        fadeCoordinator.cancel();
+        if (activeFadeCallback != null) {
+            try { android.view.Choreographer.getInstance().removeFrameCallback(activeFadeCallback); }
+            catch (Throwable ignored) {}
+            activeFadeCallback = null;
+        }
+        if (activeDebounceRunnable != null) {
+            FADE_HANDLER.removeCallbacks(activeDebounceRunnable);
+            activeDebounceRunnable = null;
+        }
+    }
+
+    /**
+     * Pure-Java fade step planner so JVM tests can verify step capping, cancellation,
+     * rapid-skip debouncing, and exact final-palette convergence without Android Choreographer.
+     */
+    public static final class FadeCoordinator {
+        private final long durationMs;
+        private final int maxSteps;
+        private final long minStepIntervalMs;
+        private final long rapidSkipWindowMs;
+        private final long debounceMs;
+        private int token;
+        private boolean active;
+        private long lastRequestAtMs = Long.MIN_VALUE;
+
+        public FadeCoordinator(long durationMs, int maxSteps, long minStepIntervalMs, long rapidSkipWindowMs, long debounceMs) {
+            this.durationMs = Math.max(1L, durationMs);
+            this.maxSteps = Math.max(1, maxSteps);
+            this.minStepIntervalMs = Math.max(0L, minStepIntervalMs);
+            this.rapidSkipWindowMs = Math.max(0L, rapidSkipWindowMs);
+            this.debounceMs = Math.max(0L, debounceMs);
+        }
+
+        public record StartPlan(int token, boolean rapidSkip, long debounceDelayMs) {}
+
+        public record StepDecision(boolean apply, boolean isFinal, double easedProgress, long nextDelayMs) {}
+
+        public synchronized StartPlan begin(long nowMs) {
+            boolean rapid = active || (lastRequestAtMs != Long.MIN_VALUE && nowMs - lastRequestAtMs < rapidSkipWindowMs);
+            lastRequestAtMs = nowMs;
+            token++;
+            active = true;
+            return new StartPlan(token, rapid, rapid ? debounceMs : 0L);
+        }
+
+        public synchronized void cancel() {
+            token++;
+            active = false;
+        }
+
+        public synchronized boolean isCurrent(int candidateToken) {
+            return candidateToken == token && active;
+        }
+
+        public synchronized StepDecision step(int candidateToken, long elapsedMs, int completedSteps, long lastStepElapsedMs) {
+            if (candidateToken != token || !active) {
+                return new StepDecision(false, false, 0.0, 0L);
+            }
+            boolean timeUp = elapsedMs >= durationMs;
+            boolean stepCapReached = completedSteps + 1 >= maxSteps;
+            if (timeUp || stepCapReached) {
+                active = false;
+                return new StepDecision(true, true, 1.0, 0L);
+            }
+            if (completedSteps > 0 && elapsedMs - lastStepElapsedMs < minStepIntervalMs) {
+                long remaining = minStepIntervalMs - (elapsedMs - lastStepElapsedMs);
+                return new StepDecision(false, false, 0.0, remaining);
+            }
+            double progress = Math.min(1.0, Math.max(0.0, elapsedMs / (double) durationMs));
+            double eased = progress * progress * (3.0 - 2.0 * progress);
+            return new StepDecision(true, false, eased, minStepIntervalMs);
+        }
+
+        public synchronized boolean finishFinal(int candidateToken) {
+            if (candidateToken != token || !active) return false;
+            active = false;
+            return true;
+        }
+    }
+
+    /**
+     * Fades from {@code active} to {@code next} using Choreographer-paced, bounded steps.
+     * Rapid skips cancel any in-flight fade and debounce to a single exact jump to {@code next}.
+     */
+    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        if (active.sameAs(next)) return;
+        Palette from = active;
+        if (from.enabled != next.enabled) {
+            cancelFade();
+            applyPalette(next, true, true);
+            return;
+        }
+        cancelFade();
+        long start = android.os.SystemClock.uptimeMillis();
+        FadeCoordinator.StartPlan plan = fadeCoordinator.begin(start);
+        int token = plan.token();
+        fadeToken = token;
+        if (plan.rapidSkip()) {
+            Runnable jump = () -> {
+                activeDebounceRunnable = null;
+                if (!fadeCoordinator.finishFinal(token) || token != fadeToken) return;
+                try {
+                    applyPalette(next, true, true);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    logError(error);
+                }
+            };
+            activeDebounceRunnable = jump;
+            FADE_HANDLER.postDelayed(jump, plan.debounceDelayMs());
+            return;
+        }
+        int[] steps = { 0 };
+        long[] lastStepElapsed = { -MIN_STEP_INTERVAL_MS };
+        android.view.Choreographer choreographer = android.view.Choreographer.getInstance();
+        android.view.Choreographer.FrameCallback[] callbackRef = new android.view.Choreographer.FrameCallback[1];
+        Runnable[] scheduleRef = new Runnable[1];
+        callbackRef[0] = frameTimeNanos -> {
+            activeFadeCallback = null;
+            if (!fadeCoordinator.isCurrent(token) || token != fadeToken) return;
+            long elapsed = android.os.SystemClock.uptimeMillis() - start;
+            FadeCoordinator.StepDecision decision = fadeCoordinator.step(token, elapsed, steps[0], lastStepElapsed[0]);
+            if (!decision.apply()) {
+                if (fadeCoordinator.isCurrent(token) && token == fadeToken) {
+                    if (decision.nextDelayMs() > 0L) {
+                        Runnable wake = scheduleRef[0];
+                        activeDebounceRunnable = wake;
+                        FADE_HANDLER.postDelayed(wake, decision.nextDelayMs());
+                    } else {
+                        activeFadeCallback = callbackRef[0];
+                        choreographer.postFrameCallback(callbackRef[0]);
+                    }
+                }
+                return;
+            }
+            try {
+                applyPalette(decision.isFinal() ? next : from.blend(next, decision.easedProgress()), decision.isFinal(), decision.isFinal());
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                cancelFade();
+                logError(error);
+                return;
+            }
+            steps[0]++;
+            lastStepElapsed[0] = elapsed;
+            if (decision.isFinal()) {
+                log("Auto theme faded in " + steps[0] + " steps over " + (android.os.SystemClock.uptimeMillis() - start) + "ms");
+            } else if (fadeCoordinator.isCurrent(token) && token == fadeToken) {
+                Runnable wake = scheduleRef[0];
+                activeDebounceRunnable = wake;
+                FADE_HANDLER.postDelayed(wake, decision.nextDelayMs());
+            }
+        };
+        scheduleRef[0] = () -> {
+            activeDebounceRunnable = null;
+            if (!fadeCoordinator.isCurrent(token) || token != fadeToken) return;
+            activeFadeCallback = callbackRef[0];
+            choreographer.postFrameCallback(callbackRef[0]);
+        };
+        activeFadeCallback = callbackRef[0];
+        choreographer.postFrameCallback(callbackRef[0]);
+    }''',
+    )
+
+    change(
+        theme_path,
+        '''                if (autoThemeFade) fadeTo(next);
+                else {
+                    fadeToken++;
+                    applyPalette(next);
+                }''',
+        '''                if (autoThemeFade) fadeTo(next);
+                else {
+                    cancelFade();
+                    applyPalette(next);
+                }''',
+    )
+
+    change(
+        theme_path,
+        '''            instance.applySaved();
+            com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(unifiedState, instance.active.colors);''',
+        '''            instance.applySaved(false);
+            com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(unifiedState, instance.active.colors);''',
+    )
+
+
+def _apply_theme_v6(theme_path: Path) -> None:
+    """Pre-merge audit fixup (idempotent via UNIFIED_THEME_SYNC_V6):
+    1. Invalidate UnifiedThemeStore cache after direct configurationFile write.
+    2. Cancel pending fade/debounce on A->B->A rapid skip when active.sameAs(next).
+    3. Reuse collected Compose RecomposeScopes across intermediate fade steps.
+    """
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V6' in text:
+        return
+
+    change(
+        theme_path,
+        '''    private Runnable activeDebounceRunnable;
+    private final FadeCoordinator fadeCoordinator = new FadeCoordinator(FADE_MILLIS, MAX_FADE_STEPS, MIN_STEP_INTERVAL_MS, RAPID_SKIP_WINDOW_MS, RAPID_SKIP_DEBOUNCE_MS);''',
+        '''    private Runnable activeDebounceRunnable;
+    // UNIFIED_THEME_SYNC_V6
+    private List<Object> cachedFadeScopes;
+    private final FadeCoordinator fadeCoordinator = new FadeCoordinator(FADE_MILLIS, MAX_FADE_STEPS, MIN_STEP_INTERVAL_MS, RAPID_SKIP_WINDOW_MS, RAPID_SKIP_DEBOUNCE_MS);''',
+    )
+
+    change(
+        theme_path,
+        '''                instance.configurationFile.finishWrite(output);
+            } catch (Exception error) {
+                instance.configurationFile.failWrite(output);
+                throw error;
+            }''',
+        '''                instance.configurationFile.finishWrite(output);
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.invalidateCache();
+            } catch (Exception error) {
+                instance.configurationFile.failWrite(output);
+                throw error;
+            }''',
+    )
+
+    change(
+        theme_path,
+        '''            int invalidated = 0;
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            List<Object> matchingScopes = new ArrayList<>();
+            for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                Object composition = entry.getKey();
+                if (compositionState.getInt(composition) == 3) continue;
+                // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                pendingComposers.put(compositionComposer.get(composition), true);
+                matchingScopes.clear();
+                synchronized (compositionLock.get(composition)) {
+                    Object[] slots = (Object[]) slotValues.get(compositionSlots.get(composition));
+                    if (slots != null) {
+                        for (Object value : slots) {
+                            if (scopeType.isInstance(value) && seen.add(value)) {
+                                matchingScopes.add(value);
+                            }
+                        }
+                    }
+                }
+                for (Object value : matchingScopes) {
+                    if ((Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            }''',
+        '''            int invalidated = 0;
+            if (!report && cachedFadeScopes != null) {
+                for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                    Object composition = entry.getKey();
+                    if (compositionState.getInt(composition) == 3) continue;
+                    pendingComposers.put(compositionComposer.get(composition), true);
+                }
+                for (Object value : cachedFadeScopes) {
+                    if ((Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            } else {
+                Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                List<Object> matchingScopes = new ArrayList<>();
+                List<Object> collected = !report ? new ArrayList<>() : null;
+                for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                    Object composition = entry.getKey();
+                    if (compositionState.getInt(composition) == 3) continue;
+                    // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                    pendingComposers.put(compositionComposer.get(composition), true);
+                    matchingScopes.clear();
+                    synchronized (compositionLock.get(composition)) {
+                        Object[] slots = (Object[]) slotValues.get(compositionSlots.get(composition));
+                        if (slots != null) {
+                            for (Object value : slots) {
+                                if (scopeType.isInstance(value) && seen.add(value)) {
+                                    matchingScopes.add(value);
+                                }
+                            }
+                        }
+                    }
+                    for (Object value : matchingScopes) {
+                        if ((Boolean) scopeValid.invoke(value)) {
+                            if (collected != null) collected.add(value);
+                            scopeInvalidate.invoke(value);
+                            invalidated++;
+                        }
+                    }
+                }
+                cachedFadeScopes = collected;
+            }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void cancelFade() {
+        fadeToken++;
+        fadeCoordinator.cancel();
+        if (activeFadeCallback != null) {''',
+        '''    private void cancelFade() {
+        fadeToken++;
+        fadeCoordinator.cancel();
+        cachedFadeScopes = null;
+        if (activeFadeCallback != null) {''',
+    )
+
+    change(
+        theme_path,
+        '''        public synchronized boolean isCurrent(int candidateToken) {
+            return candidateToken == token && active;
+        }''',
+        '''        public synchronized boolean isCurrent(int candidateToken) {
+            return candidateToken == token && active;
+        }
+
+        public synchronized boolean isActive() {
+            return active;
+        }
+
+        public synchronized boolean cancelIfActive() {
+            if (!active) return false;
+            token++;
+            active = false;
+            return true;
+        }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        if (active.sameAs(next)) return;''',
+        '''    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        if (active.sameAs(next)) {
+            if (activeFadeCallback != null || activeDebounceRunnable != null || fadeCoordinator.isActive()) {
+                cancelFade();
+            }
+            return;
+        }''',
+    )
 
 
 def apply(source: Path) -> None:

@@ -8,7 +8,7 @@ export { settingsColors } from './settings-palette';
 
 type Values = Record<string, string | number | boolean | null>;
 type Layout = Values & { schema_version: number; density: string; width: string; editable?: boolean };
-type Window = { width: number; fontScale: number; palette?: SettingsPalette };
+type Window = { width: number; fontScale: number; rev?: string; palette?: SettingsPalette };
 type Result = { token: string; ok: boolean; message: string };
 const storage = SpotifyPlus.Platform.Storage;
 const prefix = '@unified/';
@@ -34,31 +34,66 @@ function write(key: string, request: object): Result {
     return { token, ok: false, message: 'Settings service unavailable. Reopen Settings.' };
 }
 
-const windowListeners = new Set<() => void>();
+const windowListeners = new Set<(next?: Window) => void>();
+let lastContextRev: string | null = null;
+
+function samePalette(a?: SettingsPalette, b?: SettingsPalette): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.background === b.background
+        && a.surface === b.surface
+        && a.pressed === b.pressed
+        && a.border === b.border
+        && a.text === b.text
+        && a.secondary === b.secondary
+        && a.accent === b.accent;
+}
+
+function sameWindow(a: Window, b: Window): boolean {
+    return a.width === b.width
+        && a.fontScale === b.fontScale
+        && a.rev === b.rev
+        && samePalette(a.palette, b.palette);
+}
 
 export function refreshSettingsWindow() {
     const next = read<Window>('context');
-    if (next?.palette) updateSettingsPalette(next.palette);
+    if (next) {
+        lastContextRev = next.rev ?? null;
+        if (next.palette) updateSettingsPalette(next.palette);
+    }
     for (const listener of windowListeners) {
-        try { listener(); } catch { /* ignore listener errors */ }
+        try { listener(next ?? undefined); } catch { /* ignore listener errors */ }
     }
 }
 
 export function useSettingsWindow(): Window {
-    const [window, setWindow] = useState<Window>(() => read<Window>('context') ?? { width: 360, fontScale: 1 });
+    const [window, setWindow] = useState<Window>(() => {
+        const initial = read<Window>('context');
+        if (initial) {
+            lastContextRev = initial.rev ?? null;
+            return initial;
+        }
+        return { width: 360, fontScale: 1 };
+    });
     updateSettingsPalette(window.palette);
     useEffect(() => {
-        const pull = () => {
-            const next = read<Window>('context');
-            if (next) {
-                updateSettingsPalette(next.palette);
-                setWindow(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
-            }
+        const applyWindow = (provided?: Window) => {
+            const next = provided ?? read<Window>('context');
+            if (!next) return;
+            lastContextRev = next.rev ?? null;
+            updateSettingsPalette(next.palette);
+            setWindow(previous => sameWindow(previous, next) ? previous : next);
         };
-        windowListeners.add(pull);
-        const timer = setInterval(pull, 1000);
+        const checkRevision = () => {
+            const rev = read<{ rev?: string }>('context-rev')?.rev;
+            if (rev !== undefined && rev === lastContextRev) return;
+            applyWindow();
+        };
+        windowListeners.add(applyWindow);
+        const timer = setInterval(checkRevision, 5000);
         return () => {
-            windowListeners.delete(pull);
+            windowListeners.delete(applyWindow);
             clearInterval(timer);
         };
     }, []);
@@ -139,7 +174,10 @@ function useDraft<T extends Values>(key: string) {
         if (!saved||!draft) return;
         const result=write(key,{expected:saved,draft,patch});
         setStatus(result.message);
-        if(result.ok)reload();
+        if (result.ok) {
+            reload();
+            if (key === 'appearance' || key === 'layout') refreshSettingsWindow();
+        }
     };
     return {saved,draft,dirty,update,discard,reload,apply,status,setDraft,setStatus};
 }

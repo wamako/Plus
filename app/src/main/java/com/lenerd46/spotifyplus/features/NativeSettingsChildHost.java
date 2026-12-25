@@ -10,6 +10,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.lenerd46.spotifyplus.hooks.ThemeHook;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Native Android settings chrome around the existing API-2 Android view renderer. */
 public final class NativeSettingsChildHost {
@@ -72,10 +73,13 @@ public final class NativeSettingsChildHost {
         ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
         LinearLayout shell = FeatureSheets.column(activity);
         shell.setClickable(true);
+        int[] initialPalette = ThemeHook.settingsPalette();
+        var initialAppearance = AppearanceController.getActiveConfig();
+        AtomicBoolean visualSettingsDirty = new AtomicBoolean(false);
+        AtomicBoolean exitRefreshChecked = new AtomicBoolean(false);
         Runnable dismiss = () -> {
             close.run();
             if (shell.getParent() == decor) decor.removeView(shell);
-            ThemeHook.forceRefreshMountedViews();
         };
         LinearLayout header = header(activity, title, dismiss);
         shell.addView(header, new LinearLayout.LayoutParams(-1, -2));
@@ -98,7 +102,6 @@ public final class NativeSettingsChildHost {
             public void onChildViewRemoved(View parent, View child) {
                 if (body.getChildCount() == 0 && shell.getParent() == decor) {
                     decor.removeView(shell);
-                    ThemeHook.forceRefreshMountedViews();
                 }
             }
         });
@@ -107,18 +110,32 @@ public final class NativeSettingsChildHost {
             shell.setBackgroundColor(palette[0]);
         };
         update.run();
+        Runnable onVisualChange = () -> {
+            visualSettingsDirty.set(true);
+            update.run();
+        };
         decor.addView(shell, new ViewGroup.LayoutParams(-1, -1));
         shell.requestApplyInsets();
-        AppearanceController.addListener(update);
-        ThemeHook.addPaletteListener(update);
+        AppearanceController.addListener(onVisualChange);
+        ThemeHook.addPaletteListener(onVisualChange);
         // Standalone extensions may handle Back inside their own pages.
         Runnable unregisterBack = settings && android.os.Build.VERSION.SDK_INT >= 33 ? registerBack(activity, dismiss) : () -> {};
         shell.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
             public void onViewDetachedFromWindow(View v) {
-                AppearanceController.removeListener(update);
-                ThemeHook.removePaletteListener(update);
+                AppearanceController.removeListener(onVisualChange);
+                ThemeHook.removePaletteListener(onVisualChange);
                 unregisterBack.run();
+                if (exitRefreshChecked.compareAndSet(false, true)
+                        && NativeSettingsMenu.shouldForceRefreshOnDetach(
+                                visualSettingsDirty.get(),
+                                initialPalette,
+                                ThemeHook.settingsPalette(),
+                                initialAppearance,
+                                AppearanceController.getActiveConfig()
+                        )) {
+                    ThemeHook.forceRefreshMountedViews();
+                }
             }
         });
         return body;

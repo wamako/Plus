@@ -21,10 +21,16 @@ public final class GlassStyleHook extends SpotifyHook {
             });
         }
         XposedHelpers.findAndHookMethod(View.class,"onDetachedFromWindow",new XC_MethodHook(){
-            protected void beforeHookedMethod(MethodHookParam p){GlassStyle.detach((View)p.thisObject);}
+            protected void beforeHookedMethod(MethodHookParam p){
+                if(!GlassStyle.shouldHandleViewEvents())return;
+                GlassStyle.detach((View)p.thisObject);
+            }
         });
         XposedHelpers.findAndHookMethod(View.class,"onAttachedToWindow",new XC_MethodHook(){
-            protected void afterHookedMethod(MethodHookParam p){try{GlassStyle.apply((View)p.thisObject);}catch(Throwable error){XposedBridge.log("[SpotifyPlus][Glass] "+error);}}
+            protected void afterHookedMethod(MethodHookParam p){
+                if(!GlassStyle.shouldHandleViewEvents())return;
+                try{GlassStyle.apply((View)p.thisObject);}catch(Throwable error){XposedBridge.log("[SpotifyPlus][Glass] "+error);}
+            }
         });
     }
 }

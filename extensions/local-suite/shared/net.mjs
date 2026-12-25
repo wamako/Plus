@@ -57,10 +57,13 @@ export function makeHttp(
     "api.stats.fm",
     "lucasoe.github.io",
     "musicbrainz.org",
+    "www.wikidata.org",
+    "en.wikipedia.org",
+    "api.listenbrainz.org",
   ];
   let cooldown = 0;
   return async function request(url, options = {}) {
-    const { responseType = "json", readOnly = false, ...init } = options;
+    const { responseType = "json", readOnly = false, onHeaders = null, ...init } = options;
     const parsed = hostAllowed(url, hosts),
       method = init.method || "GET";
     const isWrite = method !== "GET" && !readOnly;
@@ -86,6 +89,11 @@ export function makeHttp(
         ...(controller ? { signal: controller.signal } : {}),
         redirect: "error",
       });
+      if (typeof onHeaders === "function" && response?.headers) {
+        try {
+          onHeaders(response.headers, response.status);
+        } catch {}
+      }
       if (response.status === 429) {
         const seconds = Math.min(
           300,

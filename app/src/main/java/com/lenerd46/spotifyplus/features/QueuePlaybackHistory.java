@@ -86,6 +86,9 @@ public final class QueuePlaybackHistory {
     private int dp(int value){return FeatureSheets.dp(section.getContext(),value);}
     private void start(){section.removeCallbacks(update);section.post(update);RecentlyPlayed.refreshFromQueue(()->{if(section.isAttachedToWindow())render();});}
     private void renderSummary(){
+        if(section.isAttachedToWindow()&&Api2Runtime.needsFullQueueRefresh()){
+            RecentlyPlayed.refreshFromQueue(()->{if(section.isAttachedToWindow())render();});
+        }
         boolean use24Hour=DateFormat.is24HourFormat(section.getContext());
         QueueSummaryCalculator.Summary summary=QueueSummaryCalculator.calculate(
                 Api2Runtime.readQueueSummaryInput(System.currentTimeMillis(),use24Hour)

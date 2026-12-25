@@ -366,4 +366,130 @@ public class QueueSummaryCalculatorTest {
         assertEquals(0L, QueueSummaryCalculator.parseDurationMs("-500"));
         assertEquals(0L, QueueSummaryCalculator.parseDurationMs("not-a-number"));
     }
+
+    @Test
+    public void resolveUpcomingTracks_prefersFullPlayerQueueOverTwoTrackLookahead() {
+        List<UpcomingTrack> lookahead = List.of(
+                new UpcomingTrack("spotify:track:t1", "context", minMs(3)),
+                new UpcomingTrack("spotify:track:t2", "context", minMs(4))
+        );
+        List<UpcomingTrack> fullNext = List.of(
+                new UpcomingTrack("spotify:track:t1", "queue", minMs(3)),
+                new UpcomingTrack("spotify:delimiter", "", 0L),
+                new UpcomingTrack("spotify:track:t2", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:t3", "context", minMs(5)),
+                new UpcomingTrack("spotify:track:t4", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:t5", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:auto1", "autoplay", minMs(10))
+        );
+        QueueSummaryCalculator.FullQueueSnapshot snapshot =
+                new QueueSummaryCalculator.FullQueueSnapshot("spotify:track:cur", "rev-1", fullNext);
+
+        assertFalse(QueueSummaryCalculator.isFullQueueStale("spotify:track:cur", lookahead, snapshot));
+        List<UpcomingTrack> resolved =
+                QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:cur", lookahead, snapshot);
+        assertEquals(5, resolved.size());
+
+        Summary summary = QueueSummaryCalculator.calculate(new Input(
+                "spotify:track:cur",
+                minMs(4),
+                minMs(1), // 3m left + (3+4+5+4+4)=20m = 23m
+                1.0,
+                false,
+                false,
+                resolved,
+                0L,
+                0,
+                BASE_EPOCH_MS,
+                NY_ZONE,
+                Locale.US,
+                false
+        ));
+        assertEquals(5, summary.upcomingTrackCount());
+        assertEquals(minMs(23), summary.remainingDurationMs());
+        assertEquals("5 tracks · 23m left · Ends 11:19 PM", summary.text());
+    }
+
+    @Test
+    public void resolveUpcomingTracks_shiftsTailSeamlesslyOnTrackAdvanceAndFlagsRefresh() {
+        List<UpcomingTrack> fullNext = List.of(
+                new UpcomingTrack("spotify:track:t1", "context", minMs(3)),
+                new UpcomingTrack("spotify:track:t2", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:t3", "context", minMs(5)),
+                new UpcomingTrack("spotify:track:t4", "context", minMs(4))
+        );
+        QueueSummaryCalculator.FullQueueSnapshot snapshot =
+                new QueueSummaryCalculator.FullQueueSnapshot("spotify:track:cur", "rev-1", fullNext);
+
+        // Playback advanced from cur -> t1; PlayerState lookahead now shows [t2, t3]
+        List<UpcomingTrack> lookaheadAfterAdvance = List.of(
+                new UpcomingTrack("spotify:track:t2", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:t3", "context", minMs(5))
+        );
+
+        assertTrue(QueueSummaryCalculator.isFullQueueStale("spotify:track:t1", lookaheadAfterAdvance, snapshot));
+        List<UpcomingTrack> resolved =
+                QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:t1", lookaheadAfterAdvance, snapshot);
+        assertEquals(3, resolved.size());
+        assertEquals("spotify:track:t2", resolved.get(0).uri());
+        assertEquals("spotify:track:t4", resolved.get(2).uri());
+    }
+
+    @Test
+    public void resolveUpcomingTracks_rejectsStaleSnapshotOnContextSwitchOrQueueEdit() {
+        List<UpcomingTrack> fullNext = List.of(
+                new UpcomingTrack("spotify:track:old1", "context", minMs(3)),
+                new UpcomingTrack("spotify:track:old2", "context", minMs(4)),
+                new UpcomingTrack("spotify:track:old3", "context", minMs(5))
+        );
+        QueueSummaryCalculator.FullQueueSnapshot snapshot =
+                new QueueSummaryCalculator.FullQueueSnapshot("spotify:track:oldCur", "rev-1", fullNext);
+
+        // Case 1: Switched to a totally different album/playlist
+        List<UpcomingTrack> newAlbumLookahead = List.of(
+                new UpcomingTrack("spotify:track:new1", "context", minMs(3))
+        );
+        assertTrue(QueueSummaryCalculator.isFullQueueStale("spotify:track:newCur", newAlbumLookahead, snapshot));
+        List<UpcomingTrack> fallback1 =
+                QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:newCur", newAlbumLookahead, snapshot);
+        assertEquals(1, fallback1.size());
+        assertEquals("spotify:track:new1", fallback1.get(0).uri());
+
+        // Case 2: Same current track, but user inserted a Play Next song changing lookahead head
+        List<UpcomingTrack> editedLookahead = List.of(
+                new UpcomingTrack("spotify:track:inserted", "queue", minMs(3)),
+                new UpcomingTrack("spotify:track:old1", "context", minMs(3))
+        );
+        assertTrue(QueueSummaryCalculator.isFullQueueStale("spotify:track:oldCur", editedLookahead, snapshot));
+        List<UpcomingTrack> fallback2 =
+                QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:oldCur", editedLookahead, snapshot);
+        assertEquals(2, fallback2.size());
+        assertEquals("spotify:track:inserted", fallback2.get(0).uri());
+    }
+
+    @Test
+    public void resolveUpcomingTracks_enrichesMissingHeadDurationsAndHandlesNullSnapshot() {
+        List<UpcomingTrack> lookahead = List.of(
+                new UpcomingTrack("spotify:track:t1", "context", minMs(3)),
+                new UpcomingTrack("spotify:track:t2", "context", minMs(4))
+        );
+        // Null snapshot falls back cleanly to lookahead
+        assertEquals(2, QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:cur", lookahead, null).size());
+        assertTrue(QueueSummaryCalculator.isFullQueueStale("spotify:track:cur", lookahead, null));
+
+        // Full snapshot missing duration on t1 gets enriched from lookahead
+        QueueSummaryCalculator.FullQueueSnapshot snapshot = new QueueSummaryCalculator.FullQueueSnapshot(
+                "spotify:track:cur",
+                "rev-2",
+                List.of(
+                        new UpcomingTrack("spotify:track:t1", "context", 0L),
+                        new UpcomingTrack("spotify:track:t2", "context", minMs(4)),
+                        new UpcomingTrack("spotify:track:t3", "context", minMs(5))
+                )
+        );
+        List<UpcomingTrack> resolved =
+                QueueSummaryCalculator.resolveUpcomingTracks("spotify:track:cur", lookahead, snapshot);
+        assertEquals(3, resolved.size());
+        assertEquals(minMs(3), resolved.get(0).durationMs());
+    }
 }

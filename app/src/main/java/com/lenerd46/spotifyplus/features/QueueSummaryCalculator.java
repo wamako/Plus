@@ -24,6 +24,18 @@ public final class QueueSummaryCalculator {
         }
     }
 
+    public record FullQueueSnapshot(
+            String anchorTrackUri,
+            String revision,
+            List<UpcomingTrack> upcomingTracks
+    ) {
+        public FullQueueSnapshot {
+            anchorTrackUri = anchorTrackUri == null ? "" : anchorTrackUri.trim();
+            revision = revision == null ? "" : revision.trim();
+            upcomingTracks = upcomingTracks == null ? List.of() : List.copyOf(upcomingTracks);
+        }
+    }
+
     public record Input(
             String currentUri,
             long currentDurationMs,
@@ -118,6 +130,119 @@ public final class QueueSummaryCalculator {
 
     public static boolean isExcludedUpcomingTrack(UpcomingTrack track) {
         return track == null || isExcludedTrackUri(track.uri()) || isAutoplayProvider(track.provider());
+    }
+
+    /**
+     * Resolves the best upcoming track list by preferring a matching full {@code PlayerQueue} snapshot
+     * over {@code PlayerState.nextTracks()} (which Spotify Android caps to a 2-track lookahead window).
+     * Handles seamless head-consumption when playback advances by 1+ tracks and rejects stale snapshots
+     * after playlist switches or queue edits.
+     */
+    public static List<UpcomingTrack> resolveUpcomingTracks(
+            String liveCurrentUri,
+            List<UpcomingTrack> lookaheadTracks,
+            FullQueueSnapshot fullQueue
+    ) {
+        List<UpcomingTrack> safeLookahead = lookaheadTracks == null ? List.of() : lookaheadTracks;
+        if (fullQueue == null) {
+            return safeLookahead;
+        }
+        String liveUri = liveCurrentUri == null ? "" : liveCurrentUri.trim();
+        List<UpcomingTrack> filteredLookahead = filterUpcoming(safeLookahead);
+        List<UpcomingTrack> filteredFull = filterUpcoming(fullQueue.upcomingTracks());
+
+        if (fullQueue.anchorTrackUri().isEmpty() || fullQueue.anchorTrackUri().equals(liveUri)) {
+            if (lookaheadMatchesPrefix(filteredLookahead, filteredFull)) {
+                return enrichMissingDurations(filteredFull, filteredLookahead);
+            }
+            return safeLookahead;
+        }
+
+        if (!liveUri.isEmpty()) {
+            for (int i = 0; i < filteredFull.size(); i++) {
+                if (liveUri.equals(filteredFull.get(i).uri())) {
+                    List<UpcomingTrack> tail = filteredFull.subList(i + 1, filteredFull.size());
+                    if (lookaheadMatchesPrefix(filteredLookahead, tail)) {
+                        return enrichMissingDurations(tail, filteredLookahead);
+                    }
+                    break;
+                }
+            }
+        }
+        return safeLookahead;
+    }
+
+    public static boolean isFullQueueStale(
+            String liveCurrentUri,
+            List<UpcomingTrack> lookaheadTracks,
+            FullQueueSnapshot fullQueue
+    ) {
+        if (fullQueue == null) return true;
+        String liveUri = liveCurrentUri == null ? "" : liveCurrentUri.trim();
+        if (!fullQueue.anchorTrackUri().isEmpty() && !fullQueue.anchorTrackUri().equals(liveUri)) {
+            return true;
+        }
+        List<UpcomingTrack> filteredLookahead = filterUpcoming(lookaheadTracks);
+        List<UpcomingTrack> filteredFull = filterUpcoming(fullQueue.upcomingTracks());
+        return !lookaheadMatchesPrefix(filteredLookahead, filteredFull);
+    }
+
+    private static List<UpcomingTrack> filterUpcoming(List<UpcomingTrack> tracks) {
+        if (tracks == null || tracks.isEmpty()) return List.of();
+        List<UpcomingTrack> filtered = new ArrayList<>(tracks.size());
+        for (UpcomingTrack track : tracks) {
+            if (!isExcludedUpcomingTrack(track)) {
+                filtered.add(track);
+            }
+        }
+        return filtered;
+    }
+
+    private static boolean lookaheadMatchesPrefix(
+            List<UpcomingTrack> filteredLookahead,
+            List<UpcomingTrack> candidateUpcoming
+    ) {
+        if (filteredLookahead.isEmpty()) {
+            return true;
+        }
+        if (candidateUpcoming.size() < filteredLookahead.size()) {
+            return false;
+        }
+        for (int i = 0; i < filteredLookahead.size(); i++) {
+            if (!filteredLookahead.get(i).uri().equals(candidateUpcoming.get(i).uri())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<UpcomingTrack> enrichMissingDurations(
+            List<UpcomingTrack> fullTracks,
+            List<UpcomingTrack> lookaheadTracks
+    ) {
+        if (fullTracks.isEmpty() || lookaheadTracks.isEmpty()) {
+            return fullTracks;
+        }
+        boolean anyMissing = false;
+        int limit = Math.min(fullTracks.size(), lookaheadTracks.size());
+        for (int i = 0; i < limit; i++) {
+            if (fullTracks.get(i).durationMs() <= 0L && lookaheadTracks.get(i).durationMs() > 0L) {
+                anyMissing = true;
+                break;
+            }
+        }
+        if (!anyMissing) {
+            return fullTracks;
+        }
+        List<UpcomingTrack> enriched = new ArrayList<>(fullTracks);
+        for (int i = 0; i < limit; i++) {
+            UpcomingTrack current = enriched.get(i);
+            UpcomingTrack look = lookaheadTracks.get(i);
+            if (current.durationMs() <= 0L && look.durationMs() > 0L && current.uri().equals(look.uri())) {
+                enriched.set(i, new UpcomingTrack(current.uri(), current.provider(), look.durationMs()));
+            }
+        }
+        return enriched;
     }
 
     public static Summary calculate(Input input) {

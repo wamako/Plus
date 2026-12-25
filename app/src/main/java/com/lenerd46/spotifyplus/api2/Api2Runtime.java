@@ -76,9 +76,14 @@ public final class Api2Runtime {
             String currentUri,
             long currentDurationMs,
             boolean repeatingTrack,
+            String queueContextSignature,
             List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcomingTracks
     ) {}
     private static volatile QueueMetadataCache lastQueueMetadataCache;
+    private static volatile com.lenerd46.spotifyplus.features.QueueSummaryCalculator.FullQueueSnapshot fullQueueSnapshot;
+    private static volatile String lastFullQueueContextSig = "";
+    private static volatile long lastFullQueueAttemptMs = 0L;
+    private static final long FULL_QUEUE_REFRESH_MIN_INTERVAL_MS = 1500L;
     private static volatile WeakReference<Object> lastServicesState=new WeakReference<>(null);
     private static volatile ClassLoader hookLoader;
     private static volatile DexKitBridge hookDex;
@@ -640,6 +645,67 @@ public final class Api2Runtime {
     static void clearSnapshotCacheForTest() {
         lastSnapshotCache = null;
         lastQueueMetadataCache = null;
+        fullQueueSnapshot = null;
+        lastFullQueueContextSig = "";
+        lastFullQueueAttemptMs = 0L;
+    }
+
+    public static void markFullQueueRefreshAttempt() {
+        lastFullQueueAttemptMs = SystemClock.elapsedRealtime();
+    }
+
+    public static boolean needsFullQueueRefresh() {
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (nowElapsed - lastFullQueueAttemptMs < FULL_QUEUE_REFRESH_MIN_INTERVAL_MS) {
+            return false;
+        }
+        Object state = References.playerState.get();
+        if (state == null) return false;
+        QueueMetadataCache meta = extractQueueMetadata(state);
+        if (meta == null) return false;
+        com.lenerd46.spotifyplus.features.QueueSummaryCalculator.FullQueueSnapshot snapshot = fullQueueSnapshot;
+        if (snapshot == null) return true;
+        if (!meta.queueContextSignature().equals(lastFullQueueContextSig)) return true;
+        return com.lenerd46.spotifyplus.features.QueueSummaryCalculator.isFullQueueStale(
+                meta.currentUri(), meta.upcomingTracks(), snapshot
+        );
+    }
+
+    public static void updateFullQueueSnapshot(Object playerQueueSnapshot) {
+        if (playerQueueSnapshot == null) return;
+        try {
+            String anchorUri = "";
+            Object rawTrack = unwrapOptionalValue(callOptionalMethod(playerQueueSnapshot, "track"));
+            if (rawTrack != null) {
+                Object rawUri = callOptionalMethod(rawTrack, "uri");
+                if (rawUri != null) anchorUri = String.valueOf(rawUri).trim();
+            }
+            Object rawRevision = unwrapOptionalValue(callOptionalMethod(playerQueueSnapshot, "revision"));
+            String revision = rawRevision != null ? String.valueOf(rawRevision).trim() : "";
+            List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcoming =
+                    extractUpcomingTracks(unwrapOptionalValue(callOptionalMethod(playerQueueSnapshot, "nextTracks")));
+            fullQueueSnapshot = new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.FullQueueSnapshot(
+                    anchorUri, revision, upcoming
+            );
+            QueueMetadataCache meta = extractQueueMetadata(References.playerState.get());
+            if (meta != null) {
+                lastFullQueueContextSig = meta.queueContextSignature();
+            }
+            if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) {
+                int valid = 0, knownDur = 0, autoplay = 0, delimiters = 0;
+                for (var t : upcoming) {
+                    if (com.lenerd46.spotifyplus.features.QueueSummaryCalculator.isAutoplayProvider(t.provider())) autoplay++;
+                    else if (com.lenerd46.spotifyplus.features.QueueSummaryCalculator.isExcludedTrackUri(t.uri())) delimiters++;
+                    else {
+                        valid++;
+                        if (t.durationMs() > 0L) knownDur++;
+                    }
+                }
+                Log.d("SpotifyPlus:QueueSummary", "PlayerQueue snapshot updated: raw=" + upcoming.size()
+                        + " valid=" + valid + " knownDur=" + knownDur + " autoplay=" + autoplay
+                        + " delimiters=" + delimiters + " rev=" + revision);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static String currentTrackUri() {
@@ -675,6 +741,12 @@ public final class Api2Runtime {
         }
         boolean effectivelyPaused = snap.isPaused || !snap.isPlaying;
         long livePosMs = snap.livePositionMs(nowEpochMs);
+        List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> resolvedUpcoming =
+                com.lenerd46.spotifyplus.features.QueueSummaryCalculator.resolveUpcomingTracks(
+                        meta.currentUri(),
+                        meta.upcomingTracks(),
+                        fullQueueSnapshot
+                );
         return new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.Input(
                 meta.currentUri(),
                 meta.currentDurationMs(),
@@ -682,7 +754,7 @@ public final class Api2Runtime {
                 snap.playbackSpeed,
                 effectivelyPaused,
                 meta.repeatingTrack(),
-                meta.upcomingTracks(),
+                resolvedUpcoming,
                 sleepDurationLeftMs,
                 sleepTracksLeft,
                 nowEpochMs,
@@ -707,7 +779,10 @@ public final class Api2Runtime {
         String currentUri = "";
         long currentDurationMs = extractOptionalLong(state, "duration", 0L);
         boolean repeatingTrack = false;
-        List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcoming = new ArrayList<>();
+        boolean shufflingContext = false;
+        boolean repeatingContext = false;
+        String queueRevision = "";
+        List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcoming = List.of();
         try {
             Object track = unwrapOptionalValue(callOptionalMethod(state, "track"));
             if (track != null) {
@@ -722,47 +797,62 @@ public final class Api2Runtime {
             }
             Object options = unwrapOptionalValue(callOptionalMethod(state, "options"));
             if (options != null) {
-                Object rawRepeatTrack = unwrapOptionalValue(callOptionalMethod(options, "repeatingTrack"));
-                repeatingTrack = Boolean.TRUE.equals(rawRepeatTrack);
+                repeatingTrack = Boolean.TRUE.equals(unwrapOptionalValue(callOptionalMethod(options, "repeatingTrack")));
+                shufflingContext = Boolean.TRUE.equals(unwrapOptionalValue(callOptionalMethod(options, "shufflingContext")));
+                repeatingContext = Boolean.TRUE.equals(unwrapOptionalValue(callOptionalMethod(options, "repeatingContext")));
             }
-            Object rawNext = unwrapOptionalValue(callOptionalMethod(state, "nextTracks"));
-            if (rawNext instanceof Iterable<?> iterable) {
-                for (Object rawItem : iterable) {
-                    Object item = unwrapOptionalValue(rawItem);
-                    if (item == null) continue;
-                    Object itemUriObj = callOptionalMethod(item, "uri");
-                    String itemUri = itemUriObj != null ? String.valueOf(itemUriObj).trim() : "";
-                    Object itemProviderObj = unwrapOptionalValue(callOptionalMethod(item, "provider"));
-                    String provider = itemProviderObj != null ? String.valueOf(itemProviderObj).trim() : "";
-                    long itemDurationMs = 0L;
-                    Object itemMetaObj = callOptionalMethod(item, "metadata");
-                    if (itemMetaObj instanceof Map<?, ?> itemMeta) {
-                        itemDurationMs = com.lenerd46.spotifyplus.features.QueueSummaryCalculator.parseDurationMs(itemMeta.get("duration"));
-                        if (provider.isEmpty()) {
-                            Object metaProvider = itemMeta.get("provider");
-                            if (metaProvider != null) {
-                                provider = String.valueOf(metaProvider).trim();
-                            } else if ("true".equalsIgnoreCase(String.valueOf(itemMeta.get("is_autoplay")))) {
-                                provider = "autoplay";
-                            }
-                        }
-                    }
-                    if (itemDurationMs <= 0L) {
-                        itemDurationMs = extractOptionalLong(item, "duration", 0L);
-                    }
-                    upcoming.add(new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack(
-                            itemUri, provider, itemDurationMs
-                    ));
-                }
-            }
+            Object rawRev = unwrapOptionalValue(callOptionalMethod(state, "queueRevision"));
+            if (rawRev != null) queueRevision = String.valueOf(rawRev).trim();
+            upcoming = extractUpcomingTracks(unwrapOptionalValue(callOptionalMethod(state, "nextTracks")));
         } catch (Throwable ignored) {}
+        StringBuilder sig = new StringBuilder(currentUri)
+                .append('|').append(queueRevision)
+                .append('|').append(shufflingContext ? 'S' : '-')
+                .append(repeatingContext ? 'R' : '-');
+        for (var t : upcoming) {
+            sig.append('|').append(t.uri());
+        }
         return new QueueMetadataCache(
                 new WeakReference<>(state),
                 currentUri,
                 currentDurationMs,
                 repeatingTrack,
-                List.copyOf(upcoming)
+                sig.toString(),
+                upcoming
         );
+    }
+
+    private static List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> extractUpcomingTracks(Object rawNext) {
+        if (!(rawNext instanceof Iterable<?> iterable)) return List.of();
+        List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcoming = new ArrayList<>();
+        for (Object rawItem : iterable) {
+            Object item = unwrapOptionalValue(rawItem);
+            if (item == null) continue;
+            Object itemUriObj = callOptionalMethod(item, "uri");
+            String itemUri = itemUriObj != null ? String.valueOf(itemUriObj).trim() : "";
+            Object itemProviderObj = unwrapOptionalValue(callOptionalMethod(item, "provider"));
+            String provider = itemProviderObj != null ? String.valueOf(itemProviderObj).trim() : "";
+            long itemDurationMs = 0L;
+            Object itemMetaObj = callOptionalMethod(item, "metadata");
+            if (itemMetaObj instanceof Map<?, ?> itemMeta) {
+                itemDurationMs = com.lenerd46.spotifyplus.features.QueueSummaryCalculator.parseDurationMs(itemMeta.get("duration"));
+                if (provider.isEmpty()) {
+                    Object metaProvider = itemMeta.get("provider");
+                    if (metaProvider != null) {
+                        provider = String.valueOf(metaProvider).trim();
+                    } else if ("true".equalsIgnoreCase(String.valueOf(itemMeta.get("is_autoplay")))) {
+                        provider = "autoplay";
+                    }
+                }
+            }
+            if (itemDurationMs <= 0L) {
+                itemDurationMs = extractOptionalLong(item, "duration", 0L);
+            }
+            upcoming.add(new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack(
+                    itemUri, provider, itemDurationMs
+            ));
+        }
+        return List.copyOf(upcoming);
     }
 
     private static Object unwrapOptionalValue(Object raw) {

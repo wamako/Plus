@@ -35,6 +35,7 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
+          cache: 'gradle'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -184,6 +185,7 @@ jobs:
         with:
           java-version: '21'
           distribution: temurin
+          cache: 'gradle'
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1'
@@ -200,7 +202,16 @@ jobs:
         run: python3 tools/prepare_emulator_node.py
       - name: Build and verify the emulator-only x86_64 module
         run: |
-          bash ./gradlew -PspotifyplusNativeAbi=x86_64 assembleDebug assembleDebugAndroidTest --stacktrace
+          for attempt in 1 2; do
+            if bash ./gradlew -PspotifyplusNativeAbi=x86_64 assembleDebug assembleDebugAndroidTest --stacktrace; then
+              break
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            echo "Gradle x86_64 build attempt $attempt failed; retrying after 20s..."
+            sleep 20
+          done
           python3 tools/verify_module_apk.py app/build/outputs/apk/debug/app-debug.apk
           python3 tools/verify_api2_assets.py app/build/outputs/apk/debug/app-debug.apk --abi x86_64
       - name: Upload the explicitly labeled emulator module

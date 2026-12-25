@@ -10,6 +10,7 @@ import android.os.*;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
+import com.lenerd46.spotifyplus.R;
 import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.api2.Api2Runtime;
 import de.robv.android.xposed.*;
@@ -153,8 +154,13 @@ public final class CustomSleepTimer {
         return minutes % 60 == 0 ? (minutes / 60) + ((minutes == 60) ? " hour" : " hours") : minutes + " minutes";
     }
 
+    private static String text(int resId, String fallback) {
+        String value = References.getString(resId);
+        return (value != null && !value.isEmpty()) ? value : fallback;
+    }
+
     private static String trackPresetLabel(int tracks) {
-        return tracks == 1 ? "End of track (1)" : tracks + " tracks";
+        return tracks == 1 ? text(R.string.sleep_timer_tracks_end_of_track, "End of track (1)") : tracks + " tracks";
     }
 
     public static void show() {
@@ -211,34 +217,38 @@ public final class CustomSleepTimer {
             // Track-Count Sleep Timer ("Stop After N Songs")
             LinearLayout trackCard = SheetStyle.card(a);
             root.addView(trackCard);
-            TextView trackHeading = FeatureSheets.text(a, "Stop after N tracks", 17);
+            TextView trackHeading = FeatureSheets.text(a, text(R.string.sleep_timer_tracks_heading, "Stop after N tracks"), 17);
             SheetStyle.heading(trackHeading);
             SheetStyle.cardText(trackHeading);
             trackHeading.setPadding(0, 0, 0, gap);
             trackCard.addView(trackHeading);
 
-            repeatHint = FeatureSheets.text(a, "Repeat 1 is active — track count only advances when changing tracks.", 13);
+            repeatHint = FeatureSheets.text(a, text(R.string.sleep_timer_tracks_repeat_one_hint, "Repeat 1 is active — track count only advances when changing tracks."), 13);
             SheetStyle.warning(repeatHint);
             repeatHint.setPadding(0, 0, 0, gap);
             repeatHint.setVisibility(View.GONE);
             trackCard.addView(repeatHint);
 
+            // Full-width "End of track (1)" followed by a balanced 2x2 grid so preset pills stay single-line and uniform height.
+            LinearLayout presetRowEnd = FeatureSheets.column(a);
+            addTrackPresetButton(a, presetRowEnd, 1);
+            trackCard.addView(presetRowEnd);
+
             LinearLayout presetRowTop = new LayoutUi.AdaptiveRow(a, 240, LayoutUi.spacing(a).gapDp());
             presetRowTop.setPadding(0, 0, 0, gap);
-            addTrackPresetButton(a, presetRowTop, 1);
             addTrackPresetButton(a, presetRowTop, 2);
+            addTrackPresetButton(a, presetRowTop, 3);
             trackCard.addView(presetRowTop);
 
-            LinearLayout presetRowBottom = new LayoutUi.AdaptiveRow(a, 260, LayoutUi.spacing(a).gapDp());
+            LinearLayout presetRowBottom = new LayoutUi.AdaptiveRow(a, 240, LayoutUi.spacing(a).gapDp());
             presetRowBottom.setPadding(0, 0, 0, gap);
-            addTrackPresetButton(a, presetRowBottom, 3);
             addTrackPresetButton(a, presetRowBottom, 5);
             addTrackPresetButton(a, presetRowBottom, 10);
             trackCard.addView(presetRowBottom);
 
             trackInput = new EditText(a);
             SheetStyle.field(trackInput);
-            trackInput.setHint("Custom tracks (1–99)");
+            trackInput.setHint(text(R.string.sleep_timer_tracks_custom_hint, "Custom tracks (1–99)"));
             trackInput.setInputType(InputType.TYPE_CLASS_NUMBER);
             trackInput.setSingleLine(true);
             trackInput.setText(draft.trackCount);
@@ -247,7 +257,7 @@ public final class CustomSleepTimer {
             trackInputParams.bottomMargin = gap;
             trackCard.addView(trackInput, trackInputParams);
 
-            trackCard.addView(SheetStyle.primary(a, "Start track timer", () -> {
+            trackCard.addView(SheetStyle.primary(a, text(R.string.sleep_timer_tracks_start, "Start track timer"), () -> {
                 try {
                     int count = TrackCountSleepTimer.parseTrackCount(trackInput.getText().toString());
                     startTrackCount(count);
@@ -376,9 +386,18 @@ public final class CustomSleepTimer {
                     refreshStatus();
                 }
             });
+            btn.setSingleLine(true);
+            btn.setMaxLines(1);
+            btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
             btn.setTag(Integer.valueOf(count));
             trackPresetButtons.add(btn);
-            row.addView(btn, new LinearLayout.LayoutParams(0, -2, 1));
+            if (count == 1) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.bottomMargin = FeatureSheets.dp(a, LayoutUi.spacing(a).gapDp());
+                row.addView(btn, params);
+            } else {
+                row.addView(btn, new LinearLayout.LayoutParams(0, -2, 1));
+            }
         }
 
         void refreshStatus() {

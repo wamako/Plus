@@ -10,6 +10,8 @@ import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
 import com.lenerd46.spotifyplus.ArtworkSource;
+import com.lenerd46.spotifyplus.R;
+import com.lenerd46.spotifyplus.References;
 import com.lenerd46.spotifyplus.api2.Api2Runtime;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
@@ -88,10 +90,19 @@ public final class QueuePlaybackHistory {
         QueueSummaryCalculator.Summary summary=QueueSummaryCalculator.calculate(
                 Api2Runtime.readQueueSummaryInput(System.currentTimeMillis(),use24Hour)
         );
-        if(!summary.text().equals(lastSummaryText)){
-            lastSummaryText=summary.text();
-            summaryLabel.setText(summary.text());
-            summaryPill.setContentDescription(summary.contentDescription());
+        String displayText=summary.text();
+        String displayDesc=summary.contentDescription();
+        if(summary.isEmpty()){
+            String emptyLabel=References.getString(R.string.queue_summary_empty);
+            if(emptyLabel!=null&&!emptyLabel.isEmpty()){
+                displayText=displayText.replace("Queue empty",emptyLabel);
+                displayDesc=displayDesc.replace("Queue empty",emptyLabel);
+            }
+        }
+        if(!displayText.equals(lastSummaryText)){
+            lastSummaryText=displayText;
+            summaryLabel.setText(displayText);
+            summaryPill.setContentDescription(displayDesc);
         }
     }
     private void render(){

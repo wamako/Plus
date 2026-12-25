@@ -433,14 +433,9 @@ export function matchWatchlistReleases(watchlist, freshReleases) {
       continue;
     }
 
-    const listenbrainzUrl = sanitizeExternalUrl(rel.listenbrainzUrl || "");
-    const musicbrainzUrl = sanitizeExternalUrl(rel.musicbrainzUrl || "");
     matchedMap.set(dedupKey, {
       ...rel,
-      listenbrainzUrl,
-      musicbrainzUrl,
-      openUrl: listenbrainzUrl || musicbrainzUrl,
-      coverArtUrl: sanitizeExternalUrl(rel.coverArtUrl || ""),
+      openUrl: rel.listenbrainzUrl || rel.musicbrainzUrl,
       matchedArtist: matchEntry.artistName || rel.artistCreditName,
       matchedKey: matchEntry.key || "",
       matchConfidence,

@@ -68,6 +68,23 @@ const npBadgeStore = new NowPlayingBadgeStore(S.Platform.Storage);
 const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
 const overrideStore = new RecordingOverrideStore(S.Platform.Storage);
 const watchlistStore = new WatchlistStore(S.Platform.Storage);
+const openKnowledgeClients = new WeakMap<any, OpenKnowledgeClient>();
+function getOpenKnowledgeClient(reqFn: any): OpenKnowledgeClient {
+  if (typeof reqFn === "function") {
+    const existing = openKnowledgeClients.get(reqFn);
+    if (existing) return existing;
+    const created = new OpenKnowledgeClient({
+      request: reqFn,
+      storage: S.Platform.Storage,
+    });
+    openKnowledgeClients.set(reqFn, created);
+    return created;
+  }
+  return new OpenKnowledgeClient({
+    request: reqFn,
+    storage: S.Platform.Storage,
+  });
+}
 
 function copyText(text: string, label: string) {
   if (!text) return;
@@ -996,10 +1013,7 @@ export function Phase3Panel({
                   knowledgeTask.run(
                     async (job, progress) => {
                       const reqFn = client?.request || client?.musicbrainz?.request;
-                      const okClient = new OpenKnowledgeClient({
-                        request: reqFn,
-                        storage: S.Platform.Storage,
-                      });
+                      const okClient = getOpenKnowledgeClient(reqFn);
                       const initialTrack = effectiveTrack || targetTrack;
                       let trackObj = initialTrack;
                       const initialArtists = Array.isArray(trackObj?.artists) ? trackObj.artists : [];

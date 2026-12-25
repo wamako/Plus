@@ -51,6 +51,12 @@ import {
   redactGeniusErrorText,
 } from "./genius-meaning.mjs";
 import {
+  OpenKnowledgeClient,
+  WIKIPEDIA_ATTRIBUTION,
+} from "./open-knowledge.mjs";
+import { extractSpotifyArtistId } from "./musicbrainz.mjs";
+import { WatchlistStore } from "./release-watchlist.mjs";
+import {
   notifyPhase3Subscribers,
   subscribePhase3Updates,
   syncPhase3RuntimeTimers,
@@ -61,6 +67,7 @@ const smartSkipStore = new SmartSkipStore(S.Platform.Storage);
 const npBadgeStore = new NowPlayingBadgeStore(S.Platform.Storage);
 const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
 const overrideStore = new RecordingOverrideStore(S.Platform.Storage);
+const watchlistStore = new WatchlistStore(S.Platform.Storage);
 
 function copyText(text: string, label: string) {
   if (!text) return;
@@ -140,11 +147,13 @@ export function Phase3Panel({
   const [overrideMessage, setOverrideMessage] = useState("");
   const [geniusResult, setGeniusResult] = useState<any>(null);
   const [geniusManualInput, setGeniusManualInput] = useState("");
+  const [knowledgeResult, setKnowledgeResult] = useState<any>(null);
 
   const variantTask = useTask();
   const linksTask = useTask();
   const mbTask = useTask();
   const geniusTask = useTask();
+  const knowledgeTask = useTask();
 
   useEffect(
     () =>
@@ -178,6 +187,7 @@ export function Phase3Panel({
     linksTask.cancel();
     mbTask.cancel();
     geniusTask.cancel();
+    knowledgeTask.cancel();
     setVariantResult(null);
     setFullIdentity(null);
     setMbIsrcResult(null);
@@ -186,6 +196,7 @@ export function Phase3Panel({
     setOverrideNoteInput("");
     setGeniusResult(null);
     setGeniusManualInput("");
+    setKnowledgeResult(null);
     setUniversalLinks((prev) => (prev && prev.trackUri === targetUri ? prev : null));
   }, [targetUri]);
 
@@ -225,6 +236,18 @@ export function Phase3Panel({
   );
   const bannedList = Object.entries(skipState.bannedArtists || {});
   const targetArtists = effectiveTrack ? extractTrackArtists(effectiveTrack) : [];
+  const primaryArtistObj = Array.isArray(effectiveTrack?.artists)
+    ? effectiveTrack.artists.find((a: any) => a?.name?.trim())
+    : null;
+  const primaryArtistName = String(primaryArtistObj?.name || targetArtists[0] || "").trim();
+  const primarySpotifyArtistId = extractSpotifyArtistId(primaryArtistObj?.uri || "");
+  const isArtistWatched = Boolean(
+    (primarySpotifyArtistId || primaryArtistName) &&
+      watchlistStore.has({
+        spotifyArtistId: primarySpotifyArtistId,
+        artistName: primaryArtistName,
+      }),
+  );
   const cleanTrackUrl = isTrackTarget ? spotifyTrackUrl(targetUri) : "";
   const geniusFallbackUrl =
     (geniusResult && geniusResult.trackUri === targetUri && (geniusResult.song?.url || geniusResult.fallbackUrl)) ||
@@ -952,6 +975,303 @@ export function Phase3Panel({
       ) : (
         <Label muted>Select or play a track to copy clean links, inspect ISRC variants, or manage overrides.</Label>
       )}
+
+      <Collapsible
+        title="Open Knowledge (Opt-in)"
+        summary="MusicBrainz · Wikidata · Wikipedia"
+        defaultOpen={false}
+      >
+        <Label muted>
+          Sends requests to MusicBrainz, Wikidata, and Wikipedia only when you press Load below.
+        </Label>
+        {isTrackTarget && targetTrack ? (
+          <View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+              <Button
+                title="Load Lineage & Lore"
+                disabled={knowledgeTask.busy}
+                onPress={() => {
+                  const reqUri = targetUri;
+                  const reqRev = targetRevRef.current;
+                  knowledgeTask.run(
+                    async (job, progress) => {
+                      const reqFn = client?.request || client?.musicbrainz?.request;
+                      const okClient = new OpenKnowledgeClient({
+                        request: reqFn,
+                        storage: S.Platform.Storage,
+                      });
+                      const trackObj = effectiveTrack || targetTrack;
+                      let recordingMbid = effectiveLinks.musicbrainzOverride?.mbid || "";
+                      let lineageStatus = "";
+                      let lineage: any = null;
+                      let resolvedArtistMbid = "";
+
+                      if (!recordingMbid && mbIsrcResult?.trackUri === reqUri) {
+                        if (mbIsrcResult.outcome === "safe_match" && mbIsrcResult.choices?.[0]?.mbid) {
+                          recordingMbid = mbIsrcResult.choices[0].mbid;
+                        } else if (mbIsrcResult.outcome === "choices_shown") {
+                          lineageStatus = "ambiguous";
+                        } else if (mbIsrcResult.outcome === "no_match") {
+                          lineageStatus = "not_found";
+                        }
+                      }
+
+                      if (!recordingMbid && !lineageStatus && sourceVariant?.isrc && client?.musicbrainz) {
+                        progress("Checking MusicBrainz ISRC match…");
+                        try {
+                          const isrcRes = await lookupMusicBrainzByIsrc(trackObj, client.musicbrainz, job);
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          if (isrcRes.outcome === "safe_match" && isrcRes.choices?.[0]?.mbid) {
+                            recordingMbid = isrcRes.choices[0].mbid;
+                          } else if (isrcRes.outcome === "choices_shown") {
+                            lineageStatus = "ambiguous";
+                          } else {
+                            lineageStatus = "not_found";
+                          }
+                        } catch (err: any) {
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          lineageStatus = Number(err?.status) === 429 ? "rate_limited" : "not_found";
+                        }
+                      }
+
+                      if (recordingMbid && client?.musicbrainz?.recordingRelationships) {
+                        progress("Loading MusicBrainz relationships…");
+                        try {
+                          lineage = await client.musicbrainz.recordingRelationships(recordingMbid, job);
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          lineageStatus = lineage?.found ? "ok" : (lineage?.reason || "not_found");
+                        } catch (err: any) {
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          lineageStatus = Number(err?.status) === 429 ? "rate_limited" : "error";
+                        }
+                      } else if (!lineageStatus) {
+                        lineageStatus = "not_found";
+                      }
+
+                      if (primarySpotifyArtistId && client?.musicbrainz?.resolveArtistMbidBySpotifyId) {
+                        const artistMatch = await client.musicbrainz
+                          .resolveArtistMbidBySpotifyId(primarySpotifyArtistId, primaryArtistName, job)
+                          .catch(() => null);
+                        if (artistMatch?.found && artistMatch.mbid) {
+                          resolvedArtistMbid = artistMatch.mbid;
+                        }
+                      }
+
+                      if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                      progress("Loading Wikidata-verified Wikipedia summary…");
+                      let artistLore: any = null;
+                      try {
+                        artistLore = await okClient.lookupArtistLore(
+                          {
+                            artistName: primaryArtistName,
+                            spotifyArtistId: primarySpotifyArtistId,
+                            mbid: resolvedArtistMbid,
+                          },
+                          job,
+                        );
+                      } catch {
+                        artistLore = { found: false, reason: "error", attribution: WIKIPEDIA_ATTRIBUTION };
+                      }
+                      if (job.cancelled || artistLore?.reason === "cancelled") {
+                        return { trackUri: reqUri, cancelled: true };
+                      }
+
+                      const rawAlbumUri =
+                        (trackObj as any)?.albumUri ||
+                        (typeof (trackObj as any)?.album === "object" ? (trackObj as any)?.album?.uri : "");
+                      let albumLore: any = null;
+                      if (rawAlbumUri) {
+                        try {
+                          albumLore = await okClient.lookupAlbumLore(
+                            {
+                              albumTitle: typeof trackObj?.album === "string" ? trackObj.album : "",
+                              artistName: primaryArtistName,
+                              spotifyAlbumId: rawAlbumUri,
+                            },
+                            job,
+                          );
+                        } catch {
+                          albumLore = { found: false, reason: "error", attribution: WIKIPEDIA_ATTRIBUTION };
+                        }
+                        if (job.cancelled || albumLore?.reason === "cancelled") {
+                          return { trackUri: reqUri, cancelled: true };
+                        }
+                      }
+
+                      return {
+                        trackUri: reqUri,
+                        cancelled: false,
+                        recordingMbid,
+                        resolvedArtistMbid,
+                        lineageStatus,
+                        lineage,
+                        artistLore,
+                        albumLore,
+                      };
+                    },
+                    (res) => {
+                      if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                      setKnowledgeResult(res);
+                    },
+                    { deliverCancelled: true },
+                  );
+                }}
+              />
+              {primaryArtistName ? (
+                <Button
+                  title={isArtistWatched ? `Watching ${primaryArtistName} ✓` : `Watch Artist`}
+                  active={isArtistWatched}
+                  onPress={() => {
+                    try {
+                      if (isArtistWatched) {
+                        watchlistStore.remove({
+                          spotifyArtistId: primarySpotifyArtistId,
+                          artistName: primaryArtistName,
+                        });
+                        S.toast(`Removed ${primaryArtistName} from watchlist`);
+                      } else {
+                        watchlistStore.add({
+                          artistName: primaryArtistName,
+                          spotifyArtistId: primarySpotifyArtistId,
+                        });
+                        S.toast(`Added ${primaryArtistName} to watchlist`);
+                      }
+                      setTick((n) => n + 1);
+                    } catch (err: any) {
+                      S.toast(err?.message || "Could not update watchlist");
+                    }
+                  }}
+                />
+              ) : null}
+            </View>
+            <Status task={knowledgeTask} />
+
+            {knowledgeResult && knowledgeResult.trackUri === targetUri ? (
+              <View style={{ padding: 10, backgroundColor: palette.card, borderRadius: 10, marginTop: 6 }}>
+                {knowledgeResult.cancelled ? (
+                  <Label muted>Lookup cancelled.</Label>
+                ) : (
+                  <View>
+                    <Label>MusicBrainz Lineage &amp; Art</Label>
+                    {knowledgeResult.lineageStatus === "ok" && knowledgeResult.lineage ? (
+                      <View style={{ marginBottom: 6 }}>
+                        {([
+                          ["samples", "Samples"],
+                          ["sampledBy", "Sampled by"],
+                          ["covers", "Covers"],
+                          ["coveredBy", "Covered by"],
+                          ["remixes", "Remixes"],
+                          ["remixedBy", "Remixed by"],
+                        ] as const).map(([bucket, heading]) => {
+                          const items = knowledgeResult.lineage[bucket];
+                          if (!Array.isArray(items) || !items.length) return null;
+                          return (
+                            <View key={bucket} style={{ marginBottom: 4 }}>
+                              <Label muted>{heading} ({items.length}):</Label>
+                              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                                {items.slice(0, 6).map((rel: any) => (
+                                  <Button
+                                    key={`${bucket}:${rel.mbid}`}
+                                    title={rel.title || rel.mbid}
+                                    onPress={() => openExternalSafe(rel.url)}
+                                  />
+                                ))}
+                              </View>
+                            </View>
+                          );
+                        })}
+                        {!knowledgeResult.lineage.samples?.length &&
+                        !knowledgeResult.lineage.sampledBy?.length &&
+                        !knowledgeResult.lineage.covers?.length &&
+                        !knowledgeResult.lineage.coveredBy?.length &&
+                        !knowledgeResult.lineage.remixes?.length &&
+                        !knowledgeResult.lineage.remixedBy?.length ? (
+                          <Label muted>No sample, cover, or remix links listed for this recording.</Label>
+                        ) : null}
+                        {knowledgeResult.lineage.releaseArt ? (
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                            <Button
+                              title="Front Art (1200px)"
+                              onPress={() => openExternalSafe(knowledgeResult.lineage.releaseArt.front1200)}
+                            />
+                            <Button
+                              title="Back Art (1200px)"
+                              onPress={() => openExternalSafe(knowledgeResult.lineage.releaseArt.back1200)}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <Label muted>
+                        {knowledgeResult.lineageStatus === "ambiguous"
+                          ? "Multiple MusicBrainz recordings matched — pin one above first."
+                          : knowledgeResult.lineageStatus === "rate_limited"
+                            ? "MusicBrainz rate limited — wait before retrying."
+                            : knowledgeResult.lineageStatus === "error"
+                              ? "Could not load MusicBrainz relationships."
+                              : "No verified MusicBrainz recording match found."}
+                      </Label>
+                    )}
+
+                    <Label>Wikipedia Lore</Label>
+                    {knowledgeResult.artistLore?.found ? (
+                      <View style={{ marginBottom: 6 }}>
+                        <Label>{knowledgeResult.artistLore.title}</Label>
+                        {knowledgeResult.artistLore.extract ? (
+                          <Label muted>{knowledgeResult.artistLore.extract}</Label>
+                        ) : null}
+                        <Button
+                          title="Open Wikipedia Article"
+                          onPress={() => openExternalSafe(knowledgeResult.artistLore.wikipediaUrl)}
+                        />
+                        <Label muted>{knowledgeResult.artistLore.attribution || WIKIPEDIA_ATTRIBUTION}</Label>
+                      </View>
+                    ) : (
+                      <Label muted>
+                        Artist lore:{" "}
+                        {knowledgeResult.artistLore?.reason === "rate_limited"
+                          ? "Rate limited — wait before retrying."
+                          : knowledgeResult.artistLore?.reason === "ambiguous"
+                            ? "Ambiguous Wikidata match — skipped."
+                            : knowledgeResult.artistLore?.reason === "error"
+                              ? "Lookup failed."
+                              : "No verified Wikidata/Wikipedia match."}
+                      </Label>
+                    )}
+
+                    {knowledgeResult.albumLore ? (
+                      knowledgeResult.albumLore.found ? (
+                        <View style={{ marginTop: 4 }}>
+                          <Label>{knowledgeResult.albumLore.title} (Album)</Label>
+                          {knowledgeResult.albumLore.extract ? (
+                            <Label muted>{knowledgeResult.albumLore.extract}</Label>
+                          ) : null}
+                          <Button
+                            title="Open Album Article"
+                            onPress={() => openExternalSafe(knowledgeResult.albumLore.wikipediaUrl)}
+                          />
+                          <Label muted>{knowledgeResult.albumLore.attribution || WIKIPEDIA_ATTRIBUTION}</Label>
+                        </View>
+                      ) : (
+                        <Label muted>
+                          Album lore:{" "}
+                          {knowledgeResult.albumLore.reason === "rate_limited"
+                            ? "Rate limited — wait before retrying."
+                            : knowledgeResult.albumLore.reason === "ambiguous"
+                              ? "Ambiguous match — skipped."
+                              : "No verified album match."}
+                        </Label>
+                      )
+                    ) : null}
+                  </View>
+                )}
+              </View>
+            ) : null}
+          </View>
+        ) : (
+          <Label muted>Select or play a track to load MusicBrainz lineage, cover art links, and Wikipedia lore.</Label>
+        )}
+      </Collapsible>
 
       <Collapsible
         title="Song Meaning & Community Annotations"

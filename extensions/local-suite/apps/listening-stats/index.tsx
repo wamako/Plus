@@ -6,6 +6,13 @@ import { normalizeTrack, csv } from "../../shared/model.mjs";
 import { ListeningTracker, aggregate, playsCsv } from "../../shared/stats.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import { LOCAL_COLLECTION_LABELS, projectDiscoveryView } from "../../shared/local-discovery.mjs";
+import { Cache } from "../../shared/net.mjs";
+import { sanitizeExternalUrl } from "../../shared/links-media.mjs";
+import {
+  WatchlistStore,
+  fetchFreshReleases,
+  matchWatchlistReleases,
+} from "../../shared/release-watchlist.mjs";
 import {
   Page,
   Label,
@@ -23,6 +30,8 @@ import {
 const client = new DataClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage);
 const statsBridge = new StatsBridge(S.Platform.Storage);
+const watchlistStore = new WatchlistStore(S.Platform.Storage);
+const freshReleasesCache = new Cache(S.Platform.Storage, "release-watchlist-cache-v1", 20);
 const tracker = new ListeningTracker(
   S.Platform.Storage.get("listening-history-v1") || {},
 );
@@ -98,6 +107,16 @@ function App() {
     return () => clearInterval(id);
   }, []);
   const [ratingTick, setRatingTick] = useState(0);
+  const [watchTick, setWatchTick] = useState(0);
+  const [watchArtistInput, setWatchArtistInput] = useState("");
+  const [freshReleases, setFreshReleases] = useState<any[] | null>(null);
+  const [freshMeta, setFreshMeta] = useState<{ fromCache: boolean; fetchedAt: number } | null>(null);
+  const watchlistTask = useTask();
+  const watchedArtists = useMemo(() => watchlistStore.list(), [watchTick]);
+  const matchedReleases = useMemo(
+    () => (freshReleases ? matchWatchlistReleases(watchedArtists, freshReleases) : []),
+    [watchedArtists, freshReleases],
+  );
   const stats = useMemo(
     () =>
       aggregate(tracker.data.events, {
@@ -413,6 +432,123 @@ function App() {
         Exports use the Android clipboard. Local exports contain all retained
         sessions; remote exports contain the displayed top 50.
       </Label>
+      <Label large>Release Watchlist</Label>
+      <Label muted>
+        Queries ListenBrainz (api.listenbrainz.org) only when you press Refresh
+        Fresh Releases below. No background polling.
+      </Label>
+      <Field
+        label="Artist name to watch"
+        value={watchArtistInput}
+        onChange={setWatchArtistInput}
+      />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Add Artist"
+          onPress={() => {
+            try {
+              const added = watchlistStore.add({ artistName: watchArtistInput });
+              setWatchArtistInput("");
+              setWatchTick((n) => n + 1);
+              watchlistTask.setStatus(`Watching "${added.artistName}".`);
+            } catch (e) {
+              watchlistTask.setStatus(e instanceof Error ? e.message : "Could not add artist.");
+            }
+          }}
+        />
+        <Button
+          title="Refresh Fresh Releases"
+          disabled={watchlistTask.busy}
+          onPress={() =>
+            watchlistTask.run(
+              async (job, progress) => {
+                progress("Fetching ListenBrainz fresh releases…");
+                return fetchFreshReleases({ days: 14 }, client.request, freshReleasesCache, job);
+              },
+              (res) => {
+                setFreshReleases(res.releases || []);
+                setFreshMeta({ fromCache: Boolean(res.fromCache), fetchedAt: Number(res.fetchedAt) || Date.now() });
+              },
+            )
+          }
+        />
+        {watchedArtists.length ? (
+          <Button
+            title="Clear Watchlist"
+            onPress={() => {
+              watchlistStore.clear();
+              setWatchTick((n) => n + 1);
+              watchlistTask.setStatus("Watchlist cleared.");
+            }}
+          />
+        ) : null}
+      </View>
+      <Status task={watchlistTask} />
+      {watchedArtists.length ? (
+        <View style={{ marginBottom: 8 }}>
+          <Label muted>Watched artists ({watchedArtists.length}/100):</Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {watchedArtists.map((entry) => (
+              <Button
+                key={entry.key}
+                title={`✕ ${entry.artistName}`}
+                onPress={() => {
+                  watchlistStore.remove(entry.key);
+                  setWatchTick((n) => n + 1);
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      ) : (
+        <Label muted>No watched artists yet. Add one here or in Open Knowledge.</Label>
+      )}
+      {freshReleases ? (
+        <View style={{ marginBottom: 8 }}>
+          <Label muted>
+            Matched releases ({matchedReleases.length})
+            {freshMeta?.fromCache ? " · Cached (6h)" : " · Live"}
+          </Label>
+          {matchedReleases.length ? (
+            matchedReleases.slice(0, 30).map((rel, i) => {
+              const safeUrl = sanitizeExternalUrl(rel.openUrl || rel.listenbrainzUrl || rel.musicbrainzUrl || "");
+              return (
+                <View
+                  key={`${rel.releaseGroupMbid || rel.releaseMbid || rel.releaseName}:${i}`}
+                  style={{
+                    padding: 10,
+                    marginBottom: 6,
+                    backgroundColor: palette.card,
+                    borderRadius: 10,
+                  }}
+                >
+                  <Label>{rel.releaseName}</Label>
+                  <Label muted>
+                    {rel.artistCreditName}
+                    {rel.releaseDate ? ` · ${rel.releaseDate}` : ""}
+                    {rel.releaseGroupPrimaryType ? ` · ${rel.releaseGroupPrimaryType}` : ""}
+                    {` · ${rel.matchConfidence === "mbid" ? "MBID verified" : "Exact name"}`}
+                  </Label>
+                  {safeUrl ? (
+                    <Button
+                      title="Open Release"
+                      onPress={() => {
+                        try {
+                          S.Navigation.openExternal(safeUrl);
+                        } catch {
+                          watchlistTask.setStatus("Could not open release link.");
+                        }
+                      }}
+                    />
+                  ) : null}
+                </View>
+              );
+            })
+          ) : (
+            <Label muted>No recent releases matched your watched artists.</Label>
+          )}
+        </View>
+      ) : null}
     </Page>
   );
 }

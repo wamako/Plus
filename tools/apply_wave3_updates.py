@@ -392,6 +392,7 @@ def apply(assets: Path) -> None:
             loader.write_text(text.replace(original, guard, 1), encoding="utf-8")
     patch_word_timing_api(assets / "nodejs" / "loader" / "script-api.js")
     patch_lyrics_provider_api(assets / "nodejs" / "loader")
+    patch_scrollview_vertical_container(assets / "nodejs" / "ui" / "components.js")
     bundle_js = assets / "api2-extensions" / "beautiful-lyrics" / "index.js"
     if bundle_js.is_file():
         patch_beautiful_lyrics_bundle(bundle_js)
@@ -405,6 +406,8 @@ def apply(assets: Path) -> None:
         patch_local_wav_help_labels(bundle_js)
         patch_lyrics_sheet_backing(bundle_js)
         patch_lyrics_genius_long_press(bundle_js)
+        patch_static_lyrics_scroll_container(bundle_js)
+        patch_lyrics_sheet_stable_styles(bundle_js)
 
 
 def patch_lyrics_sheet_backing(bundle: Path) -> None:
@@ -1026,3 +1029,91 @@ def patch_lyrics_genius_long_press(bundle: Path) -> None:
               } }, `${track?.id}:${generationLyrics?.GenerationId ?? "provider"}`)""",
     )
     bundle.write_text(text, encoding="utf-8")
+
+
+def patch_scrollview_vertical_container(components_js: Path) -> bool:
+    """Wrap vertical ScrollView children in a single column View so YogaScrollContainer stacks them instead of overlapping at y=0."""
+    if not components_js.is_file():
+        return False
+    text = components_js.read_text(encoding="utf-8")
+    patched = (
+        '    const contentStyle = horizontal ? [{ flexDirection: "row" }, contentContainerStyle] : [{ flexDirection: "column", width: "100%" }, contentContainerStyle];\n'
+        '    const content = react_1.default.createElement(exports.View, { style: contentStyle }, children);'
+    )
+    if patched in text:
+        return False
+    original = (
+        '    const contentStyle = horizontal ? [{ flexDirection: "row" }, contentContainerStyle] : contentContainerStyle;\n'
+        '    const content = contentStyle ? react_1.default.createElement(exports.View, { style: contentStyle }, children) : children;'
+    )
+    if original not in text:
+        raise ValueError(f"ScrollView container anchor missing in {components_js}")
+    components_js.write_text(text.replace(original, patched, 1), encoding="utf-8")
+    return True
+
+
+def patch_static_lyrics_scroll_container(bundle: Path) -> bool:
+    """Give StaticLyrics ScrollView an explicit column contentContainerStyle so unsynced lines never stack at (0, 0)."""
+    text = bundle.read_text(encoding="utf-8")
+    marker = 'contentContainerStyle: {\n    width: "100%",\n    flexDirection: "column"\n  }, onScroll: (event) => {'
+    if marker in text:
+        return False
+    static_idx = text.index("var StaticLyrics = (")
+    anchor = (
+        '  }, animatedProps: mask, onPress: onRevealControls, children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(import_react18.ScrollView, { style: {\n'
+        '    flex: 1\n'
+        '  }, onScroll: (event) => {'
+    )
+    replacement = (
+        '  }, animatedProps: mask, onPress: onRevealControls, children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)(import_react18.ScrollView, { style: {\n'
+        '    flex: 1\n'
+        '  }, contentContainerStyle: {\n'
+        '    width: "100%",\n'
+        '    flexDirection: "column"\n'
+        '  }, onScroll: (event) => {'
+    )
+    if anchor not in text[static_idx:]:
+        raise ValueError("StaticLyrics ScrollView anchor missing")
+    bundle.write_text(text[:static_idx] + text[static_idx:].replace(anchor, replacement, 1), encoding="utf-8")
+    return True
+
+
+def patch_lyrics_sheet_stable_styles(bundle: Path) -> bool:
+    """Memoize LyricsSheet worklet style/prop updaters so viewport re-renders do not tear down active translateY animations."""
+    text = bundle.read_text(encoding="utf-8")
+    sheet = text.index("function LyricsSheet(")
+    tail = text[sheet:]
+    if "const sheetStyle = (0, import_Animated10.useAnimatedStyle)((0, import_react31.useCallback)(" in tail:
+        return False
+    replacements = [
+        (
+            "  const rootProps = (0, import_Animated10.useAnimatedProps)((() => {",
+            "  const rootProps = (0, import_Animated10.useAnimatedProps)((0, import_react31.useCallback)((() => {",
+        ),
+        (
+            "    return _spotifyPlusWorklet8;\n  })());",
+            "    return _spotifyPlusWorklet8;\n  })(), [headerHeight]));",
+        ),
+        (
+            "  const sheetStyle = (0, import_Animated10.useAnimatedStyle)((() => {",
+            "  const sheetStyle = (0, import_Animated10.useAnimatedStyle)((0, import_react31.useCallback)((() => {",
+        ),
+        (
+            "    return _spotifyPlusWorklet9;\n  })());",
+            "    return _spotifyPlusWorklet9;\n  })(), [offset]));",
+        ),
+        (
+            "  const shadeStyle = (0, import_Animated10.useAnimatedStyle)((() => {",
+            "  const shadeStyle = (0, import_Animated10.useAnimatedStyle)((0, import_react31.useCallback)((() => {",
+        ),
+        (
+            "    return _spotifyPlusWorklet0;\n  })());",
+            "    return _spotifyPlusWorklet0;\n  })(), [height, offset]));",
+        ),
+    ]
+    for old, new in replacements:
+        if old not in tail:
+            raise ValueError(f"LyricsSheet animated style anchor missing: {old[:80]}")
+        tail = tail.replace(old, new, 1)
+    bundle.write_text(text[:sheet] + tail, encoding="utf-8")
+    return True

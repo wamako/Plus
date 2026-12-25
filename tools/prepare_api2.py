@@ -173,6 +173,38 @@ def patch_native_api_dispatch(bridge_path):
     bridge_path.write_text(text, encoding='utf-8')
 
 
+def patch_worklet_property_canonicalization(host_path):
+    """Normalize worklet transform/opacity aliases so updateProps cannot clobber active worklet styles."""
+    text = host_path.read_text(encoding='utf-8')
+    helper = '''    private static String canonicalWorkletProperty(String property) {
+        if (property == null) return null;
+        switch (property) {
+            case "opacity": return "alpha";
+            case "translateX": return "translationX";
+            case "translateY": return "translationY";
+            case "translateZ": return "translationZ";
+            case "rotate": return "rotation";
+            case "rotateX": return "rotationX";
+            case "rotateY": return "rotationY";
+            default: return property;
+        }
+    }
+
+'''
+    if 'canonicalWorkletProperty(' not in text:
+        anchor = '    public boolean applyWorkletProperty(int nodeId, String property, Object value) {\n'
+        if anchor not in text:
+            raise RuntimeError(f'Pinned source shape changed: {host_path.name}: applyWorkletProperty')
+        text = text.replace(anchor, helper + anchor, 1)
+    call_anchor = '        if (node == null || node.view == null || property == null || property.isEmpty()) return false;\n'
+    call_replacement = call_anchor + '        property = canonicalWorkletProperty(property);\n'
+    if 'property = canonicalWorkletProperty(property);' not in text:
+        if call_anchor not in text:
+            raise RuntimeError(f'Pinned source shape changed: {host_path.name}: applyWorkletProperty guard')
+        text = text.replace(call_anchor, call_replacement, 1)
+    host_path.write_text(text, encoding='utf-8')
+
+
 def run(command, directory): subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], cwd=directory, check=True)
 
 def remove_sdk_link(path):
@@ -285,6 +317,7 @@ def main():
         ('UiSurfaceHost.java', 'applyPadding(view, props);', 'props'),
     ]:
         replace(scripting/renderer, anchor, anchor + '\n        if (' + props + '.has("tag")) com.lenerd46.spotifyplus.features.ExtensionStyle.apply(view, ' + props + '.optString("tag", ""));')
+    patch_worklet_property_canonicalization(scripting/'ScriptViewHost.java')
     dispatcher=generated/'com/lenerd/spotifyplus/module/scripting/NativeEventDispatcher.java'
     replace(dispatcher, 'import java.util.concurrent.Executor;\n', 'import java.util.ArrayDeque;\nimport java.util.concurrent.Executor;\n')
     replace(dispatcher, '    private final BiConsumer<String, String> sink;\n', '''    private final BiConsumer<String, String> sink;

@@ -57,6 +57,15 @@ import {
 import { extractSpotifyArtistId } from "./musicbrainz.mjs";
 import { WatchlistStore } from "./release-watchlist.mjs";
 import {
+  AudioFeaturesCache,
+  RECCOBEATS_DISCLOSURE,
+  extractSpotifyTrackId,
+  fetchAudioFeaturesBatch,
+  formatAudioFeatureSummary,
+  matchHarmonicTracks,
+} from "./audio-features.mjs";
+import { makeHttp } from "./net.mjs";
+import {
   notifyPhase3Subscribers,
   subscribePhase3Updates,
   syncPhase3RuntimeTimers,
@@ -165,12 +174,16 @@ export function Phase3Panel({
   const [geniusResult, setGeniusResult] = useState<any>(null);
   const [geniusManualInput, setGeniusManualInput] = useState("");
   const [knowledgeResult, setKnowledgeResult] = useState<any>(null);
+  const [audioFeaturesResult, setAudioFeaturesResult] = useState<any>(null);
+  const [harmonicMatches, setHarmonicMatches] = useState<any[]>([]);
+  const [harmonicMessage, setHarmonicMessage] = useState("");
 
   const variantTask = useTask();
   const linksTask = useTask();
   const mbTask = useTask();
   const geniusTask = useTask();
   const knowledgeTask = useTask();
+  const harmonicTask = useTask();
 
   useEffect(
     () =>
@@ -205,6 +218,7 @@ export function Phase3Panel({
     mbTask.cancel();
     geniusTask.cancel();
     knowledgeTask.cancel();
+    harmonicTask.cancel();
     setVariantResult(null);
     setFullIdentity(null);
     setMbIsrcResult(null);
@@ -214,6 +228,9 @@ export function Phase3Panel({
     setGeniusResult(null);
     setGeniusManualInput("");
     setKnowledgeResult(null);
+    setAudioFeaturesResult(null);
+    setHarmonicMatches([]);
+    setHarmonicMessage("");
     setUniversalLinks((prev) => (prev && prev.trackUri === targetUri ? prev : null));
   }, [targetUri]);
 
@@ -992,6 +1009,212 @@ export function Phase3Panel({
       ) : (
         <Label muted>Select or play a track to copy clean links, inspect ISRC variants, or manage overrides.</Label>
       )}
+
+      <Collapsible
+        title="DJ / Harmonic Info (Opt-in)"
+        summary="ReccoBeats · BPM & Camelot"
+        defaultOpen={false}
+      >
+        <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
+        {isTrackTarget && targetTrack ? (
+          <View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
+              <Button
+                title="Fetch BPM & Key"
+                disabled={harmonicTask.busy || !isTrackTarget}
+                onPress={() => {
+                  const reqUri = targetUri;
+                  const reqRev = targetRevRef.current;
+                  setHarmonicMatches([]);
+                  setHarmonicMessage("");
+                  harmonicTask.run(
+                    async (job, progress) => {
+                      const trackObj = effectiveTrack || targetTrack;
+                      const trackId = extractSpotifyTrackId(trackObj);
+                      if (!trackId) {
+                        return { trackUri: reqUri, features: null, message: "No valid 22-character Spotify track ID." };
+                      }
+                      const reqFn = client?.request || client?.musicbrainz?.request || makeHttp();
+                      const res = await fetchAudioFeaturesBatch([trackObj], {
+                        request: reqFn,
+                        storage: S.Platform.Storage,
+                        job,
+                        progress,
+                      });
+                      const features = res.features[trackId] || null;
+                      let message = "";
+                      if (res.cancelled) {
+                        message = "Audio features lookup cancelled.";
+                      } else if (res.rateLimited) {
+                        const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                        message = `ReccoBeats rate limit reached. Retry in ${waitSec}s.`;
+                      } else if (!features) {
+                        message = "No audio features returned by ReccoBeats for this track.";
+                      } else if (res.cachedCount > 0) {
+                        message = "Loaded from local cache (@suite/audio-features-v1).";
+                      }
+                      return { trackUri: reqUri, features, message };
+                    },
+                    (res) => {
+                      if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                      setAudioFeaturesResult(res);
+                    },
+                    { deliverCancelled: true },
+                  );
+                }}
+              />
+              <Button
+                title="Queue Compatible Tracks"
+                disabled={
+                  harmonicTask.busy ||
+                  !(
+                    audioFeaturesResult &&
+                    audioFeaturesResult.trackUri === targetUri &&
+                    audioFeaturesResult.features &&
+                    (audioFeaturesResult.features.camelot || audioFeaturesResult.features.tempo != null)
+                  )
+                }
+                onPress={() => {
+                  const reqUri = targetUri;
+                  const reqRev = targetRevRef.current;
+                  const seedFeatures = audioFeaturesResult?.features;
+                  if (!seedFeatures) return;
+                  harmonicTask.run(
+                    async (job, progress) => {
+                      progress("Matching cached library tracks…");
+                      const featureCache = new AudioFeaturesCache(S.Platform.Storage);
+                      const seenUris = new Set<string>();
+                      const cachedCandidates: Array<{ track: any; features: any }> = [];
+                      let libraryCount = 0;
+
+                      const addCandidate = (t: any) => {
+                        if (!t?.uri || seenUris.has(t.uri)) return;
+                        seenUris.add(t.uri);
+                        libraryCount += 1;
+                        const id = extractSpotifyTrackId(t);
+                        if (!id) return;
+                        const feat = featureCache.get(id);
+                        if (feat) cachedCandidates.push({ track: t, features: feat });
+                      };
+
+                      try {
+                        if (typeof client?.likedSnapshots?.readSlots === "function") {
+                          const slots = await client.likedSnapshots.readSlots();
+                          if (job.cancelled) return { matches: [], message: "Cancelled." };
+                          if (Array.isArray(slots)) {
+                            for (const slot of slots) {
+                              for (const t of Array.isArray(slot?.tracks) ? slot.tracks : []) {
+                                addCandidate(t);
+                              }
+                            }
+                          }
+                        }
+                      } catch {
+                        // Ignore unreadable snapshot slots.
+                      }
+
+                      try {
+                        const rawPl = S.Platform.Storage?.get?.("@suite/playlist-index-v1");
+                        if (Array.isArray(rawPl?.playlists)) {
+                          for (const pl of rawPl.playlists) {
+                            for (const t of Array.isArray(pl?.tracks) ? pl.tracks : []) {
+                              addCandidate(t);
+                            }
+                          }
+                        }
+                      } catch {
+                        // Ignore missing playlist index cache.
+                      }
+
+                      const seedId = extractSpotifyTrackId(effectiveTrack || targetTrack) || "";
+                      const matches = matchHarmonicTracks(
+                        { uri: reqUri, id: seedId, features: seedFeatures },
+                        cachedCandidates,
+                        { bpmTolerancePct: 4, limit: 25 },
+                      );
+                      const toQueue = matches.slice(0, 10);
+                      let queued = 0;
+                      for (const m of toQueue) {
+                        if (!m.uri) continue;
+                        try {
+                          S.Queue.add(m.uri);
+                          queued += 1;
+                        } catch {
+                          // Continue queueing remaining compatible tracks.
+                        }
+                      }
+                      const message = matches.length
+                        ? `Queued ${queued} of ${matches.length} compatible track(s) (scanned ${cachedCandidates.length} enriched of ${libraryCount} cached library tracks).`
+                        : `No harmonic matches found (scanned ${cachedCandidates.length} enriched of ${libraryCount} cached library tracks). Enrich a playlist in Sort Play or Shuffle+ first.`;
+                      return { matches, message, queued };
+                    },
+                    (res) => {
+                      if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                      setHarmonicMatches(res.matches || []);
+                      setHarmonicMessage(res.message || "");
+                      if (res.queued > 0) S.toast(`Queued ${res.queued} compatible track(s)`);
+                    },
+                  );
+                }}
+              />
+            </View>
+            <Status task={harmonicTask} />
+            {audioFeaturesResult && audioFeaturesResult.trackUri === targetUri ? (
+              <View style={{ marginTop: 4 }}>
+                {audioFeaturesResult.features ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+                    {audioFeaturesResult.features.camelot ? (
+                      <Label>Key: {audioFeaturesResult.features.camelot}</Label>
+                    ) : null}
+                    {audioFeaturesResult.features.tempo != null ? (
+                      <Label>BPM: {Math.round(audioFeaturesResult.features.tempo)}</Label>
+                    ) : null}
+                    {audioFeaturesResult.features.energy != null ? (
+                      <Label>Energy: {Math.round(audioFeaturesResult.features.energy * 100)}%</Label>
+                    ) : null}
+                    {audioFeaturesResult.features.valence != null ? (
+                      <Label>Valence: {Math.round(audioFeaturesResult.features.valence * 100)}%</Label>
+                    ) : null}
+                    {audioFeaturesResult.features.danceability != null ? (
+                      <Label>Dance: {Math.round(audioFeaturesResult.features.danceability * 100)}%</Label>
+                    ) : null}
+                  </View>
+                ) : null}
+                {audioFeaturesResult.features && !audioFeaturesResult.message ? (
+                  <Label muted>{formatAudioFeatureSummary(audioFeaturesResult.features)}</Label>
+                ) : null}
+                {audioFeaturesResult.message ? (
+                  <Label muted>{audioFeaturesResult.message}</Label>
+                ) : null}
+              </View>
+            ) : null}
+            {harmonicMessage ? <Label muted>{harmonicMessage}</Label> : null}
+            {harmonicMatches.length ? (
+              <View style={{ marginTop: 4 }}>
+                {harmonicMatches.slice(0, 10).map((m: any) => (
+                  <View
+                    key={m.uri || m.id}
+                    style={{
+                      padding: 6,
+                      backgroundColor: "#242834",
+                      borderRadius: 8,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <Label>{m.track?.title || m.uri}</Label>
+                    <Label muted>
+                      {m.track?.artist ? `${m.track.artist} · ` : ""}
+                      {m.why}
+                    </Label>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : (
+          <Label muted>Select or play a track to fetch BPM, Camelot key, and harmonic matches.</Label>
+        )}
+      </Collapsible>
 
       <Collapsible
         title="Open Knowledge (Opt-in)"

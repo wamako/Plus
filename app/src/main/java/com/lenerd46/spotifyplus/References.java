@@ -76,11 +76,18 @@ public class References {
 
             if (hasTrackMethod == null) {
                 Method resolvedHasTrack = null;
-                var clazz = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().className(wrapper.getClass().getName())));
-                var found = bridge.findMethod(FindMethod.create().searchInClass(clazz).matcher(MethodMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).returnType(boolean.class).paramCount(0)));
-                if (!found.isEmpty()) {
-                    resolvedHasTrack = found.get(0).getMethodInstance(lpparam.classLoader);
-                } else {
+                if (bridge != null) {
+                    try {
+                        var clazz = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().className(wrapper.getClass().getName())));
+                        var found = bridge.findMethod(FindMethod.create().searchInClass(clazz).matcher(MethodMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).returnType(boolean.class).paramCount(0)));
+                        if (!found.isEmpty()) {
+                            resolvedHasTrack = found.get(0).getMethodInstance(lpparam.classLoader);
+                        }
+                    } catch (IllegalStateException ignored) {
+                        // DexKitBridge is closed after startup hook initialization; fall back to reflection below.
+                    }
+                }
+                if (resolvedHasTrack == null) {
                     for (Class<?> c = wrapper.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                         for (Method m : c.getDeclaredMethods()) {
                             if (Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0 && m.getReturnType() == boolean.class
@@ -102,17 +109,36 @@ public class References {
             if(hasTrack) {
                 if(getContextTrack == null) {
                     Method resolvedGetTrack = null;
-                    var clazz = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().className(wrapper.getClass().getName())));
-                    var found = bridge.findMethod(FindMethod.create().searchInClass(clazz).matcher(MethodMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).paramCount(0).returnType(Object.class)));
-                    if (!found.isEmpty()) {
-                        resolvedGetTrack = found.get(0).getMethodInstance(lpparam.classLoader);
-                    } else {
+                    if (bridge != null) {
+                        try {
+                            var clazz = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().className(wrapper.getClass().getName())));
+                            var found = bridge.findMethod(FindMethod.create().searchInClass(clazz).matcher(MethodMatcher.create().modifiers(Modifier.PUBLIC | Modifier.FINAL).paramCount(0).returnType(Object.class)));
+                            if (!found.isEmpty()) {
+                                resolvedGetTrack = found.get(0).getMethodInstance(lpparam.classLoader);
+                            }
+                        } catch (IllegalStateException ignored) {
+                            // DexKitBridge is closed after startup hook initialization; fall back to reflection below.
+                        }
+                    }
+                    if (resolvedGetTrack == null) {
+                        Class<?> expectedTrackClass = XposedHelpers.findClassIfExists("com.spotify.player.model.ContextTrack", lpparam.classLoader);
                         for (Class<?> c = wrapper.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                             for (Method m : c.getDeclaredMethods()) {
                                 if (Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0 && m.getReturnType() == Object.class
-                                        && !m.getName().equals("clone")) {
-                                    resolvedGetTrack = m;
-                                    break;
+                                        && !m.getName().equals("clone") && !m.getName().equals("toString")) {
+                                    if (expectedTrackClass != null) {
+                                        try {
+                                            Object candidate = m.invoke(wrapper);
+                                            if (expectedTrackClass.isInstance(candidate)) {
+                                                resolvedGetTrack = m;
+                                                break;
+                                            }
+                                        } catch (Throwable ignored) {
+                                        }
+                                    } else {
+                                        resolvedGetTrack = m;
+                                        break;
+                                    }
                                 }
                             }
                             if (resolvedGetTrack != null) break;

@@ -11,6 +11,11 @@ import android.graphics.*;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.media.MediaMetadata;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
@@ -199,6 +204,31 @@ public class BeautifulLyricsHook extends SpotifyHook {
     private boolean embeddedMode;
     private java.util.function.Consumer<Boolean> embeddedCloseRequest;
     private Runnable embeddedInteraction;
+    private SensorManager proximitySensorManager;
+    private SensorEventListener proximityListener;
+    private volatile boolean isProximityNear = false;
+    private volatile boolean activityResumed = true;
+
+    public static android.media.session.MediaController getActiveMediaController() {
+        BeautifulLyricsHook hook = instance;
+        return hook != null ? hook.syncMediaController : null;
+    }
+
+    public static boolean isPlaybackActive() {
+        BeautifulLyricsHook hook = instance;
+        return hook != null && hook.isPlaying;
+    }
+
+    public static Bitmap getActiveAlbumArt() {
+        BeautifulLyricsHook hook = instance;
+        return hook != null ? hook.activeLyricsAlbumArt : null;
+    }
+
+    public static void refreshKeepScreenOnState() {
+        BeautifulLyricsHook hook = instance;
+        if (hook == null) return;
+        new Handler(Looper.getMainLooper()).post(hook::reevaluateKeepScreenOn);
+    }
 
     public static void showOverlay(Activity activity, boolean scrollToTop) {
         BeautifulLyricsHook hook = instance;
@@ -260,6 +290,19 @@ public class BeautifulLyricsHook extends SpotifyHook {
             protected void afterHookedMethod(MethodHookParam param) {
                 Activity activity = (Activity) param.thisObject;
                 if (!LYRICS_ACTIVITY.equals(activity.getClass().getName())) lastHostActivity = new WeakReference<>(activity);
+                if (overlayActivity == activity && overlayHost != null && !dismissing) {
+                    activityResumed = true;
+                    reevaluateKeepScreenOn();
+                }
+            }
+        });
+        XposedHelpers.findAndHookMethod(Activity.class, "onPause", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (overlayActivity != param.thisObject) return;
+                activityResumed = false;
+                unregisterProximityGuard();
+                LyricsPhase3Settings.applyKeepScreenOn((Activity) param.thisObject, false);
             }
         });
         XposedHelpers.findAndHookMethod(Activity.class, "onBackPressed", new XC_MethodHook() {
@@ -343,8 +386,32 @@ public class BeautifulLyricsHook extends SpotifyHook {
                             if (playbackState == null)
                                 return;
 
-                            isPlaying = playbackState.getState() == PlaybackState.STATE_PLAYING;
-                            syncMediaController = ((android.media.session.MediaSession) param.thisObject).getController();
+                            android.media.session.MediaController candidate =
+                                    ((android.media.session.MediaSession) param.thisObject).getController();
+                            if (candidate != null && !"com.spotify.music".equals(candidate.getPackageName())) {
+                                return;
+                            }
+                            boolean nowPlaying = playbackState.getState() == PlaybackState.STATE_PLAYING;
+                            boolean flipped = nowPlaying != isPlaying;
+                            isPlaying = nowPlaying;
+                            syncMediaController = candidate;
+                            if (flipped && overlayHost != null && overlayActivity != null) {
+                                Activity hostActivity = overlayActivity;
+                                hostActivity.runOnUiThread(BeautifulLyricsHook.this::reevaluateKeepScreenOn);
+                            }
+                        }
+                    });
+            XposedHelpers.findAndHookMethod("android.media.session.MediaSession", lpparm.classLoader,
+                    "setMetadata",
+                    MediaMetadata.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            android.media.session.MediaController candidate =
+                                    ((android.media.session.MediaSession) param.thisObject).getController();
+                            if (candidate != null && "com.spotify.music".equals(candidate.getPackageName())) {
+                                syncMediaController = candidate;
+                            }
                         }
                     });
         } catch (Exception e) {
@@ -666,6 +733,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         });
         overlayHost.requestApplyInsets();
         parent.post(() -> layoutEmbeddedEdgeToEdge(parent));
+        applyKeepScreenOnIfEnabled(activity);
     }
 
     private void layoutEmbeddedEdgeToEdge(ViewGroup parent) {
@@ -718,6 +786,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
     }
 
     private void removeEmbeddedInternal(boolean animated) {
+        unregisterProximityGuard();
         if(overlayHost == null || (animated && dismissing)) return;
         closeGeniusSession();
         dismissing = true;
@@ -859,6 +928,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         overlayHost.addView(grid);
         decor.addView(overlayHost);
         registerBackCallback(activity);
+        applyKeepScreenOnIfEnabled(activity);
     }
 
     private void addSyncButton(Activity activity) {
@@ -1081,6 +1151,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
     }
 
     private void finishDismiss(FrameLayout host) {
+        unregisterProximityGuard();
         host.animate().cancel();
         if (overlayHost != host) {
             ViewParent staleParent = host.getParent();
@@ -1933,8 +2004,95 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
     private void applyKeepScreenOnIfEnabled(Activity activity) {
         if (activity == null) return;
+        activityResumed = true;
+        reevaluateKeepScreenOnFor(activity, overlayHost != null && !dismissing);
+    }
+
+    private void reevaluateKeepScreenOn() {
+        Activity activity = overlayActivity;
+        if (activity == null) {
+            unregisterProximityGuard();
+            return;
+        }
+        boolean visible = overlayHost != null && !dismissing && activityResumed;
+        reevaluateKeepScreenOnFor(activity, visible);
+    }
+
+    private void reevaluateKeepScreenOnFor(Activity activity, boolean overlayVisible) {
+        if (activity == null || activity.isFinishing()) {
+            unregisterProximityGuard();
+            return;
+        }
         SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
-        LyricsPhase3Settings.applyKeepScreenOn(activity, LyricsPhase3Settings.isKeepScreenOn(prefs));
+        boolean prefKeepOn = LyricsPhase3Settings.isKeepScreenOn(prefs);
+        boolean pauseGuard = LyricsPhase3Settings.isKeepScreenOnPauseGuard(prefs);
+        boolean proximityGuard = LyricsPhase3Settings.isKeepScreenOnProximityGuard(prefs);
+        syncProximityGuard(activity, overlayVisible && prefKeepOn && proximityGuard);
+        boolean keepOn = ScreenAwakePolicy.shouldKeepScreenOn(
+                prefKeepOn,
+                overlayVisible,
+                isPlaying,
+                pauseGuard,
+                proximityGuard,
+                isProximityNear
+        );
+        if (!keepOn && com.lenerd46.spotifyplus.features.DeskHud.isKeepScreenOnActiveFor(activity)) {
+            return;
+        }
+        LyricsPhase3Settings.applyKeepScreenOn(activity, keepOn);
+    }
+
+    private void syncProximityGuard(Activity activity, boolean shouldListen) {
+        if (!shouldListen || activity == null || activity.isFinishing()) {
+            unregisterProximityGuard();
+            return;
+        }
+        if (proximityListener != null) {
+            return;
+        }
+        try {
+            SensorManager sm = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) return;
+            Sensor sensor = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+            if (sensor == null) return;
+            final float maxRange = sensor.getMaximumRange();
+            SensorEventListener listener = new SensorEventListener() {
+                @Override
+                public void onSensorChanged(SensorEvent event) {
+                    if (event == null || event.values == null || event.values.length == 0) return;
+                    float range = event.sensor != null ? event.sensor.getMaximumRange() : maxRange;
+                    boolean near = ScreenAwakePolicy.isProximityNear(event.values[0], range);
+                    if (near != isProximityNear) {
+                        isProximityNear = near;
+                        reevaluateKeepScreenOn();
+                    }
+                }
+
+                @Override
+                public void onAccuracyChanged(Sensor s, int accuracy) {
+                }
+            };
+            if (sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)) {
+                proximitySensorManager = sm;
+                proximityListener = listener;
+            }
+        } catch (Throwable ignored) {
+            unregisterProximityGuard();
+        }
+    }
+
+    private void unregisterProximityGuard() {
+        SensorManager sm = proximitySensorManager;
+        SensorEventListener listener = proximityListener;
+        proximitySensorManager = null;
+        proximityListener = null;
+        isProximityNear = false;
+        if (sm != null && listener != null) {
+            try {
+                sm.unregisterListener(listener);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private int initialBackgroundColorFor(Activity activity) {

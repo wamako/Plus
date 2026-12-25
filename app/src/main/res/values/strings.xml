@@ -436,6 +436,12 @@
     <string name="lyrics_calmer_motion_desc">Freeze background motion, turn off blur/glow/stagger waves, and remove bouncy text zoom.</string>
     <string name="lyrics_keep_screen_on_title">Keep screen on in Lyrics</string>
     <string name="lyrics_keep_screen_on_desc">Prevent display sleep while the lyrics overlay is open.</string>
+    <string name="lyrics_keep_screen_on_pause_guard_title">Release screen-awake when paused</string>
+    <string name="lyrics_keep_screen_on_pause_guard_desc">Allow the display to sleep automatically while playback is paused.</string>
+    <string name="lyrics_keep_screen_on_proximity_guard_title">Pocket &amp; face-down proximity guard</string>
+    <string name="lyrics_keep_screen_on_proximity_guard_desc">Release screen-awake when the proximity sensor is covered.</string>
+    <string name="display_force_120hz_title">Prefer 120 Hz high refresh rate</string>
+    <string name="display_force_120hz_desc">Request the highest refresh rate at native resolution (e.g. S24 Ultra 120 Hz).</string>
     <string name="strip_share_tracking_title">Strip share tracking (?si=)</string>
     <string name="strip_share_tracking_desc">Clean Spotify tracking parameters (?si=, utm_*) when sharing or copying links.</string>
     <string name="sponsorblock_title">Podcast SponsorBlock (Experimental)</string>

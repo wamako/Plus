@@ -61,6 +61,20 @@ function emptyLore(reason, fromCache = false) {
   };
 }
 
+function extractVerifiedArtistMbid(entity) {
+  const claims = entity?.claims?.P434;
+  if (!Array.isArray(claims)) return "";
+  for (const claim of claims) {
+    if (!claim || claim.rank === "deprecated") continue;
+    const val = claim?.mainsnak?.datavalue?.value;
+    if (typeof val === "string") {
+      const cleaned = val.trim().toLowerCase();
+      if (MBID_RE.test(cleaned)) return cleaned;
+    }
+  }
+  return "";
+}
+
 function sanitizeLoreEntry(raw) {
   if (!raw || typeof raw !== "object") return null;
   const found = Boolean(raw.found);
@@ -69,6 +83,8 @@ function sanitizeLoreEntry(raw) {
   const extract = typeof raw.extract === "string" ? raw.extract.trim() : "";
   const thumbnailUrl = sanitizeExternalUrl(raw.thumbnailUrl || "");
   const wikipediaUrl = sanitizeExternalUrl(raw.wikipediaUrl || "");
+  const rawArtistMbid = typeof raw.artistMbid === "string" ? raw.artistMbid.trim().toLowerCase() : "";
+  const artistMbid = MBID_RE.test(rawArtistMbid) ? rawArtistMbid : "";
   const reason = typeof raw.reason === "string" && raw.reason ? raw.reason : found ? "ok" : "no_verified_match";
   if (found && (!qid || !title || !wikipediaUrl)) return null;
   return {
@@ -78,6 +94,7 @@ function sanitizeLoreEntry(raw) {
     extract,
     thumbnailUrl,
     wikipediaUrl,
+    artistMbid,
     attribution: WIKIPEDIA_ATTRIBUTION,
     reason,
   };
@@ -347,9 +364,10 @@ export class OpenKnowledgeClient {
     }
 
     const { qid, entity } = verified[0];
+    const artistMbid = extractVerifiedArtistMbid(entity);
     const enwikiTitle = String(entity?.sitelinks?.enwiki?.title || "").trim();
     if (!enwikiTitle) {
-      const miss = { ...emptyLore("no_enwiki_sitelink"), qid };
+      const miss = { ...emptyLore("no_enwiki_sitelink"), qid, artistMbid };
       this.store.set(cacheKey, miss, MISS_TTL_MS, this.clock.now());
       return miss;
     }
@@ -362,19 +380,19 @@ export class OpenKnowledgeClient {
     if (summaryRes.cancelled) return emptyLore("cancelled");
     if (summaryRes.rateLimited) return emptyLore("rate_limited");
     if (summaryRes.notFound) {
-      const miss = { ...emptyLore("not_found"), qid };
+      const miss = { ...emptyLore("not_found"), qid, artistMbid };
       this.store.set(cacheKey, miss, MISS_TTL_MS, this.clock.now());
       return miss;
     }
 
     const summary = summaryRes.data;
     if (!summary || typeof summary !== "object") {
-      const miss = { ...emptyLore("not_found"), qid };
+      const miss = { ...emptyLore("not_found"), qid, artistMbid };
       this.store.set(cacheKey, miss, MISS_TTL_MS, this.clock.now());
       return miss;
     }
     if (summary.type === "disambiguation") {
-      const miss = { ...emptyLore("ambiguous"), qid };
+      const miss = { ...emptyLore("ambiguous"), qid, artistMbid };
       this.store.set(cacheKey, miss, MISS_TTL_MS, this.clock.now());
       return miss;
     }
@@ -390,7 +408,7 @@ export class OpenKnowledgeClient {
       `https://en.wikipedia.org/wiki/${encodedTitle}`,
     );
     if (!wikipediaUrl) {
-      const miss = { ...emptyLore("no_verified_match"), qid };
+      const miss = { ...emptyLore("no_verified_match"), qid, artistMbid };
       this.store.set(cacheKey, miss, MISS_TTL_MS, this.clock.now());
       return miss;
     }
@@ -402,6 +420,7 @@ export class OpenKnowledgeClient {
       extract,
       thumbnailUrl,
       wikipediaUrl,
+      artistMbid,
       attribution: WIKIPEDIA_ATTRIBUTION,
       fromCache: false,
       reason: "ok",
@@ -414,12 +433,22 @@ export class OpenKnowledgeClient {
     void artistName;
     if (job?.cancelled) return emptyLore("cancelled");
     const spId = extractSpotifyArtistId(spotifyArtistId);
-    if (spId) {
-      return this._resolveViaWikidata("P1902", spId, job);
-    }
     const cleanMbid = String(mbid || "").trim().toLowerCase();
-    if (MBID_RE.test(cleanMbid)) {
-      return this._resolveViaWikidata("P434", cleanMbid, job);
+    const validMbid = MBID_RE.test(cleanMbid) ? cleanMbid : "";
+    if (spId) {
+      const res = await this._resolveViaWikidata("P1902", spId, job);
+      if (
+        !res.found &&
+        res.reason !== "rate_limited" &&
+        res.reason !== "cancelled" &&
+        validMbid
+      ) {
+        return this._resolveViaWikidata("P434", validMbid, job);
+      }
+      return res;
+    }
+    if (validMbid) {
+      return this._resolveViaWikidata("P434", validMbid, job);
     }
     return emptyLore("no_verified_match");
   }

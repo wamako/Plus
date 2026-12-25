@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient } from "../../shared/data.mjs";
@@ -31,7 +31,7 @@ const client = new DataClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage);
 const statsBridge = new StatsBridge(S.Platform.Storage);
 const watchlistStore = new WatchlistStore(S.Platform.Storage);
-const freshReleasesCache = new Cache(S.Platform.Storage, "release-watchlist-cache-v1", 20);
+const freshReleasesCache = new Cache(S.Platform.Storage, "release-watchlist-cache-v1", 2);
 const tracker = new ListeningTracker(
   S.Platform.Storage.get("listening-history-v1") || {},
 );
@@ -109,10 +109,11 @@ function App() {
   const [ratingTick, setRatingTick] = useState(0);
   const [watchTick, setWatchTick] = useState(0);
   const [watchArtistInput, setWatchArtistInput] = useState("");
+  const watchArtistDraftRef = useRef("");
   const [freshReleases, setFreshReleases] = useState<any[] | null>(null);
   const [freshMeta, setFreshMeta] = useState<{ fromCache: boolean; fetchedAt: number } | null>(null);
   const watchlistTask = useTask();
-  const watchedArtists = useMemo(() => watchlistStore.list(), [watchTick]);
+  const watchedArtists = useMemo(() => watchlistStore.list(), [watchTick, tick]);
   const matchedReleases = useMemo(
     () => (freshReleases ? matchWatchlistReleases(watchedArtists, freshReleases) : []),
     [watchedArtists, freshReleases],
@@ -440,14 +441,19 @@ function App() {
       <Field
         label="Artist name to watch"
         value={watchArtistInput}
-        onChange={setWatchArtistInput}
+        onChange={(text) => {
+          if (typeof text !== "string") return;
+          watchArtistDraftRef.current = text;
+          setWatchArtistInput(text);
+        }}
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
         <Button
           title="Add Artist"
           onPress={() => {
             try {
-              const added = watchlistStore.add({ artistName: watchArtistInput });
+              const added = watchlistStore.add({ artistName: watchArtistDraftRef.current });
+              watchArtistDraftRef.current = "";
               setWatchArtistInput("");
               setWatchTick((n) => n + 1);
               watchlistTask.setStatus(`Watching "${added.artistName}".`);
@@ -466,6 +472,7 @@ function App() {
                 return fetchFreshReleases({ days: 14 }, client.request, freshReleasesCache, job);
               },
               (res) => {
+                setWatchTick((n) => n + 1);
                 setFreshReleases(res.releases || []);
                 setFreshMeta({ fromCache: Boolean(res.fromCache), fetchedAt: Number(res.fetchedAt) || Date.now() });
               },

@@ -1000,7 +1000,52 @@ export function Phase3Panel({
                         request: reqFn,
                         storage: S.Platform.Storage,
                       });
-                      const trackObj = effectiveTrack || targetTrack;
+                      const initialTrack = effectiveTrack || targetTrack;
+                      let trackObj = initialTrack;
+                      const initialArtists = Array.isArray(trackObj?.artists) ? trackObj.artists : [];
+                      const initialPrimaryArtist = initialArtists.find((a: any) => a?.name?.trim()) || null;
+                      const initialArtistId = extractSpotifyArtistId(initialPrimaryArtist?.uri || "");
+                      const initialAlbumUri =
+                        (trackObj as any)?.albumUri ||
+                        (typeof (trackObj as any)?.album === "object" ? (trackObj as any)?.album?.uri : "");
+                      const initialIsrc = classifyRecordingVariant(trackObj).isrc;
+
+                      if (
+                        (!initialIsrc || !initialArtistId || !initialAlbumUri) &&
+                        typeof client?.recordingIdentity === "function"
+                      ) {
+                        progress("Reading track identity metadata…");
+                        try {
+                          const hydrated = await client.recordingIdentity(reqUri, job, { remoteFallback: true });
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          if (hydrated && hydrated.uri === reqUri) {
+                            trackObj = hydrated;
+                            if (targetRevRef.current === reqRev && targetUriRef.current === reqUri) {
+                              setFullIdentity(hydrated);
+                            }
+                          }
+                        } catch (err: any) {
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          if (Number(err?.status) === 429) {
+                            // Continue with available track metadata; individual services report rate limits.
+                          }
+                        }
+                      }
+
+                      const resolvedVariant = classifyRecordingVariant(trackObj);
+                      const resolvedTrackArtists = extractTrackArtists(trackObj);
+                      const resolvedPrimaryArtistObj = Array.isArray(trackObj?.artists)
+                        ? trackObj.artists.find((a: any) => a?.name?.trim())
+                        : null;
+                      const resolvedArtistName = String(
+                        resolvedPrimaryArtistObj?.name || resolvedTrackArtists[0] || primaryArtistName || "",
+                      ).trim();
+                      const resolvedSpotifyArtistId =
+                        extractSpotifyArtistId(resolvedPrimaryArtistObj?.uri || "") || primarySpotifyArtistId;
+                      const resolvedAlbumUri =
+                        (trackObj as any)?.albumUri ||
+                        (typeof (trackObj as any)?.album === "object" ? (trackObj as any)?.album?.uri : "");
+
                       let recordingMbid = effectiveLinks.musicbrainzOverride?.mbid || "";
                       let lineageStatus = "";
                       let lineage: any = null;
@@ -1016,11 +1061,18 @@ export function Phase3Panel({
                         }
                       }
 
-                      if (!recordingMbid && !lineageStatus && sourceVariant?.isrc && client?.musicbrainz) {
+                      if (!recordingMbid && !lineageStatus && resolvedVariant?.isrc && client?.musicbrainz) {
                         progress("Checking MusicBrainz ISRC match…");
                         try {
                           const isrcRes = await lookupMusicBrainzByIsrc(trackObj, client.musicbrainz, job);
                           if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                          if (
+                            (isrcRes.outcome === "safe_match" || isrcRes.outcome === "choices_shown") &&
+                            targetRevRef.current === reqRev &&
+                            targetUriRef.current === reqUri
+                          ) {
+                            setMbIsrcResult({ trackUri: reqUri, ...isrcRes });
+                          }
                           if (isrcRes.outcome === "safe_match" && isrcRes.choices?.[0]?.mbid) {
                             recordingMbid = isrcRes.choices[0].mbid;
                           } else if (isrcRes.outcome === "choices_shown") {
@@ -1048,24 +1100,15 @@ export function Phase3Panel({
                         lineageStatus = "not_found";
                       }
 
-                      if (primarySpotifyArtistId && client?.musicbrainz?.resolveArtistMbidBySpotifyId) {
-                        const artistMatch = await client.musicbrainz
-                          .resolveArtistMbidBySpotifyId(primarySpotifyArtistId, primaryArtistName, job)
-                          .catch(() => null);
-                        if (artistMatch?.found && artistMatch.mbid) {
-                          resolvedArtistMbid = artistMatch.mbid;
-                        }
-                      }
-
                       if (job.cancelled) return { trackUri: reqUri, cancelled: true };
                       progress("Loading Wikidata-verified Wikipedia summary…");
                       let artistLore: any = null;
                       try {
                         artistLore = await okClient.lookupArtistLore(
                           {
-                            artistName: primaryArtistName,
-                            spotifyArtistId: primarySpotifyArtistId,
-                            mbid: resolvedArtistMbid,
+                            artistName: resolvedArtistName,
+                            spotifyArtistId: resolvedSpotifyArtistId,
+                            mbid: "",
                           },
                           job,
                         );
@@ -1076,17 +1119,48 @@ export function Phase3Panel({
                         return { trackUri: reqUri, cancelled: true };
                       }
 
-                      const rawAlbumUri =
-                        (trackObj as any)?.albumUri ||
-                        (typeof (trackObj as any)?.album === "object" ? (trackObj as any)?.album?.uri : "");
+                      if (artistLore?.artistMbid) {
+                        resolvedArtistMbid = artistLore.artistMbid;
+                      } else if (
+                        !artistLore?.found &&
+                        artistLore?.reason !== "rate_limited" &&
+                        artistLore?.reason !== "cancelled" &&
+                        resolvedSpotifyArtistId &&
+                        client?.musicbrainz?.resolveArtistMbidBySpotifyId
+                      ) {
+                        progress("Verifying artist on MusicBrainz…");
+                        const artistMatch = await client.musicbrainz
+                          .resolveArtistMbidBySpotifyId(resolvedSpotifyArtistId, resolvedArtistName, job)
+                          .catch(() => null);
+                        if (job.cancelled) return { trackUri: reqUri, cancelled: true };
+                        if (artistMatch?.found && artistMatch.mbid) {
+                          resolvedArtistMbid = artistMatch.mbid;
+                          try {
+                            artistLore = await okClient.lookupArtistLore(
+                              {
+                                artistName: resolvedArtistName,
+                                spotifyArtistId: "",
+                                mbid: resolvedArtistMbid,
+                              },
+                              job,
+                            );
+                          } catch {
+                            artistLore = { found: false, reason: "error", attribution: WIKIPEDIA_ATTRIBUTION };
+                          }
+                          if (job.cancelled || artistLore?.reason === "cancelled") {
+                            return { trackUri: reqUri, cancelled: true };
+                          }
+                        }
+                      }
+
                       let albumLore: any = null;
-                      if (rawAlbumUri) {
+                      if (resolvedAlbumUri) {
                         try {
                           albumLore = await okClient.lookupAlbumLore(
                             {
                               albumTitle: typeof trackObj?.album === "string" ? trackObj.album : "",
-                              artistName: primaryArtistName,
-                              spotifyAlbumId: rawAlbumUri,
+                              artistName: resolvedArtistName,
+                              spotifyAlbumId: resolvedAlbumUri,
                             },
                             job,
                           );
@@ -1133,6 +1207,10 @@ export function Phase3Panel({
                         watchlistStore.add({
                           artistName: primaryArtistName,
                           spotifyArtistId: primarySpotifyArtistId,
+                          artistMbid:
+                            knowledgeResult?.trackUri === targetUri
+                              ? knowledgeResult.resolvedArtistMbid || ""
+                              : "",
                         });
                         S.toast(`Added ${primaryArtistName} to watchlist`);
                       }
@@ -1197,6 +1275,10 @@ export function Phase3Panel({
                             <Button
                               title="Back Art (1200px)"
                               onPress={() => openExternalSafe(knowledgeResult.lineage.releaseArt.back1200)}
+                            />
+                            <Button
+                              title="Cover Art Archive"
+                              onPress={() => openExternalSafe(knowledgeResult.lineage.releaseArt.release)}
                             />
                           </View>
                         ) : null}

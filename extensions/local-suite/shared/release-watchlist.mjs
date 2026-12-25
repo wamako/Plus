@@ -285,7 +285,11 @@ export async function fetchFreshReleases(
 
   if (!options?.forceRefresh && cache?.get) {
     const cached = cache.get(cacheKey, nowMs);
-    if (cached && Array.isArray(cached.releases)) {
+    if (
+      cached &&
+      Array.isArray(cached.releases) &&
+      (!Number.isFinite(cached.expiresAt) || cached.expiresAt > nowMs)
+    ) {
       return { ...cached, fromCache: true };
     }
   }
@@ -356,11 +360,13 @@ export async function fetchFreshReleases(
   }
 
   const releases = data.payload.releases.map(normalizeFreshRelease).filter(Boolean);
+  const fetchedAt = clock.now();
   const result = {
     releases,
     windowDate: windowKey,
     days: clampedDays,
-    fetchedAt: clock.now(),
+    fetchedAt,
+    expiresAt: fetchedAt + FRESH_RELEASES_TTL_MS,
     totalCount: Number.isFinite(Number(data.payload.total_count))
       ? Number(data.payload.total_count)
       : releases.length,

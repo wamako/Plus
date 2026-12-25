@@ -261,7 +261,10 @@ export class MusicBrainz {
       } catch (error) {
         if (Number(error?.status) === 404) {
           const miss = emptyRelationships(cleanId, "not_found");
-          try { this.cache?.set?.(key, miss, MISS_TTL_MS); } catch {}
+          try {
+            this.cache?.set?.(key, miss, MISS_TTL_MS);
+            this.cache?.save?.();
+          } catch {}
           return miss;
         }
         throw error;
@@ -362,7 +365,10 @@ export class MusicBrainz {
         url: sanitizeExternalUrl(`https://musicbrainz.org/recording/${respId}`),
         reason: "ok",
       };
-      try { this.cache?.set?.(key, result, HIT_TTL_MS); } catch {}
+      try {
+        this.cache?.set?.(key, result, HIT_TTL_MS);
+        this.cache?.save?.();
+      } catch {}
       return result;
     });
     return { ...value, fromCache: false };
@@ -396,51 +402,58 @@ export class MusicBrainz {
         reason,
       });
 
+      const saveCache = (entry, ttl) => {
+        try {
+          this.cache?.set?.(key, entry, ttl);
+          this.cache?.save?.();
+        } catch {}
+      };
+
       if (trimmedName) {
         const escaped = trimmedName.replace(/[\\"]/g, "\\$&");
         const query = new URLSearchParams({ query: `artist:"${escaped}"`, limit: "100", fmt: "json" });
         const result = await this.get(`artist/?${query}`, sharedJob);
-        if (!Array.isArray(result?.artists) || !Number.isInteger(result.count) || result.count > 100) {
-          return miss("ambiguous");
-        }
-        const exact = result.artists.filter(
-          (a) => mbid.test(a?.id || "") && Number(a?.score) === 100 && clean(a?.name) === clean(trimmedName),
-        );
-        if (exact.length === 0) {
+        const searchUsable = Array.isArray(result?.artists) && Number.isInteger(result.count) && result.count <= 100;
+        const exact = searchUsable
+          ? result.artists.filter(
+              (a) => mbid.test(a?.id || "") && Number(a?.score) === 100 && clean(a?.name) === clean(trimmedName),
+            )
+          : null;
+        if (exact && exact.length === 0) {
           const out = miss("not_found");
-          try { this.cache?.set?.(key, out, MISS_TTL_MS); } catch {}
+          saveCache(out, MISS_TTL_MS);
           return out;
         }
-        if (exact.length > 5) {
-          return miss("ambiguous");
-        }
-        const verified = [];
-        for (const cand of exact) {
-          const data = await this.get(`artist/${encodeURIComponent(cand.id)}?inc=url-rels&fmt=json`, sharedJob);
-          const dataId = typeof data?.id === "string" ? data.id.trim().toLowerCase() : "";
-          const candId = cand.id.trim().toLowerCase();
-          if (dataId === candId && hasSpotifyArtistUrlRel(data?.relations, spotifyId)) {
-            verified.push({ id: candId, name: typeof data.name === "string" ? data.name.trim() : cand.name });
+        if (exact && exact.length <= 5) {
+          const verified = [];
+          for (const cand of exact) {
+            const data = await this.get(`artist/${encodeURIComponent(cand.id)}?inc=url-rels&fmt=json`, sharedJob);
+            const dataId = typeof data?.id === "string" ? data.id.trim().toLowerCase() : "";
+            const candId = cand.id.trim().toLowerCase();
+            if (dataId === candId && hasSpotifyArtistUrlRel(data?.relations, spotifyId)) {
+              verified.push({ id: candId, name: typeof data.name === "string" ? data.name.trim() : cand.name });
+            }
           }
-        }
-        if (verified.length === 1) {
-          const out = {
-            found: true,
-            mbid: verified[0].id,
-            name: verified[0].name || trimmedName,
-            spotifyArtistId: spotifyId,
-            url: sanitizeExternalUrl(`https://musicbrainz.org/artist/${verified[0].id}`),
-            reason: "ok",
-          };
-          try { this.cache?.set?.(key, out, HIT_TTL_MS); } catch {}
+          if (verified.length === 1) {
+            const out = {
+              found: true,
+              mbid: verified[0].id,
+              name: verified[0].name || trimmedName,
+              spotifyArtistId: spotifyId,
+              url: sanitizeExternalUrl(`https://musicbrainz.org/artist/${verified[0].id}`),
+              reason: "ok",
+            };
+            saveCache(out, HIT_TTL_MS);
+            return out;
+          }
+          if (verified.length > 1) {
+            return miss("ambiguous");
+          }
+          const out = miss("unverified");
+          saveCache(out, MISS_TTL_MS);
           return out;
         }
-        if (verified.length > 1) {
-          return miss("ambiguous");
-        }
-        const out = miss("unverified");
-        try { this.cache?.set?.(key, out, MISS_TTL_MS); } catch {}
-        return out;
+        // Common artist names (>100 total hits or >5 exact homonyms): fall through to direct Spotify URL lookup.
       }
 
       const spotifyUrl = `https://open.spotify.com/artist/${spotifyId}`;
@@ -450,7 +463,7 @@ export class MusicBrainz {
       } catch (error) {
         if (Number(error?.status) === 404) {
           const out = miss("not_found");
-          try { this.cache?.set?.(key, out, MISS_TTL_MS); } catch {}
+          saveCache(out, MISS_TTL_MS);
           return out;
         }
         throw error;
@@ -474,14 +487,14 @@ export class MusicBrainz {
           url: sanitizeExternalUrl(`https://musicbrainz.org/artist/${foundId}`),
           reason: "ok",
         };
-        try { this.cache?.set?.(key, out, HIT_TTL_MS); } catch {}
+        saveCache(out, HIT_TTL_MS);
         return out;
       }
       if (uniqueArtists.size > 1) {
         return miss("ambiguous");
       }
       const out = miss("not_found");
-      try { this.cache?.set?.(key, out, MISS_TTL_MS); } catch {}
+      saveCache(out, MISS_TTL_MS);
       return out;
     });
     return { ...value, fromCache: false };

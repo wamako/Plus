@@ -125,6 +125,12 @@ test("MusicBrainz.recordingRelationships groups buckets, drops invalid MBIDs, sp
   const calls = [];
   const storage = makeMemoryStorage();
   const cache = new Cache(storage, "mb-test");
+  let saveCalls = 0;
+  const origSave = cache.save.bind(cache);
+  cache.save = () => {
+    saveCalls++;
+    origSave();
+  };
   const request = async (url, opts) => {
     calls.push({ url, opts, at: now });
     if (url.includes(MBID_F)) {
@@ -177,12 +183,14 @@ test("MusicBrainz.recordingRelationships groups buckets, drops invalid MBIDs, sp
   const hit = await mb.recordingRelationships(MBID_REC);
   assert.equal(hit.fromCache, true);
   assert.equal(calls.length, 1);
+  assert.equal(saveCalls, 1);
 
   // 404 miss enforces >= 1100 ms spacing and caches for 24h
   const miss = await mb.recordingRelationships(MBID_F);
   assert.equal(miss.found, false);
   assert.equal(miss.reason, "not_found");
   assert.equal(calls.length, 2);
+  assert.equal(saveCalls, 2);
   assert.ok(waits.some((w) => w >= 1100));
   assert.ok(calls[1].at - calls[0].at >= 1100);
 
@@ -246,6 +254,25 @@ test("MusicBrainz.resolveArtistMbidBySpotifyId verifies url-rels and rejects hom
   assert.equal(cached.fromCache, true);
   assert.equal(cached.mbid, MBID_B);
   assert.equal(calls.length, 3);
+
+  // Common artist name (>100 search hits) falls back to direct url?resource= lookup
+  const commonCalls = [];
+  const mbCommon = new MusicBrainz(async (url) => {
+    commonCalls.push(url);
+    if (url.includes("artist/?")) {
+      return { count: 250, artists: [] };
+    }
+    if (url.includes("url?resource=")) {
+      return {
+        relations: [{ artist: { id: MBID_C, name: "Love" } }],
+      };
+    }
+    throw new Error("unexpected url");
+  }, new Cache(makeMemoryStorage(), "mb-common-test"), clock);
+  const commonRes = await mbCommon.resolveArtistMbidBySpotifyId(SP_ARTIST, "Love");
+  assert.equal(commonRes.found, true);
+  assert.equal(commonRes.mbid, MBID_C);
+  assert.equal(commonCalls.length, 2);
 });
 
 test("open-knowledge.mjs resolves P1902/P2207 via wbgetentities claim verification, sanitizes URLs, caches LRU, honors 429", async () => {
@@ -270,10 +297,33 @@ test("open-knowledge.mjs resolves P1902/P2207 via wbgetentities claim verificati
         return {
           entities: {
             Q44190: {
-              claims: { P1902: [{ mainsnak: { datavalue: { value: SP_ARTIST } } }] },
+              claims: {
+                P1902: [{ mainsnak: { datavalue: { value: SP_ARTIST } } }],
+                P434: [{ mainsnak: { datavalue: { value: MBID_A.toUpperCase() } } }],
+              },
               sitelinks: { enwiki: { title: "Radiohead" } },
             },
           },
+        };
+      }
+      if (url.includes(`haswbstatement%3AP434%3D${MBID_B}`)) {
+        return { query: { search: [{ title: "Q99900" }] } };
+      }
+      if (url.includes("ids=Q99900")) {
+        return {
+          entities: {
+            Q99900: {
+              claims: { P434: [{ mainsnak: { datavalue: { value: MBID_B } } }] },
+              sitelinks: { enwiki: { title: "Fallback Artist" } },
+            },
+          },
+        };
+      }
+      if (url.includes("/page/summary/Fallback_Artist")) {
+        return {
+          title: "Fallback Artist",
+          extract: "Verified via MusicBrainz P434 fallback.",
+          content_urls: { desktop: { page: "https://en.wikipedia.org/wiki/Fallback_Artist" } },
         };
       }
       if (url.includes("/page/summary/Radiohead")) {
@@ -309,6 +359,7 @@ test("open-knowledge.mjs resolves P1902/P2207 via wbgetentities claim verificati
   assert.equal(artist.found, true);
   assert.equal(artist.qid, "Q44190");
   assert.equal(artist.title, "Radiohead");
+  assert.equal(artist.artistMbid, MBID_A);
   assert.equal(artist.thumbnailUrl, ""); // insecure http stripped
   assert.equal(artist.wikipediaUrl, "https://en.wikipedia.org/wiki/Radiohead");
   assert.equal(artist.attribution, WIKIPEDIA_ATTRIBUTION);
@@ -316,7 +367,48 @@ test("open-knowledge.mjs resolves P1902/P2207 via wbgetentities claim verificati
 
   const artistCached = await client.lookupArtistLore({ spotifyArtistId: SP_ARTIST });
   assert.equal(artistCached.fromCache, true);
+  assert.equal(artistCached.artistMbid, MBID_A);
   assert.equal(calls.length, 3);
+
+  // P1902 miss falls back to verified P434 MusicBrainz artist MBID
+  const fallbackClient = new OpenKnowledgeClient({
+    storage: makeMemoryStorage(),
+    clock: { now: () => now },
+    request: async (url) => {
+      if (url.includes("haswbstatement%3AP1902%3D")) {
+        return { query: { search: [] } };
+      }
+      if (url.includes(`haswbstatement%3AP434%3D${MBID_B}`)) {
+        return { query: { search: [{ title: "Q99900" }] } };
+      }
+      if (url.includes("ids=Q99900")) {
+        return {
+          entities: {
+            Q99900: {
+              claims: { P434: [{ mainsnak: { datavalue: { value: MBID_B } } }] },
+              sitelinks: { enwiki: { title: "Fallback Artist" } },
+            },
+          },
+        };
+      }
+      if (url.includes("/page/summary/Fallback_Artist")) {
+        return {
+          title: "Fallback Artist",
+          extract: "Verified via MusicBrainz P434 fallback.",
+          content_urls: { desktop: { page: "https://en.wikipedia.org/wiki/Fallback_Artist" } },
+        };
+      }
+      return { query: { search: [] } };
+    },
+  });
+  const fallbackArtist = await fallbackClient.lookupArtistLore({
+    artistName: "Fallback Artist",
+    spotifyArtistId: "3333333333333333333333",
+    mbid: MBID_B,
+  });
+  assert.equal(fallbackArtist.found, true);
+  assert.equal(fallbackArtist.qid, "Q99900");
+  assert.equal(fallbackArtist.artistMbid, MBID_B);
 
   // Claim mismatch fails closed
   const badAlbum = await client.lookupAlbumLore({ albumTitle: "OK Computer", spotifyAlbumId: `spotify:album:${SP_ALBUM}` });
@@ -420,7 +512,7 @@ test("release-watchlist.mjs WatchlistStore CRUD, cap, export, clear & matchWatch
 
 test("fetchFreshReleases validates shape, caches 6h, and honors X-RateLimit-Remaining via makeHttp onHeaders", async () => {
   resetFreshReleasesCooldownForTest();
-  let now = Date.UTC(2026, 11, 25, 12, 0, 0);
+  let now = Date.now();
   const storage = makeMemoryStorage();
   const cache = new Cache(storage, "lb-cache");
   let fetchCount = 0;
@@ -460,6 +552,7 @@ test("fetchFreshReleases validates shape, caches 6h, and honors X-RateLimit-Rema
   );
   assert.equal(first.fromCache, false);
   assert.equal(first.releases.length, 1);
+  assert.equal(first.expiresAt, now + FRESH_RELEASES_TTL_MS);
   assert.equal(fetchCount, 1);
 
   // Cached hit inside 6h TTL
@@ -487,8 +580,8 @@ test("fetchFreshReleases validates shape, caches 6h, and honors X-RateLimit-Rema
   );
   assert.equal(fetchCount, 1);
 
-  // After cooldown expires, invalid shape is rejected cleanly
-  now += 30000;
+  // After TTL expires, cache is bypassed and invalid shape is rejected cleanly
+  now += FRESH_RELEASES_TTL_MS + 1000;
   await assert.rejects(
     () =>
       fetchFreshReleases(
@@ -496,8 +589,9 @@ test("fetchFreshReleases validates shape, caches 6h, and honors X-RateLimit-Rema
         http,
         cache,
         {},
-        { forceRefresh: true, clock: { now: () => now } },
+        { clock: { now: () => now } },
       ),
     /invalid fresh-releases response/i,
   );
+  assert.equal(fetchCount, 2);
 });

@@ -475,4 +475,10 @@
     <string name="appearance_title">Appearance &amp; Glass</string>
     <string name="layout_header">Layout</string>
     <string name="layout_subtitle">Spacing and content width for Plus pages</string>
+    <string name="queue_summary_empty">Queue empty</string>
+    <string name="sleep_timer_tracks_heading">Stop after N tracks</string>
+    <string name="sleep_timer_tracks_end_of_track">End of track (1)</string>
+    <string name="sleep_timer_tracks_custom_hint">Custom tracks (1–99)</string>
+    <string name="sleep_timer_tracks_start">Start track timer</string>
+    <string name="sleep_timer_tracks_repeat_one_hint">Repeat 1 is active — track count only advances when changing tracks.</string>
 </resources>

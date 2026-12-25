@@ -5,10 +5,14 @@ import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.text.format.DateFormat;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
 import com.lenerd46.spotifyplus.ArtworkSource;
+import com.lenerd46.spotifyplus.R;
+import com.lenerd46.spotifyplus.References;
+import com.lenerd46.spotifyplus.api2.Api2Runtime;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -18,17 +22,40 @@ import java.util.concurrent.*;
 /** Playback history lives inside Spotify's Queue sheet, above the unchanged upcoming queue. */
 public final class QueuePlaybackHistory {
     private static final int TAG=0x53504851;
+    private static final String SUMMARY_PILL_TAG="plus:queue_summary_pill";
     private static final ExecutorService images=Executors.newFixedThreadPool(2);
     private static final Handler main=new Handler(Looper.getMainLooper());
     private static final LruCache<String,Bitmap> covers=new LruCache<String,Bitmap>(4*1024*1024){protected int sizeOf(String key,Bitmap image){return image.getByteCount();}};
-    private final LinearLayout section,rows;
+    private final LinearLayout section,rows,summaryPill;
+    private final TextView summaryLabel;
     private final ScrollView scroll;
     private String signature="";
+    private String lastSummaryText="";
     private int visibleLimit=20;
     private final Runnable update=new Runnable(){public void run(){if(!section.isAttachedToWindow())return;render();section.postDelayed(this,1000);}};
     private QueuePlaybackHistory(LinearLayout parent,View content){
         Context context=parent.getContext();
         section=FeatureSheets.column(context);section.setPadding(dp(16),dp(8),dp(16),dp(8));
+        summaryPill=new LinearLayout(context);
+        summaryPill.setTag(SUMMARY_PILL_TAG);
+        summaryPill.setOrientation(LinearLayout.HORIZONTAL);
+        summaryPill.setGravity(Gravity.CENTER_VERTICAL);
+        summaryPill.setPadding(dp(12),dp(9),dp(12),dp(9));
+        summaryPill.setClickable(true);
+        summaryPill.setFocusable(true);
+        summaryPill.setOnClickListener(v->CustomSleepTimer.show());
+        summaryLabel=FeatureSheets.text(context,"",13);
+        summaryLabel.setTypeface(null,Typeface.BOLD);
+        summaryLabel.setMaxLines(2);
+        summaryLabel.setEllipsize(TextUtils.TruncateAt.END);
+        summaryLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        summaryPill.addView(summaryLabel,new LinearLayout.LayoutParams(-1,-2));
+        SheetStyle.notice(summaryPill,summaryLabel);
+        if(section.findViewWithTag(SUMMARY_PILL_TAG)==null){
+            LinearLayout.LayoutParams pillParams=new LinearLayout.LayoutParams(-1,-2);
+            pillParams.bottomMargin=dp(8);
+            section.addView(summaryPill,pillParams);
+        }
         TextView heading=FeatureSheets.text(context,"Previously played",16);heading.setTypeface(null,1);heading.setPadding(0,0,0,dp(6));section.addView(heading);
         scroll=new ScrollView(context){
             @Override public boolean dispatchTouchEvent(MotionEvent event){
@@ -58,7 +85,28 @@ public final class QueuePlaybackHistory {
     }
     private int dp(int value){return FeatureSheets.dp(section.getContext(),value);}
     private void start(){section.removeCallbacks(update);section.post(update);RecentlyPlayed.refreshFromQueue(()->{if(section.isAttachedToWindow())render();});}
+    private void renderSummary(){
+        boolean use24Hour=DateFormat.is24HourFormat(section.getContext());
+        QueueSummaryCalculator.Summary summary=QueueSummaryCalculator.calculate(
+                Api2Runtime.readQueueSummaryInput(System.currentTimeMillis(),use24Hour)
+        );
+        String displayText=summary.text();
+        String displayDesc=summary.contentDescription();
+        if(summary.isEmpty()){
+            String emptyLabel=References.getString(R.string.queue_summary_empty);
+            if(emptyLabel!=null&&!emptyLabel.isEmpty()){
+                displayText=displayText.replace("Queue empty",emptyLabel);
+                displayDesc=displayDesc.replace("Queue empty",emptyLabel);
+            }
+        }
+        if(!displayText.equals(lastSummaryText)){
+            lastSummaryText=displayText;
+            summaryLabel.setText(displayText);
+            summaryPill.setContentDescription(displayDesc);
+        }
+    }
     private void render(){
+        renderSummary();
         java.util.List<PlaybackHistory.Entry> entries=RecentlyPlayed.entries();
         StringBuilder fingerprint=new StringBuilder().append(visibleLimit);
         for(PlaybackHistory.Entry entry:entries)fingerprint.append('|').append(entry.playedAt).append(entry.track.uri).append(entry.track.title).append(entry.track.artwork);

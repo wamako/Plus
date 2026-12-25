@@ -392,6 +392,7 @@ public class SleepTimerHook extends SpotifyHook {
                     Object durationAction = findFieldValueByType(durationController, durationActionMethod.getDeclaringClass());
                     if (durationAction == null) throw new IllegalStateException("Could not find " + durationActionMethod.getDeclaringClass().getName() + " inside " + durationController.getClass().getName());
                     durationActionMethod.invoke(durationAction, durationRequest);
+                    com.lenerd46.spotifyplus.features.CustomSleepTimer.cancel();
                 } catch (Throwable throwable) {
                     XposedBridge.log("[SpotifyPlus] Failed to submit the custom sleep timer duration.");
                     XposedBridge.log(throwable);

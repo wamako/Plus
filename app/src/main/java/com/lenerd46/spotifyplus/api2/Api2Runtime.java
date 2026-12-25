@@ -71,6 +71,14 @@ public final class Api2Runtime {
     private static final DexKitLifecycle DEXKIT_LIFECYCLE=new DexKitLifecycle();
     private record SnapshotCache(WeakReference<Object> stateRef, PlayerStateSnapshot snapshot) {}
     private static volatile SnapshotCache lastSnapshotCache;
+    private record QueueMetadataCache(
+            WeakReference<Object> stateRef,
+            String currentUri,
+            long currentDurationMs,
+            boolean repeatingTrack,
+            List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcomingTracks
+    ) {}
+    private static volatile QueueMetadataCache lastQueueMetadataCache;
     private static volatile WeakReference<Object> lastServicesState=new WeakReference<>(null);
     private static volatile ClassLoader hookLoader;
     private static volatile DexKitBridge hookDex;
@@ -631,6 +639,155 @@ public final class Api2Runtime {
 
     static void clearSnapshotCacheForTest() {
         lastSnapshotCache = null;
+        lastQueueMetadataCache = null;
+    }
+
+    public static String currentTrackUri() {
+        PlayerStateSnapshot snap = extractPlayerStateSnapshot(References.playerState.get());
+        return snap != null && snap.inspectable ? snap.uri : "";
+    }
+
+    public static boolean isRepeatOneActive() {
+        QueueMetadataCache meta = extractQueueMetadata(References.playerState.get());
+        return meta != null && meta.repeatingTrack();
+    }
+
+    public static com.lenerd46.spotifyplus.features.QueueSummaryCalculator.Input readQueueSummaryInput(
+            long nowEpochMs,
+            Boolean use24Hour
+    ) {
+        long sleepDurationLeftMs = com.lenerd46.spotifyplus.features.CustomSleepTimer.activeDurationRemainingMs();
+        int sleepTracksLeft = com.lenerd46.spotifyplus.features.CustomSleepTimer.activeTrackCountRemaining();
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        java.util.Locale locale = java.util.Locale.getDefault();
+        Object state = References.playerState.get();
+        if (state == null) {
+            return com.lenerd46.spotifyplus.features.QueueSummaryCalculator.Input.empty(
+                    sleepDurationLeftMs, sleepTracksLeft, nowEpochMs, zone, locale, use24Hour
+            );
+        }
+        PlayerStateSnapshot snap = extractPlayerStateSnapshot(state);
+        QueueMetadataCache meta = extractQueueMetadata(state);
+        if (snap == null || !snap.inspectable || meta == null) {
+            return com.lenerd46.spotifyplus.features.QueueSummaryCalculator.Input.empty(
+                    sleepDurationLeftMs, sleepTracksLeft, nowEpochMs, zone, locale, use24Hour
+            );
+        }
+        boolean effectivelyPaused = snap.isPaused || !snap.isPlaying;
+        long livePosMs = snap.livePositionMs(nowEpochMs);
+        return new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.Input(
+                meta.currentUri(),
+                meta.currentDurationMs(),
+                livePosMs,
+                snap.playbackSpeed,
+                effectivelyPaused,
+                meta.repeatingTrack(),
+                meta.upcomingTracks(),
+                sleepDurationLeftMs,
+                sleepTracksLeft,
+                nowEpochMs,
+                zone,
+                locale,
+                use24Hour
+        );
+    }
+
+    private static QueueMetadataCache extractQueueMetadata(Object state) {
+        if (state == null) return null;
+        QueueMetadataCache cached = lastQueueMetadataCache;
+        if (cached != null && cached.stateRef().get() == state) {
+            return cached;
+        }
+        QueueMetadataCache computed = extractQueueMetadataUncached(state);
+        lastQueueMetadataCache = computed;
+        return computed;
+    }
+
+    private static QueueMetadataCache extractQueueMetadataUncached(Object state) {
+        String currentUri = "";
+        long currentDurationMs = extractOptionalLong(state, "duration", 0L);
+        boolean repeatingTrack = false;
+        List<com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack> upcoming = new ArrayList<>();
+        try {
+            Object track = unwrapOptionalValue(callOptionalMethod(state, "track"));
+            if (track != null) {
+                Object rawUri = callOptionalMethod(track, "uri");
+                if (rawUri != null) currentUri = String.valueOf(rawUri).trim();
+                if (currentDurationMs <= 0L) {
+                    Object rawMeta = callOptionalMethod(track, "metadata");
+                    if (rawMeta instanceof Map<?, ?> meta) {
+                        currentDurationMs = com.lenerd46.spotifyplus.features.QueueSummaryCalculator.parseDurationMs(meta.get("duration"));
+                    }
+                }
+            }
+            Object options = unwrapOptionalValue(callOptionalMethod(state, "options"));
+            if (options != null) {
+                Object rawRepeatTrack = unwrapOptionalValue(callOptionalMethod(options, "repeatingTrack"));
+                repeatingTrack = Boolean.TRUE.equals(rawRepeatTrack);
+            }
+            Object rawNext = unwrapOptionalValue(callOptionalMethod(state, "nextTracks"));
+            if (rawNext instanceof Iterable<?> iterable) {
+                for (Object rawItem : iterable) {
+                    Object item = unwrapOptionalValue(rawItem);
+                    if (item == null) continue;
+                    Object itemUriObj = callOptionalMethod(item, "uri");
+                    String itemUri = itemUriObj != null ? String.valueOf(itemUriObj).trim() : "";
+                    Object itemProviderObj = unwrapOptionalValue(callOptionalMethod(item, "provider"));
+                    String provider = itemProviderObj != null ? String.valueOf(itemProviderObj).trim() : "";
+                    long itemDurationMs = 0L;
+                    Object itemMetaObj = callOptionalMethod(item, "metadata");
+                    if (itemMetaObj instanceof Map<?, ?> itemMeta) {
+                        itemDurationMs = com.lenerd46.spotifyplus.features.QueueSummaryCalculator.parseDurationMs(itemMeta.get("duration"));
+                        if (provider.isEmpty()) {
+                            Object metaProvider = itemMeta.get("provider");
+                            if (metaProvider != null) {
+                                provider = String.valueOf(metaProvider).trim();
+                            } else if ("true".equalsIgnoreCase(String.valueOf(itemMeta.get("is_autoplay")))) {
+                                provider = "autoplay";
+                            }
+                        }
+                    }
+                    if (itemDurationMs <= 0L) {
+                        itemDurationMs = extractOptionalLong(item, "duration", 0L);
+                    }
+                    upcoming.add(new com.lenerd46.spotifyplus.features.QueueSummaryCalculator.UpcomingTrack(
+                            itemUri, provider, itemDurationMs
+                    ));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new QueueMetadataCache(
+                new WeakReference<>(state),
+                currentUri,
+                currentDurationMs,
+                repeatingTrack,
+                List.copyOf(upcoming)
+        );
+    }
+
+    private static Object unwrapOptionalValue(Object raw) {
+        if (raw == null) return null;
+        if (raw instanceof String || raw instanceof Number || raw instanceof Boolean
+                || raw instanceof Map<?, ?> || raw instanceof Iterable<?>) {
+            return raw;
+        }
+        try {
+            Object val = Optionals.get(raw);
+            if (val != null) return val;
+        } catch (Throwable ignored) {}
+        try {
+            Object present = XposedHelpers.callMethod(raw, "c");
+            if (present instanceof Boolean b) {
+                return b ? XposedHelpers.callMethod(raw, "b") : null;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object present = XposedHelpers.callMethod(raw, "isPresent");
+            if (present instanceof Boolean b) {
+                return b ? XposedHelpers.callMethod(raw, "get") : null;
+            }
+        } catch (Throwable ignored) {}
+        return raw;
     }
 
     private static PlayerStateSnapshot extractPlayerStateSnapshot(Object state) {
@@ -736,6 +893,9 @@ public final class Api2Runtime {
             if(state!=null){
                 Utils.playerState=state;
                 snap=extractPlayerStateSnapshot(state);
+                if(snap!=null&&snap.inspectable&&!snap.uri.isEmpty()){
+                    try{com.lenerd46.spotifyplus.features.CustomSleepTimer.onTrackUriObserved(snap.uri);}catch(Throwable ignored){}
+                }
                 dispatchServicesIfNew(state);
                 if(DISPATCH_GATE.shouldDispatchApi2Theme(snap)){try{ThemeHook.onPlayerState(state);}catch(Throwable ignored){}}
                 if(DISPATCH_GATE.shouldDispatchLegacyTheme(snap)){try{com.lenerd46.spotifyplus.hooks.ThemeHook.onPlayerState(state);}catch(Throwable ignored){}}
@@ -747,6 +907,9 @@ public final class Api2Runtime {
     public static void onPlayerState(Object state){
         if(state==null)return;
         PlayerStateSnapshot snap=extractPlayerStateSnapshot(state);
+        if(snap!=null&&snap.inspectable&&!snap.uri.isEmpty()){
+            try{com.lenerd46.spotifyplus.features.CustomSleepTimer.onTrackUriObserved(snap.uri);}catch(Throwable ignored){}
+        }
         long nowMs=System.currentTimeMillis();
         if(DISPATCH_GATE.shouldDispatchPodcastSponsorSkip(snap,nowMs)){
             try{com.lenerd46.spotifyplus.features.PodcastSponsorSkip.onPlayerState(state);}catch(Throwable ignored){}

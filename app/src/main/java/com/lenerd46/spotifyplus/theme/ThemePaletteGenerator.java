@@ -400,8 +400,10 @@ public final class ThemePaletteGenerator {
         boolean sameHueChromatic = bgHsl[1] >= 0.25f && hueDistance(bgHsl[0], accentHsl[0]) < 45f;
         double minBg = sameHueChromatic ? 8.0 : 7.0;
         double minSurface = sameHueChromatic ? 6.0 : 5.5;
-        int result = ThemeContrast.ensure(opaqueAccent, opaqueBg, WHITE, minBg);
-        result = ThemeContrast.ensure(result, opaqueSurface, WHITE, minSurface);
+        int bgTarget = ThemeContrast.luminance(opaqueBg) > 0.35 ? 0xFF000000 : WHITE;
+        int surfaceTarget = ThemeContrast.luminance(opaqueSurface) > 0.35 ? 0xFF000000 : WHITE;
+        int result = ThemeContrast.ensure(opaqueAccent, opaqueBg, bgTarget, minBg);
+        result = ThemeContrast.ensure(result, opaqueSurface, surfaceTarget, minSurface);
         return result;
     }
 

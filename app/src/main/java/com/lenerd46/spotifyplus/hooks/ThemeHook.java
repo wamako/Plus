@@ -2078,8 +2078,75 @@ public class ThemeHook extends SpotifyHook {
                     nativeViews.put((View) param.thisObject, currentNativePalette());
                 }
             });
+            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!paletteEnabled()) return;
+                    View view = (View) param.thisObject;
+                    if (view == null) return;
+                    PaletteColors current = currentNativePalette();
+                    PaletteColors previous = nativeViews.get(view);
+                    if (previous == current) return;
+                    if (previous == null) {
+                        nativeViews.put(view, current);
+                        return;
+                    }
+                    try {
+                        NativePaletteRefresh refresh = new NativePaletteRefresh();
+                        GlassStyle.refreshSavedPalette(view, refresh, previous, current);
+                        animatedBackground.refreshSavedPalette(view, refresh, previous, current);
+                        refresh.refresh(view, previous, current);
+                        nativeViews.put(view, current);
+                    } catch (Throwable throwable) {
+                        XposedBridge.log("[SpotifyPlus] Attached view palette refresh failed for " + view.getClass().getName());
+                        XposedBridge.log(throwable);
+                    }
+                }
+            });
         } catch (Throwable throwable) {
             XposedBridge.log(throwable);
+        }
+    }
+
+    private static void seedMountedViewsIfUntracked(PaletteColors fallback) {
+        if (!paletteEnabled()) return;
+        Set<View> roots = Collections.newSetFromMap(new IdentityHashMap<>());
+        synchronized (activityPaletteGenerations) {
+            for (Activity activity : activityPaletteGenerations.keySet()) {
+                if (activity != null && !activity.isDestroyed() && activity.getWindow() != null) {
+                    roots.add(activity.getWindow().getDecorView());
+                }
+            }
+        }
+        Activity visible = visibleActivity.get();
+        if (visible != null && !visible.isDestroyed() && visible.getWindow() != null) {
+            roots.add(visible.getWindow().getDecorView());
+        }
+        Activity current = com.lenerd46.spotifyplus.References.currentActivity;
+        if (current != null && !current.isDestroyed() && current.getWindow() != null) {
+            roots.add(current.getWindow().getDecorView());
+        }
+        if (roots.isEmpty()) return;
+        List<View> untracked = new ArrayList<>();
+        java.util.ArrayDeque<View> stack = new java.util.ArrayDeque<>(roots);
+        while (!stack.isEmpty()) {
+            View node = stack.pop();
+            if (node == null || !node.isAttachedToWindow()) continue;
+            if (!nativeViews.containsKey(node)) {
+                untracked.add(node);
+            }
+            if (node instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View child = group.getChildAt(i);
+                    if (child != null) stack.push(child);
+                }
+            }
+        }
+        if (untracked.isEmpty()) return;
+        synchronized (nativeViews) {
+            for (View node : untracked) {
+                nativeViews.putIfAbsent(node, fallback);
+            }
         }
     }
 
@@ -2087,6 +2154,9 @@ public class ThemeHook extends SpotifyHook {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             themeHandler.post(ThemeHook::refreshNativeViews);
             return;
+        }
+        if (paletteEnabled()) {
+            seedMountedViewsIfUntracked(DEFAULT_NATIVE_PALETTE);
         }
         PaletteColors next = currentNativePalette();
         Map<View, PaletteColors> views;

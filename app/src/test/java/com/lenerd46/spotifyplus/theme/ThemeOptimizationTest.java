@@ -93,4 +93,39 @@ public class ThemeOptimizationTest {
         assertTrue("Expected blue-on-blue surface contrast >= 6.0, got " + ThemeContrast.ratio(resolved, blueSurface),
                 ThemeContrast.ratio(resolved, blueSurface) >= 6.0);
     }
+
+    @Test
+    public void fadeCoordinatorCancelsPendingRapidSkipOnABATransition() {
+        FadeCoordinator coordinator = new FadeCoordinator(480L, 6, 75L, 450L, 120L);
+        FadeCoordinator.StartPlan firstA = coordinator.begin(1000L);
+        assertTrue(coordinator.isActive());
+
+        // Skip A -> B within rapid-skip window queues debounced jump for B.
+        FadeCoordinator.StartPlan pendingB = coordinator.begin(1100L);
+        assertTrue(pendingB.rapidSkip());
+        assertFalse(coordinator.isCurrent(firstA.token()));
+        assertTrue(coordinator.isCurrent(pendingB.token()));
+
+        // Skip B -> A where active.sameAs(A): cancelIfActive must cancel pending B jump.
+        assertTrue(coordinator.cancelIfActive());
+        assertFalse(coordinator.isActive());
+        assertFalse(coordinator.isCurrent(pendingB.token()));
+        assertFalse(coordinator.finishFinal(pendingB.token()));
+        assertFalse(coordinator.cancelIfActive());
+    }
+
+    @Test
+    public void activeTrackAccentColorDarkensOnLightCustomThemesInsteadOfGoingWhite() {
+        int lightBg = 0xFFF5F5F5;
+        int lightSurface = 0xFFEBEBEB;
+        int blueAccent = 0xFF1D4ED8;
+        int resolved = ThemePaletteGenerator.activeTrackAccentColor(blueAccent, lightBg, lightSurface);
+
+        assertNotEquals("Light theme active track accent must never wash out to white",
+                ThemePaletteGenerator.WHITE, resolved);
+        double bgRatio = ThemeContrast.ratio(resolved, lightBg);
+        double surfRatio = ThemeContrast.ratio(resolved, lightSurface);
+        assertTrue("Expected light bg contrast >= 7.0, got " + bgRatio, bgRatio >= 7.0);
+        assertTrue("Expected light surface contrast >= 5.5, got " + surfRatio, surfRatio >= 5.5);
+    }
 }

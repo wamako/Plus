@@ -206,6 +206,7 @@ def patch_api2_theme_hooks(source: Path) -> None:
         theme_text = theme_path.read_text(encoding='utf-8')
     if 'UNIFIED_THEME_SYNC_V2' in theme_text:
         _apply_theme_v5(theme_path)
+        _apply_theme_v6(theme_path)
         return
 
     # Upgrade translucent floating mini-player / bottom-nav pill tinting (applies cleanly on both pristine and V1-patched ThemeHook).
@@ -286,6 +287,7 @@ def patch_api2_theme_hooks(source: Path) -> None:
 
     if 'UNIFIED_THEME_SYNC_V1' in theme_text:
         _apply_theme_v5(theme_path)
+        _apply_theme_v6(theme_path)
         return
 
     # 1. Replace light lavender DEFAULT_COLORS with rich dark default colors.
@@ -741,6 +743,7 @@ def patch_api2_theme_hooks(source: Path) -> None:
     }"""
     change(theme_path, old_with_auto, new_with_auto)
     _apply_theme_v5(theme_path)
+    _apply_theme_v6(theme_path)
 
 
 def _apply_theme_v5(theme_path: Path) -> None:
@@ -1113,6 +1116,162 @@ def _apply_theme_v5(theme_path: Path) -> None:
             com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(unifiedState, instance.active.colors);''',
         '''            instance.applySaved(false);
             com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(unifiedState, instance.active.colors);''',
+    )
+
+
+def _apply_theme_v6(theme_path: Path) -> None:
+    """Pre-merge audit fixup (idempotent via UNIFIED_THEME_SYNC_V6):
+    1. Invalidate UnifiedThemeStore cache after direct configurationFile write.
+    2. Cancel pending fade/debounce on A->B->A rapid skip when active.sameAs(next).
+    3. Reuse collected Compose RecomposeScopes across intermediate fade steps.
+    """
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V6' in text:
+        return
+
+    change(
+        theme_path,
+        '''    private Runnable activeDebounceRunnable;
+    private final FadeCoordinator fadeCoordinator = new FadeCoordinator(FADE_MILLIS, MAX_FADE_STEPS, MIN_STEP_INTERVAL_MS, RAPID_SKIP_WINDOW_MS, RAPID_SKIP_DEBOUNCE_MS);''',
+        '''    private Runnable activeDebounceRunnable;
+    // UNIFIED_THEME_SYNC_V6
+    private List<Object> cachedFadeScopes;
+    private final FadeCoordinator fadeCoordinator = new FadeCoordinator(FADE_MILLIS, MAX_FADE_STEPS, MIN_STEP_INTERVAL_MS, RAPID_SKIP_WINDOW_MS, RAPID_SKIP_DEBOUNCE_MS);''',
+    )
+
+    change(
+        theme_path,
+        '''                instance.configurationFile.finishWrite(output);
+            } catch (Exception error) {
+                instance.configurationFile.failWrite(output);
+                throw error;
+            }''',
+        '''                instance.configurationFile.finishWrite(output);
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.invalidateCache();
+            } catch (Exception error) {
+                instance.configurationFile.failWrite(output);
+                throw error;
+            }''',
+    )
+
+    change(
+        theme_path,
+        '''            int invalidated = 0;
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            List<Object> matchingScopes = new ArrayList<>();
+            for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                Object composition = entry.getKey();
+                if (compositionState.getInt(composition) == 3) continue;
+                // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                pendingComposers.put(compositionComposer.get(composition), true);
+                matchingScopes.clear();
+                synchronized (compositionLock.get(composition)) {
+                    Object[] slots = (Object[]) slotValues.get(compositionSlots.get(composition));
+                    if (slots != null) {
+                        for (Object value : slots) {
+                            if (scopeType.isInstance(value) && seen.add(value)) {
+                                matchingScopes.add(value);
+                            }
+                        }
+                    }
+                }
+                for (Object value : matchingScopes) {
+                    if ((Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            }''',
+        '''            int invalidated = 0;
+            if (!report && cachedFadeScopes != null) {
+                for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                    Object composition = entry.getKey();
+                    if (compositionState.getInt(composition) == 3) continue;
+                    pendingComposers.put(compositionComposer.get(composition), true);
+                }
+                for (Object value : cachedFadeScopes) {
+                    if ((Boolean) scopeValid.invoke(value)) {
+                        scopeInvalidate.invoke(value);
+                        invalidated++;
+                    }
+                }
+            } else {
+                Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                List<Object> matchingScopes = new ArrayList<>();
+                List<Object> collected = !report ? new ArrayList<>() : null;
+                for (Map.Entry<Object, Boolean> entry : compositions.entries()) {
+                    Object composition = entry.getKey();
+                    if (compositionState.getInt(composition) == 3) continue;
+                    // Theme locals also feed skippable provider groups whose ordinary parameters stay unchanged.
+                    pendingComposers.put(compositionComposer.get(composition), true);
+                    matchingScopes.clear();
+                    synchronized (compositionLock.get(composition)) {
+                        Object[] slots = (Object[]) slotValues.get(compositionSlots.get(composition));
+                        if (slots != null) {
+                            for (Object value : slots) {
+                                if (scopeType.isInstance(value) && seen.add(value)) {
+                                    matchingScopes.add(value);
+                                }
+                            }
+                        }
+                    }
+                    for (Object value : matchingScopes) {
+                        if ((Boolean) scopeValid.invoke(value)) {
+                            if (collected != null) collected.add(value);
+                            scopeInvalidate.invoke(value);
+                            invalidated++;
+                        }
+                    }
+                }
+                cachedFadeScopes = collected;
+            }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void cancelFade() {
+        fadeToken++;
+        fadeCoordinator.cancel();
+        if (activeFadeCallback != null) {''',
+        '''    private void cancelFade() {
+        fadeToken++;
+        fadeCoordinator.cancel();
+        cachedFadeScopes = null;
+        if (activeFadeCallback != null) {''',
+    )
+
+    change(
+        theme_path,
+        '''        public synchronized boolean isCurrent(int candidateToken) {
+            return candidateToken == token && active;
+        }''',
+        '''        public synchronized boolean isCurrent(int candidateToken) {
+            return candidateToken == token && active;
+        }
+
+        public synchronized boolean isActive() {
+            return active;
+        }
+
+        public synchronized boolean cancelIfActive() {
+            if (!active) return false;
+            token++;
+            active = false;
+            return true;
+        }''',
+    )
+
+    change(
+        theme_path,
+        '''    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        if (active.sameAs(next)) return;''',
+        '''    private void fadeTo(Palette next) throws ReflectiveOperationException {
+        if (active.sameAs(next)) {
+            if (activeFadeCallback != null || activeDebounceRunnable != null || fadeCoordinator.isActive()) {
+                cancelFade();
+            }
+            return;
+        }''',
     )
 
 

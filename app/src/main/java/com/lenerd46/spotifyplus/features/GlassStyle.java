@@ -97,10 +97,11 @@ public final class GlassStyle {
         }
         float radius=FeatureSheets.dp(view.getContext(),category.equals("headers") || category.equals("cards") ? 20 : 40);
         boolean cardSurface = "cards".equals(category);
+        boolean playerSurface = "player".equals(category);
         int left=view.getPaddingLeft(),top=view.getPaddingTop(),right=view.getPaddingRight(),bottom=view.getPaddingBottom();
         if (old.decoration!=null) old.decoration.release();
         else if (view.getBackground() instanceof Surface previous) previous.release();
-        old.decoration=new Surface(view,radius,config,cardSurface);
+        old.decoration=new Surface(view,radius,config,cardSurface,playerSurface);
         view.setBackground(old.decoration);
         view.setPadding(left,top,right,bottom);
     }
@@ -176,12 +177,13 @@ public final class GlassStyle {
             scheduleVisit(false);
         }
         @Override public void onScrollChanged() {
-            if (!running || !root.hasWindowFocus()) return;
+            if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
             long now = android.os.SystemClock.uptimeMillis();
             long interval = Math.max(120L, AppearanceController.getActiveConfig().captureIntervalMs());
             if (now - lastScrollEpochAt >= interval) {
                 lastScrollEpochAt = now;
                 bumpBackdropEpoch();
+                invalidateCapturedSurfaces();
             }
         }
         @Override public void run() {
@@ -258,6 +260,16 @@ public final class GlassStyle {
         HeaderLayers.restore(view);
     }
 
+    private static void invalidateCapturedSurfaces() {
+        for (Saved saved : new ArrayList<>(changed.values())) {
+            if (saved == null || saved.decoration == null || saved.decoration.cardSurface) continue;
+            View owner = saved.decoration.owner.get();
+            if (owner != null && owner.isAttachedToWindow() && owner.isShown()) {
+                saved.decoration.invalidateSelf();
+            }
+        }
+    }
+
     public static void releaseBitmaps() {
         for(Saved saved:new ArrayList<>(changed.values()))
             if(saved.decoration!=null) saved.decoration.release();
@@ -302,10 +314,17 @@ public final class GlassStyle {
 
     public static void show() { AppearanceSettings.show(); }
 
+    private static final int PLAYER_SCRIM_BOOST = 28;
+
+    static int applyPlayerScrimFloor(int scrimAlpha, boolean playerSurface) {
+        return playerSurface ? Math.min(240, scrimAlpha + PLAYER_SCRIM_BOOST) : scrimAlpha;
+    }
+
     private static final class Surface extends Drawable {
         final WeakReference<View> owner; Bitmap backdrop;long captured;long capturedEpoch=-1L;boolean capturing,pending;
         final AppearanceProfiles.ResolvedAppearanceConfig config;
         final boolean cardSurface;
+        final boolean playerSurface;
         private Runnable captureTask;
         private int backdropScrim;
         private int backdropBase;
@@ -321,11 +340,12 @@ public final class GlassStyle {
         LinearGradient fillShader,strokeShader;
         Surface(View view,float radius,int intensity) {
             this(view, radius, AppearanceProfiles.resolve(Collections.singletonMap("intensity",intensity),
-                    AppearanceProfiles.SystemAccessibilityState.DEFAULT), false);
+                    AppearanceProfiles.SystemAccessibilityState.DEFAULT), false, false);
         }
-        Surface(View view,float radius,AppearanceProfiles.ResolvedAppearanceConfig config, boolean cardSurface) {
+        Surface(View view,float radius,AppearanceProfiles.ResolvedAppearanceConfig config, boolean cardSurface, boolean playerSurface) {
             owner=new WeakReference<>(view); this.radius=radius; this.config=config; this.intensity=config.intensity();
             this.cardSurface = cardSurface;
+            this.playerSurface = playerSurface;
             updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
         }
         void updateTheme(int generation) {
@@ -348,7 +368,7 @@ public final class GlassStyle {
                 flatScrim = flat.scrimAlpha();
                 resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, lastBrightestBackdrop);
                 backdropBase = resolvedTint.baseColor();
-                backdropScrim = resolvedTint.scrimAlpha();
+                backdropScrim = applyPlayerScrimFloor(resolvedTint.scrimAlpha(), playerSurface);
             }
             fillShader = null;
             strokeShader = null;
@@ -446,7 +466,7 @@ public final class GlassStyle {
                             brightest
                     );
                     backdropBase = resolvedTint.baseColor();
-                    backdropScrim = resolvedTint.scrimAlpha();
+                    backdropScrim = applyPlayerScrimFloor(resolvedTint.scrimAlpha(), playerSurface);
                 } else {
                     backdropBase=config.flatGlassBase();
                     // Keep the legacy Balanced gray tint where it satisfies the selected contrast budget.
@@ -456,7 +476,7 @@ public final class GlassStyle {
                                 com.lenerd46.spotifyplus.theme.ThemeContrast.over((config.scrimAlpha()<<24)|(legacy&0xffffff),brightest));
                         if (com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(0xffffffff,rendered)>=4.5) backdropBase=legacy;
                     }
-                    backdropScrim=config.readableGlassScrim(brightest,backdropBase);
+                    backdropScrim=applyPlayerScrimFloor(config.readableGlassScrim(brightest,backdropBase), playerSurface);
                 }
                 cached.put(this, true);
                 while (cached.size() > config.maxSurfaces()) {

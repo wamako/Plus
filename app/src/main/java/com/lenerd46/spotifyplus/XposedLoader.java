@@ -167,28 +167,53 @@ public class XposedLoader implements IXposedHookLoadPackage, IXposedHookZygoteIn
                 StartupDiagnostics.initialize("Theme", () -> new ThemeHook((Application) param.thisObject).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Glass styling", () -> new GlassStyleHook(context).init(lpparam, bridge));
                 StartupDiagnostics.initialize("Extension host", () -> com.lenerd46.spotifyplus.api2.Api2Runtime.initialize(context, lpparam.classLoader, bridge, modulePath));
+                com.lenerd46.spotifyplus.api2.Api2Runtime.registerDexKitBridge(bridge, () -> bridge = null);
+                StartupDiagnostics.initialize("Early player state capture", () -> XposedHelpers.findAndHookMethod(
+                        "com.spotify.player.model.AutoValue_PlayerState$Builder",
+                        lpparam.classLoader,
+                        "build",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam p) {
+                                Object state = p.getResult();
+                                if (state != null) {
+                                    References.playerState = new WeakReference<>(state);
+                                }
+                            }
+                        }
+                ));
                 StartupDiagnostics.initialize("Share link sanitizer", () -> com.lenerd46.spotifyplus.hooks.ShareLinkSanitizerHook.install(lpparam));
 
                 // Defer non-initial-frame hooks until after the first Activity resume frame
-                // so cold start paints Home immediately without sacrificing hook attachment.
+                // (or 3s fallback for headless background starts) so cold start paints Home immediately.
                 deferredHooksAction[0] = () -> {
-                    new Thread(() -> StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context)), "SpotifyPlus-CacheCleanup").start();
-                    SharedPreferences prefs = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
-                    String scriptDir = prefs.getString("scripts_directory", null);
-                    if (scriptDir != null && !scriptDir.isBlank()) {
-                        StartupDiagnostics.initialize("Extension settings", () -> ScriptManager.getInstance().init(context, lpparam.classLoader));
+                    try {
+                        new Thread(() -> StartupDiagnostics.initialize("Cache cleanup", () -> cleanUpCache(context)), "SpotifyPlus-CacheCleanup").start();
+                        SharedPreferences prefs = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
+                        String scriptDir = prefs.getString("scripts_directory", null);
+                        if (scriptDir != null && !scriptDir.isBlank()) {
+                            StartupDiagnostics.initialize("Extension settings", () -> ScriptManager.getInstance().init(context, lpparam.classLoader));
+                        }
+                        StartupDiagnostics.initialize("Beautiful Lyrics", () -> new BeautifulLyricsHook().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Lyrics gradient", () -> new NowPlayingLyricsGradientHook().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Now-playing view", () -> new NowPlayingViewHook(context).init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Last.fm", () -> new LastFmHook().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Context menu", () -> new ContextMenu_AddButton().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Animated artwork", () -> new AnimatedAlbumArtwork().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Context menu compatibility", () -> new NewContextMenuHook().init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Sleep timer", () -> new SleepTimerHook(context).init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Private session", () -> new PrivateSessionHook(context).init(lpparam, bridge));
+                        StartupDiagnostics.initialize("Playback history", () -> new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge));
+                    } finally {
+                        com.lenerd46.spotifyplus.api2.Api2Runtime.markXposedDeferredHooksComplete();
                     }
-                    StartupDiagnostics.initialize("Beautiful Lyrics", () -> new BeautifulLyricsHook().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Lyrics gradient", () -> new NowPlayingLyricsGradientHook().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Now-playing view", () -> new NowPlayingViewHook(context).init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Last.fm", () -> new LastFmHook().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Context menu", () -> new ContextMenu_AddButton().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Animated artwork", () -> new AnimatedAlbumArtwork().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Context menu compatibility", () -> new NewContextMenuHook().init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Sleep timer", () -> new SleepTimerHook(context).init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Private session", () -> new PrivateSessionHook(context).init(lpparam, bridge));
-                    StartupDiagnostics.initialize("Playback history", () -> new com.lenerd46.spotifyplus.hooks.PlaybackHistoryHook(context).init(lpparam, bridge));
                 };
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    Runnable deferred = deferredHooksAction[0];
+                    if (deferred != null && deferredHooksScheduled.compareAndSet(false, true)) {
+                        deferred.run();
+                    }
+                }, 3000L);
             }
         }));
     }

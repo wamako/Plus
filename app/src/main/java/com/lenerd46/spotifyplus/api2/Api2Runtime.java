@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 /** Starts the actual API-2 host while retaining the working legacy hooks and preferences. */
 public final class Api2Runtime {
@@ -47,6 +48,9 @@ public final class Api2Runtime {
     private static volatile boolean appForeground=false;
     private static final Runnable REFRESH_RUNNABLE=Api2Runtime::refresh;
     private static final PlayerStateDispatchGate DISPATCH_GATE=new PlayerStateDispatchGate();
+    private static final DexKitLifecycle DEXKIT_LIFECYCLE=new DexKitLifecycle();
+    private record SnapshotCache(WeakReference<Object> stateRef, PlayerStateSnapshot snapshot) {}
+    private static volatile SnapshotCache lastSnapshotCache;
     private static volatile WeakReference<Object> lastServicesState=new WeakReference<>(null);
     private static volatile ClassLoader hookLoader;
     private static volatile DexKitBridge hookDex;
@@ -71,6 +75,7 @@ public final class Api2Runtime {
     }
     public static void startFailed(Throwable error){
         started=false;enabled=false;
+        DEXKIT_LIFECYCLE.markApi2DeferredDone();
         Throwable cause=error;
         for(int i=0;i<8 && cause.getCause()!=null && cause.getCause()!=cause;i++)cause=cause.getCause();
         failure="Stage: "+stage+"\n"+cause.getClass().getSimpleName()+": "+String.valueOf(cause.getMessage());
@@ -126,35 +131,105 @@ public final class Api2Runtime {
             }});
         }catch(Throwable e){startFailed(e);}
     }
-    private static void initializeDeferredHooks(){
-        if(!deferredHooksInitialized.compareAndSet(false,true))return;
-        ClassLoader loader=hookLoader;
-        DexKitBridge dex=hookDex;
-        String dataDir=hookDataDir;
-        if(loader==null||dex==null||dataDir==null)return;
-        new ThemeHook().init(dataDir,loader,dex);
-        Object initialPlayerState = References.playerState.get();
-        if (initialPlayerState != null) {
-            Utils.playerState = initialPlayerState;
-            PlayerStateSnapshot snap = extractPlayerStateSnapshot(initialPlayerState);
-            if (DISPATCH_GATE.shouldDispatchApi2Theme(snap)) {
-                try { ThemeHook.onPlayerState(initialPlayerState); } catch (Throwable ignored) {}
+    public static void registerDexKitBridge(DexKitBridge dex, Runnable onClose) {
+        DEXKIT_LIFECYCLE.register(dex, enabled, () -> {
+            hookDex = null;
+            if (Utils.bridge == dex) Utils.bridge = null;
+            if (onClose != null) onClose.run();
+        });
+    }
+
+    public static void markXposedDeferredHooksComplete() {
+        DEXKIT_LIFECYCLE.markXposedDeferredDone();
+    }
+
+    static final class DexKitLifecycle {
+        private AutoCloseable bridge;
+        private Runnable onClose;
+        private boolean api2Required = true;
+        private boolean xposedDone;
+        private boolean api2Done;
+        private boolean closed;
+
+        synchronized void register(AutoCloseable bridge, boolean api2Required, Runnable onClose) {
+            if (this.closed) {
+                closeSafely(bridge, onClose);
+                return;
+            }
+            this.bridge = bridge;
+            this.api2Required = api2Required;
+            this.onClose = onClose;
+            if (!api2Required) this.api2Done = true;
+            maybeCloseLocked();
+        }
+
+        synchronized void markXposedDeferredDone() {
+            xposedDone = true;
+            maybeCloseLocked();
+        }
+
+        synchronized void markApi2DeferredDone() {
+            api2Done = true;
+            maybeCloseLocked();
+        }
+
+        synchronized boolean isClosed() {
+            return closed;
+        }
+
+        private void maybeCloseLocked() {
+            if (closed || bridge == null || !xposedDone || (api2Required && !api2Done)) return;
+            closed = true;
+            AutoCloseable toClose = bridge;
+            Runnable callback = onClose;
+            bridge = null;
+            onClose = null;
+            closeSafely(toClose, callback);
+        }
+
+        private static void closeSafely(AutoCloseable toClose, Runnable callback) {
+            if (callback != null) {
+                try { callback.run(); } catch (Throwable ignored) {}
+            }
+            if (toClose != null) {
+                try { toClose.close(); } catch (Throwable ignored) {}
             }
         }
-        new UiInspectorHook().init(loader,dex);
-        new SongChangeHook().init(loader,dex);
-        new SleepTimerHook().init(loader,dex);
-        // Compose renderer hooks are provisional on Spotify 9.2.
-        if (!"9.2.0.2053".equals(Utils.spotifyVersion)) {
-            new ComposeHeaderTarget().init(loader,dex);
-            new MenuUITargets().init(loader,dex);
-            new PageUITargets().init(loader,dex);
-            new RegionUITargets().init(loader,dex);
-            new ComposeRegionTargets().init(loader,dex);
-        }
-        com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
-        if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);
+    }
+
+    private static void initializeDeferredHooks(){
+        if(!deferredHooksInitialized.compareAndSet(false,true))return;
+        try{
+            ClassLoader loader=hookLoader;
+            DexKitBridge dex=hookDex;
+            String dataDir=hookDataDir;
+            if(loader==null||dex==null||dataDir==null)return;
+            new ThemeHook().init(dataDir,loader,dex);
+            Object initialPlayerState = References.playerState.get();
+            if (initialPlayerState != null) {
+                Utils.playerState = initialPlayerState;
+                PlayerStateSnapshot snap = extractPlayerStateSnapshot(initialPlayerState);
+                if (DISPATCH_GATE.shouldDispatchApi2Theme(snap)) {
+                    try { ThemeHook.onPlayerState(initialPlayerState); } catch (Throwable ignored) {}
+                }
+            }
+            new UiInspectorHook().init(loader,dex);
+            new SongChangeHook().init(loader,dex);
+            new SleepTimerHook().init(loader,dex);
+            // Compose renderer hooks are provisional on Spotify 9.2.
+            if (!"9.2.0.2053".equals(Utils.spotifyVersion)) {
+                new ComposeHeaderTarget().init(loader,dex);
+                new MenuUITargets().init(loader,dex);
+                new PageUITargets().init(loader,dex);
+                new RegionUITargets().init(loader,dex);
+                new ComposeRegionTargets().init(loader,dex);
+            }
+            com.lenerd.spotifyplus.module.diagnostics.HookHealth.startupComplete=true;
+            if (com.lenerd46.spotifyplus.BuildConfig.DEBUG && "9.2.0.2053".equals(Utils.spotifyVersion)) {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(Api2Runtime::logUiPlacementDiagnostics);
+            }
+        } finally {
+            DEXKIT_LIFECYCLE.markApi2DeferredDone();
         }
     }
     private static void logUiPlacementDiagnostics() {
@@ -462,7 +537,26 @@ public final class Api2Runtime {
         scheduleRefresh(computeRefreshDelayMs(appForeground, snap, needsTokenSync));
     }
 
+    static PlayerStateSnapshot memoizedSnapshot(Object state, Function<Object, PlayerStateSnapshot> extractor) {
+        if (state == null) return null;
+        SnapshotCache cached = lastSnapshotCache;
+        if (cached != null && cached.stateRef().get() == state) {
+            return cached.snapshot();
+        }
+        PlayerStateSnapshot computed = extractor.apply(state);
+        lastSnapshotCache = new SnapshotCache(new WeakReference<>(state), computed);
+        return computed;
+    }
+
+    static void clearSnapshotCacheForTest() {
+        lastSnapshotCache = null;
+    }
+
     private static PlayerStateSnapshot extractPlayerStateSnapshot(Object state) {
+        return memoizedSnapshot(state, Api2Runtime::extractPlayerStateSnapshotUncached);
+    }
+
+    private static PlayerStateSnapshot extractPlayerStateSnapshotUncached(Object state) {
         if (state == null) return null;
         try {
             Object track = null;
@@ -585,7 +679,7 @@ public final class Api2Runtime {
             try{
                 dispatchServicesIfNew(state);
                 if(DISPATCH_GATE.shouldDispatchApi2Theme(snap))ThemeHook.onPlayerState(state);
-                NowPlayingUITarget.refresh();
+                if(appForeground)NowPlayingUITarget.refresh();
             }catch(Throwable e){Log.e("SpotifyPlus:API2","Could not publish player state",e);}
             scheduleRefresh(computeRefreshDelayMs(appForeground,snap,token.isEmpty()));
         }

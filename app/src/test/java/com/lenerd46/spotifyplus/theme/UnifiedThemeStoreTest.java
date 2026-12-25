@@ -290,4 +290,34 @@ public class UnifiedThemeStoreTest {
             dir.delete();
         }
     }
+
+    @Test
+    public void prefChangeListenerIgnoresInFlightAndMatchingWritesAndInvalidatesExternalChanges() {
+        UnifiedThemeStore.State cached = new UnifiedThemeStore.State(
+                true, true, ThemePaletteGenerator.Style.DARK, false,
+                0xFF1D4ED8, ThemePaletteGenerator.Style.DARK, false, 0.18,
+                ThemePaletteGenerator.generate(0xFF1D4ED8, ThemePaletteGenerator.Style.DARK),
+                Collections.emptyMap()
+        );
+
+        // In-flight async write (completedSeq < entrySeq) must never self-invalidate cache.
+        assertFalse(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                UnifiedThemeStore.KEY_AUTO_THEME, Boolean.FALSE, cached, 5L, 4L));
+
+        // Delayed main-thread listener delivering the exact value already cached must not invalidate.
+        assertFalse(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                UnifiedThemeStore.KEY_AUTO_THEME, Boolean.TRUE, cached, 5L, 5L));
+        assertFalse(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                UnifiedThemeStore.KEY_AUTO_FADE, Boolean.FALSE, cached, 5L, 5L));
+
+        // Non-theme preference changes must be ignored.
+        assertFalse(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                "unrelated_pref_key", "foo", cached, 5L, 5L));
+
+        // Genuine external theme pref modification or clear() (key == null) must invalidate.
+        assertTrue(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                UnifiedThemeStore.KEY_AUTO_THEME, Boolean.FALSE, cached, 5L, 5L));
+        assertTrue(UnifiedThemeStore.shouldInvalidateForPrefChangeForTest(
+                null, null, cached, 5L, 5L));
+    }
 }

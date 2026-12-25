@@ -66,10 +66,42 @@ public final class UnifiedThemeStore {
     private static final AtomicInteger internalPrefWriteDepth = new AtomicInteger(0);
     private static SharedPreferences registeredPrefs;
     private static final SharedPreferences.OnSharedPreferenceChangeListener PREFS_LISTENER = (sp, key) -> {
-        if (internalPrefWriteDepth.get() == 0 && isThemePrefKey(key)) {
-            invalidateCache();
+        if (internalPrefWriteDepth.get() > 0 || !isThemePrefKey(key)) {
+            return;
+        }
+        Object newValue = null;
+        if (key != null && sp != null) {
+            try {
+                newValue = sp.getAll().get(key);
+            } catch (Throwable ignored) {
+                newValue = null;
+            }
+        }
+        synchronized (CACHE_LOCK) {
+            if (shouldInvalidateForPrefChange(key, newValue, cachedEntry, completedWriteSeq)) {
+                cachedEntry = null;
+            }
         }
     };
+
+    static boolean shouldInvalidateForPrefChange(String key, Object newValue, CacheEntry entry, long completedSeq) {
+        if (!isThemePrefKey(key)) return false;
+        if (entry == null) return false;
+        if (completedSeq < entry.seq) return false;
+        if (key == null) return true;
+        Map<String, Object> expected = toLegacyMap(entry.state);
+        if (expected.containsKey(key) && Objects.equals(expected.get(key), newValue)) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean shouldInvalidateForPrefChangeForTest(
+            String key, Object newValue, State cachedState, long entrySeq, long completedSeq
+    ) {
+        CacheEntry entry = cachedState == null ? null : new CacheEntry(null, cachedState, "", entrySeq, null);
+        return shouldInvalidateForPrefChange(key, newValue, entry, completedSeq);
+    }
 
     private static final class DiskStamp {
         final boolean exists;

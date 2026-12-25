@@ -222,12 +222,18 @@ public final class AnimatedThemeBackground {
             {-android.R.attr.state_enabled}, {android.R.attr.state_selected},
             {android.R.attr.state_activated}, {}},
             new int[]{0x80EBEDF2, AnimatedThemePalette.TEXT, AnimatedThemePalette.TEXT, 0xFFCCD3DF});
+    private final ViewTreeObserver.OnScrollChangedListener scrollListener = () -> {
+        surfacesDirty = true;
+    };
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = () -> {
         com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.CHROME_LAYOUT.record();
         if (contentRoot == null || !contentRoot.hasWindowFocus()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastChromeUpdateAt >= 600L) {
+            forceChromeUpdate = true;
+        }
         long signature = layoutSignature(contentRoot);
         if (!forceChromeUpdate && signature == lastLayoutSignature) return;
-        long now = android.os.SystemClock.uptimeMillis();
         if (now - lastChromeUpdateAt >= 80) {
             updateChrome();
         } else if (!chromeUpdateScheduled) {
@@ -252,7 +258,7 @@ public final class AnimatedThemeBackground {
             if (player.getBackgroundTintList() != null) player.setBackgroundTintList(null);
             if (player.getBackground() != glass) player.setBackground(glass);
         }
-        boolean shouldRefresh = surfacesDirty;
+        boolean shouldRefresh = surfacesDirty || config().backgroundMotion();
         if (shouldRefresh) {
             long now = android.os.SystemClock.uptimeMillis();
             if (now - surfacesInvalidatedAt >= config().frostedInterval()) {
@@ -315,6 +321,7 @@ public final class AnimatedThemeBackground {
         contentRoot = content;
         content.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
         content.getViewTreeObserver().addOnPreDrawListener(drawListener);
+        content.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         content.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         updateChrome();
     }
@@ -634,6 +641,7 @@ public final class AnimatedThemeBackground {
             if (contentRoot.getViewTreeObserver().isAlive()) {
                 contentRoot.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
                 contentRoot.getViewTreeObserver().removeOnPreDrawListener(drawListener);
+                contentRoot.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
                 contentRoot.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
             }
         }

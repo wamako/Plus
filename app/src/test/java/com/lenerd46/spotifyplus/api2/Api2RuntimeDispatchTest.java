@@ -2,6 +2,8 @@ package com.lenerd46.spotifyplus.api2;
 
 import org.junit.Test;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.Assert.*;
 
 public class Api2RuntimeDispatchTest {
@@ -116,5 +118,75 @@ public class Api2RuntimeDispatchTest {
                 Api2Runtime.computeRefreshDelayMs(false, pausedMusic, false));
         assertEquals(Api2Runtime.REFRESH_NO_POLL,
                 Api2Runtime.computeRefreshDelayMs(false, null, true));
+    }
+
+    @Test
+    public void memoizedSnapshotCachesByStateIdentityAndRefreshesOnNewState() {
+        Api2Runtime.clearSnapshotCacheForTest();
+        try {
+            Object state1 = new Object();
+            Object state2 = new Object();
+            AtomicInteger calls = new AtomicInteger();
+
+            Api2Runtime.PlayerStateSnapshot snap1a = Api2Runtime.memoizedSnapshot(state1, s -> {
+                calls.incrementAndGet();
+                return new Api2Runtime.PlayerStateSnapshot("spotify:track:1", "img1|", false, true, false, false, 100L, 1000L, 1.0, true);
+            });
+            Api2Runtime.PlayerStateSnapshot snap1b = Api2Runtime.memoizedSnapshot(state1, s -> {
+                calls.incrementAndGet();
+                return new Api2Runtime.PlayerStateSnapshot("spotify:track:1", "img1|", false, true, false, false, 100L, 1000L, 1.0, true);
+            });
+            assertSame(snap1a, snap1b);
+            assertEquals(1, calls.get());
+
+            Api2Runtime.PlayerStateSnapshot snap2 = Api2Runtime.memoizedSnapshot(state2, s -> {
+                calls.incrementAndGet();
+                return new Api2Runtime.PlayerStateSnapshot("spotify:track:2", "img2|", false, true, false, false, 0L, 2000L, 1.0, true);
+            });
+            assertNotSame(snap1a, snap2);
+            assertEquals(2, calls.get());
+            assertEquals("spotify:track:2", snap2.uri);
+        } finally {
+            Api2Runtime.clearSnapshotCacheForTest();
+        }
+    }
+
+    @Test
+    public void dexKitLifecycleClosesOnceOnlyAfterBothDeferredPhasesComplete() {
+        // Order 1: Xposed finishes first, then API-2.
+        AtomicInteger closes1 = new AtomicInteger();
+        AtomicInteger callbacks1 = new AtomicInteger();
+        Api2Runtime.DexKitLifecycle lc1 = new Api2Runtime.DexKitLifecycle();
+        lc1.register(closes1::incrementAndGet, true, callbacks1::incrementAndGet);
+        lc1.markXposedDeferredDone();
+        assertFalse(lc1.isClosed());
+        assertEquals(0, closes1.get());
+        lc1.markApi2DeferredDone();
+        assertTrue(lc1.isClosed());
+        assertEquals(1, closes1.get());
+        assertEquals(1, callbacks1.get());
+        lc1.markApi2DeferredDone();
+        assertEquals(1, closes1.get());
+
+        // Order 2: API-2 finishes first, then Xposed.
+        AtomicInteger closes2 = new AtomicInteger();
+        AtomicInteger callbacks2 = new AtomicInteger();
+        Api2Runtime.DexKitLifecycle lc2 = new Api2Runtime.DexKitLifecycle();
+        lc2.register(closes2::incrementAndGet, true, callbacks2::incrementAndGet);
+        lc2.markApi2DeferredDone();
+        assertFalse(lc2.isClosed());
+        lc2.markXposedDeferredDone();
+        assertTrue(lc2.isClosed());
+        assertEquals(1, closes2.get());
+        assertEquals(1, callbacks2.get());
+
+        // When API-2 is not required/enabled, closing happens immediately after Xposed deferred hooks complete.
+        AtomicInteger closes3 = new AtomicInteger();
+        Api2Runtime.DexKitLifecycle lc3 = new Api2Runtime.DexKitLifecycle();
+        lc3.register(closes3::incrementAndGet, false, null);
+        assertFalse(lc3.isClosed());
+        lc3.markXposedDeferredDone();
+        assertTrue(lc3.isClosed());
+        assertEquals(1, closes3.get());
     }
 }

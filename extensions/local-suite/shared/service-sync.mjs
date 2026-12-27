@@ -22,7 +22,7 @@ export const DEFAULT_POLL_TIMEOUT_MS = 20_000;
 
 const SPOTIFY_TRACK_URI_RE = /^spotify:track:([A-Za-z0-9]+)$/;
 const SPOTIFY_TRACK_URL_RE = /^https?:\/\/open\.spotify\.com\/track\/([A-Za-z0-9]+)(?:[/?#].*)?$/i;
-const VALID_TOKEN_RE = /^[A-Za-z0-9._~+-]{8,256}$/;
+const VALID_TOKEN_RE = /^[A-Za-z0-9._~+/-]+=*$/;
 
 function parseMaybeJson(value) {
   if (value == null) return null;
@@ -69,20 +69,22 @@ export function isValidListenBrainzTokenInput(rawToken) {
   if (typeof rawToken !== "string") return false;
   if (/[\r\n\0]/.test(rawToken)) return false;
   const trimmed = rawToken.trim();
+  if (trimmed.length < 8 || trimmed.length > 256) return false;
   return VALID_TOKEN_RE.test(trimmed);
 }
 
 /**
  * ListenBrainz scrobble qualification:
- * - Must be a spotify:track:<id> play (ignores ads, episodes, delimiters, local files)
+ * - Must be a completed/qualified spotify:track:<id> play (ignores ads, episodes, delimiters, local files)
  * - Must NOT be tagged source === "listenbrainz-import" (prevents re-scrobble echo)
- * - Must NOT be marked skipped
+ * - Must NOT be marked skipped or explicitly unqualified (play === false)
  * - Must have >= 50% duration listened or >= 4 minutes listened
  */
 export function isQualifiedScrobbleEvent(event) {
   if (!event || typeof event !== "object") return false;
   if (event.source === LISTENBRAINZ_IMPORT_SOURCE) return false;
-  if (event.skipped === true) return false;
+  if (event.skipped === true || event.play === false) return false;
+  if (event.isAd === true || event.provider === "ad") return false;
   const trackId = extractSpotifyTrackId(event.uri);
   if (!trackId) return false;
   const title = String(event.title || "").trim();
@@ -326,6 +328,7 @@ export class ListenBrainzSync {
     this.accountKeyOverride =
       typeof accountKey === "string" && accountKey.trim() ? accountKey.trim() : null;
     this.requestSeq = 0;
+    this._activeFlush = null;
   }
 
   getBridgeStatus() {
@@ -385,9 +388,31 @@ export class ListenBrainzSync {
     return this._loadAccount().account.enabled === true;
   }
 
-  setEnabled(value) {
+  /**
+   * @param {boolean} value
+   * @param {{ existingEvents?: any[] | null }} [options]
+   */
+  setEnabled(value, { existingEvents = null } = {}) {
     const { envelope, accountKey, account } = this._loadAccount();
+    const wasEnabled = account.enabled;
     account.enabled = value === true;
+    if (!wasEnabled && account.enabled && Array.isArray(existingEvents) && existingEvents.length > 0) {
+      const seenSet = new Set(account.seenEventIds);
+      for (const event of existingEvents) {
+        if (!isQualifiedScrobbleEvent(event)) continue;
+        const eventId =
+          typeof event.id === "string" && event.id.trim()
+            ? event.id.trim()
+            : `${event.uri}:${Math.floor(Number(event.startedAt))}`;
+        if (!seenSet.has(eventId)) {
+          seenSet.add(eventId);
+          account.seenEventIds.push(eventId);
+        }
+      }
+      if (account.seenEventIds.length > MAX_SEEN_EVENT_IDS) {
+        account.seenEventIds.splice(0, account.seenEventIds.length - MAX_SEEN_EVENT_IDS);
+      }
+    }
     this._saveAccount(envelope, accountKey, account);
     return account.enabled;
   }
@@ -633,6 +658,18 @@ export class ListenBrainzSync {
    * @param {{ ignoreCooldown?: boolean }} [options]
    */
   async flushListens(job = null, onProgress = null, { ignoreCooldown = false } = {}) {
+    if (this._activeFlush) {
+      return this._activeFlush;
+    }
+    this._activeFlush = this._runFlushListens(job, onProgress, { ignoreCooldown });
+    try {
+      return await this._activeFlush;
+    } finally {
+      this._activeFlush = null;
+    }
+  }
+
+  async _runFlushListens(job = null, onProgress = null, { ignoreCooldown = false } = {}) {
     const bridgeStatus = this.getBridgeStatus();
     const { envelope, accountKey, account } = this._loadAccount(bridgeStatus.accountKey);
     const nowMs = this.clock();

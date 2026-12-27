@@ -6,13 +6,15 @@ export const AUDIO_FEATURES_CACHE_KEY = "@suite/audio-features-v1";
 export const LISTENING_HISTORY_KEY = "listening-history-v1";
 
 const DAY_MS = 86400000;
+const MIN_ACTIVE_DAY_LISTEN_MS = 30000;
 const WINDOW_DAYS = {
   week: 7,
   month: 30,
   year: 365,
 };
 const SENSITIVE_KEY_RE = /(?:token|secret|password|auth|accountKey|username|cookie|authorization)/i;
-const SENSITIVE_VALUE_RE = /\b(?:Token|Bearer)\s+[A-Za-z0-9._~+/-]{6,}/gi;
+const SENSITIVE_VALUE_RE =
+  /\b(?:Authorization\s*:\s*(?:Token|Bearer)\s+\S+|(?:Token|Bearer)\s+(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[A-Za-z]{16}))[A-Za-z0-9._~+/=-]{8,})/gi;
 
 export function normalizeRecapWindow(window) {
   const key = String(window || "").trim().toLowerCase();
@@ -53,8 +55,24 @@ function trackKey(event) {
   return `${artist}:${title}`;
 }
 
-function extractFeatureRecord(raw) {
+function finiteFeatureValue(value, min, max, strictMin = false) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  if (strictMin ? n <= min : n < min) return null;
+  if (n > max) return null;
+  return n;
+}
+
+function extractFeatureRecord(raw, nowMs) {
   if (!raw || typeof raw !== "object") return null;
+  if (raw.miss === true) return null;
+  if (raw.until !== undefined && raw.until !== null) {
+    const until = Number(raw.until);
+    if (Number.isFinite(until) && until <= nowMs) return null;
+  }
   const candidate =
     raw.features && typeof raw.features === "object"
       ? raw.features
@@ -63,28 +81,19 @@ function extractFeatureRecord(raw) {
         : raw.data && typeof raw.data === "object"
           ? raw.data
           : raw;
-  const rawBpm = candidate.bpm ?? candidate.tempo;
-  const rawEnergy = candidate.energy;
-  const rawValence = candidate.valence;
-  const bpm = Number.isFinite(Number(rawBpm)) && Number(rawBpm) > 0 && Number(rawBpm) < 350 ? Number(rawBpm) : null;
-  const energy =
-    Number.isFinite(Number(rawEnergy)) && Number(rawEnergy) >= 0 && Number(rawEnergy) <= 1
-      ? Number(rawEnergy)
-      : null;
-  const valence =
-    Number.isFinite(Number(rawValence)) && Number(rawValence) >= 0 && Number(rawValence) <= 1
-      ? Number(rawValence)
-      : null;
+  const bpm = finiteFeatureValue(candidate.bpm ?? candidate.tempo, 0, 400, true);
+  const energy = finiteFeatureValue(candidate.energy, 0, 1, false);
+  const valence = finiteFeatureValue(candidate.valence, 0, 1, false);
   if (bpm === null && energy === null && valence === null) return null;
   return { bpm, energy, valence };
 }
 
-function extractAudioFeaturesLookup(rawCache) {
+function extractAudioFeaturesLookup(rawCache, nowMs = Date.now()) {
   const map = new Map();
   if (!rawCache || typeof rawCache !== "object") return map;
 
   const ingest = (key, value) => {
-    const rec = extractFeatureRecord(value);
+    const rec = extractFeatureRecord(value, nowMs);
     if (!rec) return;
     const rawKey = String(key || value?.uri || value?.trackUri || value?.id || value?.trackId || "").trim();
     if (!rawKey) return;
@@ -211,7 +220,7 @@ export function buildLocalRecap(
   const activeDaySet = new Set();
   const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, plays: 0, listenedMs: 0 }));
 
-  const featureLookup = extractAudioFeaturesLookup(audioFeatures);
+  const featureLookup = extractAudioFeaturesLookup(audioFeatures, safeNow);
   let bpmSum = 0,
     bpmCount = 0,
     minBpm = Infinity,
@@ -230,8 +239,10 @@ export function buildLocalRecap(
     totalListenedMs += ms;
     if (qualified) totalPlays++;
 
-    if (qualified || ms > 0) {
+    if (qualified || ms >= MIN_ACTIVE_DAY_LISTEN_MS) {
       activeDaySet.add(dayKeyFromMs(startedAt, utc));
+    }
+    if (qualified || ms > 0) {
       const hr = hourFromMs(startedAt, utc);
       if (hr >= 0 && hr < 24) {
         hours[hr].listenedMs += ms;

@@ -581,6 +581,7 @@ function App() {
                     statsBridge,
                   });
                   setConfirmDeleteHistory(false);
+                  setImportPreview(null);
                   setTick((n) => n + 1);
                   setRecapStatus(`Deleted ${res.deletedEvents} local listening session(s).`);
                 } catch (e) {
@@ -612,11 +613,11 @@ function App() {
         label="Enable ListenBrainz scrobbling (opt-in)"
         value={lbState.enabled}
         onChange={(value) => {
-          lbSync.setEnabled(value);
+          lbSync.setEnabled(value, { existingEvents: value ? tracker.data.events : null });
           setLbTick((n) => n + 1);
           lbTask.setStatus(
             value
-              ? "ListenBrainz scrobbling enabled. Press Flush Now to submit queued listens."
+              ? "ListenBrainz scrobbling enabled for new plays. Press Flush Now to submit queued listens."
               : "ListenBrainz scrobbling disabled.",
           );
         }}
@@ -675,7 +676,7 @@ function App() {
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
         <Button
           title="Flush Now"
-          disabled={lbTask.busy || !lbState.enabled || !lbState.hasToken}
+          disabled={lbTask.busy || !lbState.enabled || !lbState.hasToken || lbState.authHalted}
           onPress={() =>
             lbTask.run(
               async (job, progress) => {
@@ -684,6 +685,7 @@ function App() {
               },
               (res) => {
                 setLbTick((n) => n + 1);
+                const partialPrefix = res.sent > 0 ? `Flushed ${res.sent} listen(s); ` : "";
                 if (res.ok) {
                   lbTask.setStatus(
                     res.sent > 0
@@ -691,17 +693,17 @@ function App() {
                       : "No pending listens to flush.",
                   );
                 } else if (res.reason === "unauthorized") {
-                  lbTask.setStatus("ListenBrainz rejected the token (401/403). Retries halted until token is updated.");
+                  lbTask.setStatus(`${partialPrefix}ListenBrainz rejected the token (401/403). Retries halted until token is updated.`);
                 } else if (res.reason === "rate_limited" || res.reason === "cooldown") {
                   lbTask.setStatus(
-                    `Rate limited. Retry available in ${Math.max(1, Math.ceil((res.retryAfterMs || 0) / 1000))}s.`,
+                    `${partialPrefix}Rate limited. Retry available in ${Math.max(1, Math.ceil((res.retryAfterMs || 0) / 1000))}s.`,
                   );
                 } else if (res.reason === "unknown") {
-                  lbTask.setStatus("Submission timed out. Affected listens were marked unknown and will not auto-retry.");
+                  lbTask.setStatus(`${partialPrefix}Submission timed out. Affected listens were marked unknown and will not auto-retry.`);
                 } else if (res.reason === "bad_request") {
-                  lbTask.setStatus(`ListenBrainz rejected ${res.failed || 0} listen(s) (HTTP 400; marked failed).`);
+                  lbTask.setStatus(`${partialPrefix}ListenBrainz rejected ${res.failed || 0} listen(s) (HTTP 400; marked failed).`);
                 } else {
-                  lbTask.setStatus(`Flush paused (${res.reason || "error"}).`);
+                  lbTask.setStatus(`${partialPrefix}Flush paused (${res.reason || "error"}).`);
                 }
               },
             )

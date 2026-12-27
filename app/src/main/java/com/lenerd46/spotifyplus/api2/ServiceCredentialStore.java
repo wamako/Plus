@@ -45,7 +45,7 @@ public final class ServiceCredentialStore {
     private static final int MAX_TOKEN_LENGTH = 256;
     private static final int MIN_TOKEN_LENGTH = 8;
     private static final int MAX_SEALED_BYTES = MAX_TOKEN_LENGTH + 64;
-    private static final Pattern TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9._~+-]{8,256}$");
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9._~+/-]+=*$");
     private static final Pattern ACCOUNT_KEY_PATTERN = Pattern.compile("^(default|[0-9a-f]{16})$");
     private static final Pattern AUTH_HEADER_PATTERN =
             Pattern.compile("(?i)(Authorization\\s*:\\s*(?:Token|Bearer)\\s+)([^\\s,;]+)");

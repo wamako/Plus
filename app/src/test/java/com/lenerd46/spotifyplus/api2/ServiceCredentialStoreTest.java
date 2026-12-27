@@ -136,6 +136,12 @@ public class ServiceCredentialStoreTest {
         assertFalse(store.saveListenBrainzToken(authPrefs, "Alice", "a".repeat(257)));
         assertFalse(store.hasListenBrainzToken(authPrefs, "Alice"));
 
+        // Base64-padded tokens without whitespace/control chars are accepted.
+        String b64Token = "YWJjZGVmZ2hpamtsbW5vcA==";
+        assertTrue(store.saveListenBrainzToken(authPrefs, "Alice", b64Token));
+        assertEquals(b64Token, store.loadListenBrainzToken(authPrefs, "Alice"));
+        store.clearListenBrainzToken(authPrefs, "Alice");
+
         String secret = "secret-lb-token-99887766";
         assertEquals("[redacted]", ServiceCredentialStore.redactToken(secret));
         String redacted = ServiceCredentialStore.redactSecrets(

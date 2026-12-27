@@ -217,6 +217,38 @@ test("Item 30: windowed recaps, streaks, peak hour, rediscoveries, and optional 
   assert.equal(weekWithTaste.tasteSummary.matchedTracks, 2);
   assert.equal(weekWithTaste.tasteSummary.avgBpm, 118);
   assert.equal(weekWithTaste.tasteSummary.moodLabel, "High-energy & upbeat");
+
+  // Regression: null energy/valence must remain null (never coerced via Number(null) === 0),
+  // and expired/miss AudioFeaturesCache entries must be ignored.
+  const partialAndExpiredCache = {
+    "3333333333333333333333": {
+      value: { tempo: 140, energy: null, valence: null },
+      miss: false,
+      until: nowMs + 60_000,
+    },
+    "1111111111111111111111": {
+      value: { tempo: 90, energy: 0.9, valence: 0.9 },
+      miss: false,
+      until: nowMs - 1, // expired TTL
+    },
+    "2222222222222222222222": {
+      value: null,
+      miss: true,
+      until: nowMs + 60_000,
+    },
+  };
+  const partialTaste = buildLocalRecap(events, {
+    window: "week",
+    nowMs,
+    audioFeatures: partialAndExpiredCache,
+    utc: true,
+  });
+  assert.ok(partialTaste.tasteSummary);
+  assert.equal(partialTaste.tasteSummary.matchedPlays, 2); // Only non-expired 3333... matched
+  assert.equal(partialTaste.tasteSummary.avgBpm, 140);
+  assert.equal(partialTaste.tasteSummary.avgEnergy, null);
+  assert.equal(partialTaste.tasteSummary.avgValence, null);
+  assert.equal(partialTaste.tasteSummary.moodLabel, "Tempo-driven");
 });
 
 test("Item 30: deterministic JSON/CSV export redacts tokens and delete requires explicit confirmation", () => {
@@ -228,6 +260,13 @@ test("Item 30: deterministic JSON/CSV export redacts tokens and delete requires 
         title: "Track Token secret123456",
         artist: "Artist A",
         startedAt: nowMs - 3600_000,
+      }),
+      makeEvent({
+        id: "e2",
+        uri: "spotify:track:5555555555555555555555",
+        title: "Token Gesture",
+        artist: "Bearer Bonds",
+        startedAt: nowMs - 1800_000,
       }),
     ],
     { window: "month", nowMs, utc: true },
@@ -242,6 +281,8 @@ test("Item 30: deterministic JSON/CSV export redacts tokens and delete requires 
   assert.ok(!json1.includes("sensitive-account"));
   assert.ok(!json1.includes("super-secret-token"));
   assert.ok(!json1.includes("secret123456"));
+  assert.ok(json1.includes("Token Gesture"));
+  assert.ok(json1.includes("Bearer Bonds"));
 
   const csvOut = exportRecapCsv(recap);
   assert.equal(csvOut, exportRecapCsv(recap));
@@ -281,6 +322,8 @@ test("Item 31: qualification rules, payload Unix seconds, single vs chunked impo
   assert.equal(isQualifiedScrobbleEvent(makeEvent({ uri: "spotify:ad:12345" })), false);
   assert.equal(isQualifiedScrobbleEvent(makeEvent({ uri: "spotify:local:a:b:c:10" })), false);
   assert.equal(isQualifiedScrobbleEvent(makeEvent({ skipped: true })), false);
+  assert.equal(isQualifiedScrobbleEvent(makeEvent({ durationMs: 40_000, listenedMs: 21_000, play: false })), false);
+  assert.equal(isQualifiedScrobbleEvent({ ...makeEvent(), isAd: true }), false);
   assert.equal(isQualifiedScrobbleEvent(makeEvent({ source: LISTENBRAINZ_IMPORT_SOURCE })), false);
 
   // Payload accuracy
@@ -568,4 +611,40 @@ test("Item 31: async bridge polling, cancellation, import preview/dedup, no echo
   assert.equal(bridge.state.clearedCount, 1);
   assert.equal(sync.isEnabled(), false);
   assert.equal(storage.get(LISTENBRAINZ_QUEUE_KEY), null);
+
+  // Regression: opting in with existingEvents marks pre-opt-in completed plays as seen
+  // (so historical plays aren't retroactively dumped), while in-progress plays still scrobble once completed;
+  // also verify base64 token support and concurrent flush deduplication.
+  const preOptInDone = makeEvent({ id: "pre-done", startedAt: 1700010000000, play: true });
+  const inProgress = makeEvent({
+    id: "in-prog",
+    startedAt: 1700010300000,
+    durationMs: 200_000,
+    listenedMs: 20_000,
+    play: false,
+  });
+  assert.equal(sync.saveToken("YWJjZGVmZ2hpamtsbW5vcA==").ok, true);
+  sync.setEnabled(true, { existingEvents: [preOptInDone, inProgress] });
+
+  // Later tick: inProgress finishes and qualifies; preOptInDone is skipped
+  const completedInProg = { ...inProgress, listenedMs: 150_000, play: true };
+  const postOptInEnq = sync.enqueueQualifiedEvents([preOptInDone, completedInProg]);
+  assert.equal(postOptInEnq.enqueued, 1);
+  assert.equal(sync.getQueueState().items[0].eventId, "in-prog");
+
+  // Concurrent flushListens calls share the single in-flight promise (never double-POSTing)
+  let submitCalls = 0;
+  const mutexSync = new ListenBrainzSync({
+    storage,
+    bridge,
+    submitter: async () => {
+      submitCalls++;
+      await new Promise((r) => setTimeout(r, 15));
+      return { status: "ok", httpStatus: 200, retryAfterMs: 0 };
+    },
+  });
+  const [f1, f2] = await Promise.all([mutexSync.flushListens(), mutexSync.flushListens()]);
+  assert.equal(submitCalls, 1);
+  assert.equal(f1.sent, 1);
+  assert.equal(f2.sent, 1);
 });

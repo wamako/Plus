@@ -85,7 +85,9 @@ public final class StorageBackupHelper {
             return false;
         }
         // Local lyric copies and external provider auth tokens stay outside exports.
-        if ("SpotifyPlusImportedLyrics".equals(name) || "SpotifyPlusExternalLyricsAuth".equals(name)) return false;
+        if ("SpotifyPlusImportedLyrics".equals(name)
+                || "SpotifyPlusExternalLyricsAuth".equals(name)
+                || "SpotifyPlusServiceAuth".equals(name)) return false;
         if ("SpotifyPlus".equals(name)
                 || "SpotifyPlusGlass".equals(name)
                 || "SpotifyPlusLayout".equals(name)

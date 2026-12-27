@@ -1109,11 +1109,17 @@ public final class Api2Runtime {
     private static final class GeniusBridgeStorageHook extends StorageHook{
         @Override
         public Object handle(String command,Object[] args){
-            if(args!=null&&args.length>=2&&args[0] instanceof String scriptId&&args[1] instanceof String key
-                    &&isGeniusBridgeKey(key)){
-                if("get".equals(command))return handleGeniusBridgeStorageGet(currentActivity,scriptId,key);
-                // Strictly read-only bridge: disallow set/remove from extension JS.
-                return null;
+            if(args!=null&&args.length>=2&&args[0] instanceof String scriptId&&args[1] instanceof String key){
+                if(isGeniusBridgeKey(key)){
+                    if("get".equals(command))return handleGeniusBridgeStorageGet(currentActivity,scriptId,key);
+                    // Strictly read-only bridge: disallow set/remove from extension JS.
+                    return null;
+                }
+                if(ListenBrainzBridge.isListenBrainzKey(key)){
+                    Context ctx=currentActivity!=null?currentActivity:References.currentActivity;
+                    Object rawValue=args.length>=3?args[2]:null;
+                    return ListenBrainzBridge.SHARED.handle(ctx,command,scriptId,key,rawValue);
+                }
             }
             return super.handle(command,args);
         }

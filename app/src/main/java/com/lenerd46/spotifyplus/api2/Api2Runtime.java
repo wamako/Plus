@@ -50,7 +50,7 @@ import java.util.function.Function;
 public final class Api2Runtime {
     private static final String LYRICS_SEED_REV = "83238365a1-phase5-item24-genius-longpress";
     private static final String PLAYNEXT_SEED_REV = "1f46c66111";
-    private static final String SUITE_SEED_REV = "phase5-item24-genius-0.3.4b";
+    private static final String SUITE_SEED_REV = "phase7-open-knowledge-reccobeats-0.3.5";
     public static final String GENIUS_BRIDGE_STATUS_KEY = "@genius/status";
     public static final String GENIUS_BRIDGE_CONFIG_KEY = "@genius/config";
     static final long REFRESH_NO_POLL = -1L;

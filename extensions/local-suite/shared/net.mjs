@@ -60,6 +60,7 @@ export function makeHttp(
     "www.wikidata.org",
     "en.wikipedia.org",
     "api.listenbrainz.org",
+    "api.reccobeats.com",
   ];
   let cooldown = 0;
   return async function request(url, options = {}) {

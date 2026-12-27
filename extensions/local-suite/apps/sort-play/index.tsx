@@ -12,6 +12,15 @@ import {
 } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import {
+  AudioFeaturesCache,
+  RECCOBEATS_DISCLOSURE,
+  audioFeatureValue,
+  extractSpotifyTrackId,
+  fetchAudioFeaturesBatch,
+  formatAudioFeatureSummary,
+  sortByAudioFeature,
+} from "../../shared/audio-features.mjs";
+import {
   Page,
   Label,
   Field,
@@ -45,12 +54,30 @@ function App() {
     [minRating, setMinRating] = useState(""),
     [forgotten, setForgotten] = useState(false),
     [ratingTick, setRatingTick] = useState(0),
+    [audioFeatureTick, setAudioFeatureTick] = useState(0),
+    [audioStatus, setAudioStatus] = useState(""),
     [shuffled, setShuffled] = useState<any[] | null>(null),
-    task = useTask();
-  const hydratedTracks = useMemo(
-    () => (data ? statsBridge.hydrateTracks(data.tracks, ratingsStore) : []),
-    [data, ratingTick],
-  );
+    task = useTask(),
+    audioTask = useTask();
+  const isAudioMetric = ["tempo", "camelot", "energy", "valence", "danceability"].includes(metric);
+  const hydratedTracks = useMemo(() => {
+    if (!data) return [];
+    const base = statsBridge.hydrateTracks(data.tracks, ratingsStore);
+    const featureCache = new AudioFeaturesCache(S.Platform.Storage);
+    return base.map((track: any) => {
+      const id = extractSpotifyTrackId(track);
+      const feat = id ? featureCache.get(id) : null;
+      if (!feat) return track;
+      const summary = formatAudioFeatureSummary(feat);
+      return {
+        ...track,
+        audioFeatures: feat,
+        collectionDetail: track.collectionDetail
+          ? `${track.collectionDetail} · ${summary}`
+          : summary,
+      };
+    });
+  }, [data, ratingTick, audioFeatureTick]);
   const preview = useMemo(() => {
     if (!data) return [];
     const filtered = filterTracks(hydratedTracks, {
@@ -61,8 +88,11 @@ function App() {
       minRating: minRating ? Number(minRating) : null,
       forgottenDays: forgotten ? 30 : null,
     });
+    if (isAudioMetric) {
+      return sortByAudioFeature(filtered, metric, desc ? "desc" : "asc");
+    }
     return sortTracks(filtered, metric, desc);
-  }, [data, hydratedTracks, query, dedupe, one, explicit, minRating, forgotten, metric, desc]);
+  }, [data, hydratedTracks, query, dedupe, one, explicit, minRating, forgotten, metric, desc, isAudioMetric]);
   const dupes = useMemo(
     () => (showDupes && dedupe ? findDuplicates(hydratedTracks, dedupe) : []),
     [hydratedTracks, showDupes, dedupe],
@@ -155,8 +185,43 @@ function App() {
               ["rating", "Rating (1–10★)"],
               ["playCount", "Local play count"],
               ["lastPlayed", "Last played date"],
+              ["tempo", "BPM (ReccoBeats)"],
+              ["camelot", "Camelot Key (ReccoBeats)"],
+              ["energy", "Energy (ReccoBeats)"],
+              ["valence", "Valence (ReccoBeats)"],
             ]}
           />
+          <Button
+            title="Load BPM / Key / Energy (ReccoBeats)"
+            disabled={task.busy || audioTask.busy || !hydratedTracks.length}
+            onPress={() => {
+              setAudioStatus("");
+              audioTask.run(
+                (job, progress) =>
+                  fetchAudioFeaturesBatch(hydratedTracks, {
+                    request: client.request,
+                    storage: S.Platform.Storage,
+                    job,
+                    progress,
+                  }),
+                (res) => {
+                  setAudioFeatureTick((n) => n + 1);
+                  if (res.cancelled) {
+                    setAudioStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s).`);
+                  } else if (res.rateLimited) {
+                    const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                    setAudioStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Fetched ${res.fetchedCount}, cached ${res.cachedCount}.`);
+                  } else {
+                    setAudioStatus(`ReccoBeats: ${res.fetchedCount} fetched, ${res.cachedCount} cached, ${res.missingCount + res.cachedMissCount} missing (${res.chunksRequested} request(s)).`);
+                  }
+                },
+                { deliverCancelled: true },
+              );
+            }}
+          />
+          <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
+          <Status task={audioTask} />
+          {audioStatus ? <Label muted>{audioStatus}</Label> : null}
           <Toggle
             label="Descending order"
             value={desc}
@@ -164,8 +229,9 @@ function App() {
           />
           <Label muted>
             {
-              hydratedTracks.filter((t: any) => trackMetric(t, metric) == null)
-                .length
+              hydratedTracks.filter((t: any) =>
+                isAudioMetric ? audioFeatureValue(t, metric) == null : trackMetric(t, metric) == null,
+              ).length
             }{" "}
             tracks have no value for this sort. Unknown values stay at the end.
           </Label>

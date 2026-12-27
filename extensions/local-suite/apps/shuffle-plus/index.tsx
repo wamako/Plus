@@ -7,11 +7,74 @@ import { ShuffleClient, shuffleTracks, playbackRange, SHUFFLE_LIMIT } from "../.
 import { applyRecoveredMetadata, smartShuffle, weightedForgottenShuffle } from "../../shared/model.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import { DiscoveryPrefsStore, projectDiscoveryView, subscribeDiscoveryPrefs } from "../../shared/local-discovery.mjs";
+import {
+  AudioFeaturesCache,
+  RECCOBEATS_DISCLOSURE,
+  extractSpotifyTrackId,
+  fetchAudioFeaturesBatch,
+  matchHarmonicTracks,
+} from "../../shared/audio-features.mjs";
 import { LIKED_URI } from "../../shared/liked-songs.mjs";
 import { Page, Label, Field, Button, Choices, Results, useTask, Status, initialUri, currentContext, register, useLikedSource, LikedSongsSource } from "../../shared/ui";
 const dataClient = new DataClient(S), shuffleClient = new ShuffleClient(S);
 const ratingsStore = new RatingsStore(S.Platform.Storage), statsBridge = new StatsBridge(S.Platform.Storage);
 const discoveryPrefsStore = new DiscoveryPrefsStore(S.Platform.Storage);
+function orderHarmonicTracks(list: any[]) {
+  const featureCache = new AudioFeaturesCache(S.Platform.Storage);
+  const withFeatures = list.map((track) => {
+    const id = extractSpotifyTrackId(track);
+    const feat = id ? featureCache.get(id) : null;
+    return feat ? { ...track, audioFeatures: feat } : track;
+  });
+  let currentUri = "";
+  try {
+    currentUri = S.Player.getState()?.trackUri || "";
+  } catch {
+    currentUri = "";
+  }
+  const currentId = extractSpotifyTrackId(currentUri);
+  let seedTrack = currentUri
+    ? withFeatures.find((t) => t.uri === currentUri && t.audioFeatures)
+    : null;
+  let seedFeatures = seedTrack?.audioFeatures || (currentId ? featureCache.get(currentId) : null);
+  if (!seedFeatures) {
+    seedTrack = withFeatures.find((t) => t.audioFeatures) || null;
+    seedFeatures = seedTrack?.audioFeatures || null;
+  }
+  if (!seedFeatures) {
+    return list.slice();
+  }
+  const seedUri = seedTrack?.uri || currentUri || "";
+  const seedId = extractSpotifyTrackId(seedTrack || currentUri) || "";
+  const matches = matchHarmonicTracks(
+    { uri: seedUri, id: seedId, features: seedFeatures },
+    withFeatures,
+    { bpmTolerancePct: 4, limit: Math.max(1, withFeatures.length) },
+  );
+  const ordered: any[] = [];
+  const usedUris = new Set<string>();
+  if (seedTrack) {
+    const seedLabel = [seedFeatures.camelot, seedFeatures.tempo != null ? `${Math.round(seedFeatures.tempo)} BPM` : ""]
+      .filter(Boolean)
+      .join(" · ");
+    ordered.push({
+      ...seedTrack,
+      discoveryWhy: seedLabel ? `Harmonic seed · ${seedLabel}` : "Harmonic seed",
+    });
+    if (seedTrack.uri) usedUris.add(seedTrack.uri);
+  }
+  for (const m of matches) {
+    if (m.uri && usedUris.has(m.uri)) continue;
+    ordered.push({ ...m.track, discoveryWhy: m.why });
+    if (m.uri) usedUris.add(m.uri);
+  }
+  for (const track of withFeatures) {
+    if (track.uri && usedUris.has(track.uri)) continue;
+    ordered.push(track);
+    if (track.uri) usedUris.add(track.uri);
+  }
+  return ordered;
+}
 function orderTracks(list: any[], mode: string, radioSeed = "shuffle-radio-1", artistCap = discoveryPrefsStore.readState().maxPerArtist) {
   if (mode === "artist") return smartShuffle(list);
   if (mode === "forgotten") return weightedForgottenShuffle(statsBridge.hydrateTracks(list, ratingsStore));
@@ -23,6 +86,7 @@ function orderTracks(list: any[], mode: string, radioSeed = "shuffle-radio-1", a
       limit: Math.max(1, list.length),
     }).tracks;
   }
+  if (mode === "harmonic") return orderHarmonicTracks(list);
   return shuffleTracks(list);
 }
 function App() {
@@ -36,7 +100,8 @@ function App() {
     [confirmation, setConfirmation] = useState<string | null>(null),
     [reviewed, setReviewed] = useState(0), [outcome, setOutcome] = useState(""), [runtime, setRuntime] = useState(""),
     [metadataBatchSize, setMetadataBatchSize] = useState("50"), batchRef = useRef("50"), [metadataRecovery, setMetadataRecovery] = useState<any>(null),
-    task = useTask(), liked = useLikedSource();
+    [harmonicStatus, setHarmonicStatus] = useState(""),
+    task = useTask(), audioTask = useTask(), liked = useLikedSource();
   const [previewVersion, setPreviewVersion] = useState(0);
   const artistCapRef = useRef(artistCap);
   artistCapRef.current = artistCap;
@@ -156,7 +221,44 @@ function App() {
     <LikedSongsSource settings={liked} busy={task.busy} onLoad={() => { change(LIKED_URI); load(LIKED_URI); }} />
     <Field label="Playlist or album link / URI" value={uri} onChange={change} />
     <Button title="Use current playing context" disabled={task.busy} onPress={() => change(currentContext())} />
-    <Choices value={shuffleMode} onChange={(mode) => { shuffleModeRef.current = mode; setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeedRef.current, Number(artistCapRef.current))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"]]} />
+    <Choices value={shuffleMode} onChange={(mode) => { shuffleModeRef.current = mode; setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeedRef.current, Number(artistCapRef.current))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"], ["harmonic", "Harmonic Mix (Camelot/BPM)"]]} />
+    {shuffleMode === "harmonic" ? <View>
+      <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
+      <Button
+        title="Enrich BPM & Key (ReccoBeats)"
+        disabled={task.busy || audioTask.busy || !data?.tracks?.length}
+        onPress={() => {
+          setHarmonicStatus("");
+          audioTask.run(
+            (job, progress) =>
+              fetchAudioFeaturesBatch(data.tracks, {
+                request: dataClient.request,
+                storage: S.Platform.Storage,
+                job,
+                progress,
+              }),
+            (res) => {
+              if (res.cancelled) {
+                setHarmonicStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s).`);
+              } else if (res.rateLimited) {
+                const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                setHarmonicStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Fetched ${res.fetchedCount}, cached ${res.cachedCount}.`);
+              } else {
+                setHarmonicStatus(`ReccoBeats: ${res.fetchedCount} fetched, ${res.cachedCount} cached, ${res.missingCount + res.cachedMissCount} missing (${res.chunksRequested} request(s)).`);
+              }
+              if (data?.mode === "collection" && data.tracks?.length) {
+                clear();
+                setTracks(orderTracks(data.tracks, "harmonic", radioSeedRef.current, Number(artistCapRef.current)));
+                setPart(0);
+              }
+            },
+            { deliverCancelled: true },
+          );
+        }}
+      />
+      <Status task={audioTask} />
+      {harmonicStatus ? <Label muted>{harmonicStatus}</Label> : null}
+    </View> : null}
     {shuffleMode === "radio" ? <View>
       <Field label="Deterministic radio seed" value={radioSeed} onChange={(next) => { setRadioSeed(next); if (data?.mode === "collection" && data.tracks?.length) { clear(); setTracks(orderTracks(data.tracks, "radio", next, Number(artistCap))); setPart(0); } }} />
       <Choices

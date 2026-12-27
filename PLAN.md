@@ -2,7 +2,10 @@
 
 Target checkout: scratch/spotify-920-work.
 
-> **Repository status (2026-12-23, main @ 9a06a4b):** Phases 0–2A (`1–10`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 lyrics hosting (`20–23`, Checkpoint 6L **partial** — anonymous Worker flows passed on S24 Ultra, managed bearer-token auth matrix still open; Item `24` Genius meaning unbuilt), and Phase 6 (`28–29` + unified settings/Liquid Glass, partial S24 Ultra QA) are implemented on `main`. Phase 2B (`11–15`) is deferred by owner. Phase 7 (`30–33`) and Item `35` research gates are not started. Commits `781ade9`–`9a06a4b` stabilized `ExternalLyricsProviderTest` and `ExternalLyricsCredentialStoreTest` for `.github/workflows/lyrics-backend.yml`.
+> **Repository status (2026-12-27, main @ 5990485 + PR #17):**
+> - **Shipped on `main` (`5990485`):** Phases 0–2A (`1–10`), Phase 2B (`11–15`, PR `#6`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 (`20–23`, Checkpoint 6L **partial** — anonymous Worker flows passed on S24 Ultra, managed bearer-token auth matrix still open; Item `24` Genius meaning shipped in PR `#8`), Phase 6 (`28–29` + unified Theme/Liquid Glass/perf fixes in PRs `#9–#10`), Phase 7 Item `32` + Open Music Knowledge (PR `#15`), Tier 1 Queue Remaining Time & Track-Count Sleep Timer (PRs `#12–#13`), Tier 1 Lyrics Screen-Awake Guards / Pocket Touch-Lock / 120 Hz / Desk HUD (PR `#14`), and Tier 2 ReccoBeats Batch Audio Features / Camelot Sort / Harmonic Matcher (PR `#16`).
+> - **Implemented & S24 Ultra-verified in PR `#17` (`feat/phase7-recaps-listenbrainz`):** Phase 7 Items `30` (Local Stats Recaps & Taste Summary) and `31` (Opt-in ListenBrainz scrobbling with Android Keystore `ServiceCredentialStore`, async `ListenBrainzBridge`, existing-history backfill, and opt-in auto-flush), plus parallel ReccoBeats batching, permanent `5,000`-entry cache, and DJ-style harmonic chaining.
+> - **Still open / research gates:** Item `4` (Marketplace device repro), Checkpoint 6L managed bearer-token auth matrix, remaining Tier 1 shortlist items (Context Memory Suite, Playlist Reverse Membership/Intersection & Skip Already-Liked), Tier 3 `9.2.0.2053` spikes, Item `33` (Friend Activity research gate), Item `34` (remaining device acceptance matrix), and Item `35` (audio effects / timer fade research gates).
 
 ## 1. **Architecture Overview**
 
@@ -45,6 +48,8 @@ All paths are relative to the target checkout. No deletions are planned. New fil
 
 **Phase 5 lyrics, Phase 6 appearance, Phase 7 services**
 - Shipped Phase 5 paths (`149a122`): `app/src/main/java/com/lenerd46/spotifyplus/hooks/` (`ExternalLyricsProvider.java`, `ExternalLyricsCredentialStore.java`, `ImportedLyrics.java`, `LyricsFilePicker.java`, `LyricsPlaybackClock.java`, `LyricsSession.java`, `LyricsSourceDialog.java`, `LyricsVersions.java`, `RichSyncLyrics.java`, `TimedLyricsParser.java`, `TtmlLyrics.java`, `WordTimedLyrics.java`), `.github/workflows/lyrics-backend.yml`, and tests under `app/src/test/java/com/lenerd46/spotifyplus/hooks/` (the proposed `beautifullyrics/providers/` directory was not created).
+- Shipped Item `24` (`fcefb67`, PR `#8`): `app/src/main/java/com/lenerd46/spotifyplus/hooks/GeniusMeaningClient.java`, `extensions/local-suite/shared/genius-meaning.mjs`, and tests (`GeniusMeaningClientTest.java`, `roadmap-metadata.test.mjs`).
+- Shipped Phase 7 & Tier 2 (`e04c3b6` PR `#15`, `5990485` PR `#16`, PR `#17`): `extensions/local-suite/shared/open-knowledge.mjs`, `release-watchlist.mjs`, `audio-features.mjs`, `stats-recap.mjs`, `service-sync.mjs`, `app/src/main/java/com/lenerd46/spotifyplus/api2/ServiceCredentialStore.java`, `ListenBrainzBridge.java`, and tests (`roadmap-open-knowledge.test.mjs`, `roadmap-audio-features.test.mjs`, `roadmap-services.test.mjs`, `ServiceCredentialStoreTest.java`).
 - New: app/src/main/java/com/lenerd46/spotifyplus/beautifullyrics/providers/LyricsProviderCoordinator.java; LyricsProviderHealth.java; GeniusMeaningClient.java; app/src/test/java/com/lenerd46/spotifyplus/beautifullyrics/providers/LyricsProviderCoordinatorTest.java; GeniusMeaningClientTest.java; extensions/local-suite/shared/service-sync.mjs; release-watchlist.mjs; extensions/local-suite/tests/roadmap-services.test.mjs; app/src/main/java/com/lenerd46/spotifyplus/api2/ServiceCredentialStore.java; app/src/test/java/com/lenerd46/spotifyplus/api2/ServiceCredentialStoreTest.java; app/src/test/java/com/lenerd46/spotifyplus/features/AppearanceProfilesTest.java.
 - Modify: app/src/main/java/com/lenerd46/spotifyplus/hooks/BeautifulLyricsHook.java; app/src/main/java/com/lenerd46/spotifyplus/beautifullyrics/entities/LyricsPhase3Settings.java; LyricsOffsetStore.java; app/src/main/java/com/lenerd46/spotifyplus/hooks/LastFmHook.java; app/src/main/java/com/lenerd46/spotifyplus/features/GlassStyle.java; GlassBackdrop.java; app/src/main/res/values/strings.xml; extensions/local-suite/shared/phase3-panel.tsx; extensions/local-suite/apps/listening-stats/index.tsx.
 - If implementation proves another lyric model, permission, service hook, or migration file is required, add its exact path here before editing. Do not bypass API-2 packaging or preference backup contracts.
@@ -92,11 +97,11 @@ Each item is an independent review slice with its focused tests green before mov
 8. **[Built]** Add Liked Songs stage timings and cold/warm phone baseline without changing fetch behavior.
 9. **[Built]** Add complete account-scoped snapshots, validation, cancellation, account invalidation, and atomic replacement.
 10. **[Built]** Add Quick Load/Full Analysis, lazy metadata, bounded adaptive concurrency/cache, virtualized results, progress and timing.
-11. **[Deferred — Phase 2B]** Add bookmark folders/tags/notes/search/dedup/resume and versioned import/export; migrate old bookmarks without data loss.
-12. **[Deferred — Phase 2B]** Add named queue snapshots, occurrence identity, diff/preview, guarded restore, readback and partial/unknown status.
-13. **[Deferred — Phase 2B]** Add JSON/CSV/M3U8 transfer with parser/size limits, manual match correction, confidence display and preview.
-14. **[Deferred — Phase 2B]** Add playlist audit for unavailable/duplicate items, repeated artist/album runs, stale entries and recording variants; unknown stays unknown.
-15. **[Deferred — Phase 2B]** Add duplicate-aware merge preview with separate source/target duplicate counts and fresh-only/all choices. Add batch-like planner only after like mutation/readback capability is established.
+11. **[Built — Phase 2B; PR #6]** Add bookmark folders/tags/notes/search/dedup/resume and versioned import/export; migrate old bookmarks without data loss.
+12. **[Built — Phase 2B; PR #6]** Add named queue snapshots, occurrence identity, diff/preview, guarded restore, readback and partial/unknown status.
+13. **[Built — Phase 2B; PR #6]** Add JSON/CSV/M3U8 transfer with parser/size limits, manual match correction, confidence display and preview.
+14. **[Built — Phase 2B; PR #6]** Add playlist audit for unavailable/duplicate items, repeated artist/album runs, stale entries and recording variants; unknown stays unknown.
+15. **[Built — Phase 2B; PR #6]** Add duplicate-aware merge preview with separate source/target duplicate counts and fresh-only/all choices. Add batch-like planner only after like mutation/readback capability is established.
 16. **[Built — Phase 3]** Preserve user-verified Shuffle+ ordering; show planned/skipped/observed order, readback and guarded undo.
 17. **[Built — Phase 3]** Add deterministic local taste/radio using history, likes, playlists, genres, recency and popularity; show “why this track” and artist caps.
 18. **[Built — Phase 3]** Add six local collections (unplayed saves, rediscoveries, highly rated, frequently skipped, bookmarks, long-unheard favorites); add opt-in explicit/version filters and user-managed artist exclusions.
@@ -105,15 +110,15 @@ Each item is an independent review slice with its focused tests green before mov
 21. **[Built — Phase 5; 6L auth matrix open]** Add LRCLIB fallback with attribution, caching, rate-limit policy, transient/missing distinction and provider diagnostics.
 22. **[Built — Phase 5]** Add translation/romanization/backing-vocal/duet enrichment only with same-song and text alignment; preserve repeated chorus pairing and provenance; never synthesize word timings.
 23. **[Built — Phase 5]** Add lyric accessibility (contrast, font/spacing, reduced animation, line-only), timing correction import/export, optional haptics and meaning links.
-24. **[Not started]** Add Genius story/community annotations as opt-in; conservative matching/manual correction/attribution. Add line long-press only if view lifecycle and lyric-line mapping pass device validation.
+24. **[Built — Phase 5; PR #8]** Add Genius story/community annotations as opt-in; conservative matching/manual correction/attribution. Add line long-press only if view lifecycle and lyric-line mapping pass device validation.
 25. **[Built — live empty/429 edge cases open]** Add on-demand cached native credits and artist navigation; distinguish unavailable from empty.
 26. **[Built — Phase 4]** Add cancellable producer/writer scan over selected cached playlists with progress and incomplete-coverage notice.
 27. **[Built — conservative matching]** Add ISRC-assisted external links/manual per-track overrides and recording variants; never silently change a selected recording.
-28. **[Built — Phase 6]** Add glass Performance/Balanced/Quality presets, independent overrides, AMOLED/contrast/reduced transparency/motion, preview/reset.
-29. **[Built — partial S24 Ultra QA]** Add Plus-owned density/layout choices for phone/landscape/tablet without replacing Spotify navigation.
-30. **[Not started — Phase 7]** Add local stats recaps/taste summary with export/delete controls; private local profile by default.
-31. **[Not started — Phase 7]** Add optional ListenBrainz beside Last.fm with secure token, qualified scrobbles, bounded offline retry, import preview/dedup, opt-out and deletion.
-32. **[Not started — Phase 7]** Add artist/album watchlists with manual refresh; schedule only if metadata source contract/rate limits are verified.
+28. **[Built — Phase 6; unified Theme/perf in PR #9, #10]** Add glass Performance/Balanced/Quality presets, independent overrides, AMOLED/contrast/reduced transparency/motion, preview/reset.
+29. **[Built — partial S24 Ultra QA; unified Theme/perf in PR #9, #10]** Add Plus-owned density/layout choices for phone/landscape/tablet without replacing Spotify navigation.
+30. **[Built — Phase 7; PR #17, S24 Ultra verified]** Add local stats recaps/taste summary with export/delete controls; private local profile by default.
+31. **[Built — Phase 7; PR #17, S24 Ultra verified (incl. backfill & opt-in auto-flush)]** Add optional ListenBrainz beside Last.fm with secure token, qualified scrobbles, bounded offline retry, import preview/dedup, opt-out and deletion.
+32. **[Built — Phase 7; PR #15]** Add artist/album watchlists with manual refresh; schedule only if metadata source contract/rate limits are verified.
 33. **[Research gate — not started]** Research Friend Activity/“Added By”/similar-track operations. Prototype only after current-version auth/header/shape tests and device validation; disabled by default, with local features unaffected.
 34. **[In progress — partial device matrix]** Run full package/emulator/device acceptance and record evidence per feature, not as a single app-wide compatibility claim.
 35. **[Research gate — out of production]** Keep two research spikes out of production controls until proven: Spotify-only timer fade with volume restore/output-route behavior; stable audio-session access for EQ/DSP/per-device profiles.
@@ -121,17 +126,17 @@ Each item is an independent review slice with its focused tests green before mov
 ### Post-Phase 6 / Audited Research Gates Shortlist (2026-12-24)
 
 1. **Tier 1 — Ready to Spec (High Confidence, Pure Local / Native View APIs; respects `9.2.0.2053` disabled Compose targets):**
-   - **Queue Remaining Time, Finish Timestamp & Track-Count Sleep Timer ("Stop After N Songs"):** Queue duration/end-time pill via `QueuePlaybackHistoryHook.java` (`layout_queue_sheet_content`) + track-boundary countdowns in `CustomSleepTimer` (`SleepTimerHook.java`).
-   - **Context Memory Suite (Auto-Resume + Per-Context Playback Profiles + Unified Track Notes):** Passive `contextUri -> trackUri/posMs` store & per-context filter/auto-skip profiles in `@suite/*` (`StorageBackupHelper`), surfacing Resume in `Playlist Plus` / `NowPlayingUITarget`, and unifying Track Notes into deferred Phase 2B Item `11` (`BookmarksStore`).
-   - **Playlist Reverse Membership ("Which Playlists Have This?") & Intersection Builder + Discovery Auto-Skip:** Extend `playlist-index.mjs` / `playlist-merge.mjs` with URI+ISRC membership lookup & 2-playlist shared-tracks intersection, plus opt-in ~1.5 s Safe-Mode "Skip Already-Liked" in `smart-skip.mjs` (with Connect guard and consecutive-skip cap).
-   - **Lyrics Screen-Awake Pause/Proximity Guard, Pocket Touch-Lock & S24 Ultra Display/Desk HUD Pack:** Clear `FLAG_KEEP_SCREEN_ON` (`BeautifulLyricsHook.java`) on pause or `Sensor.TYPE_PROXIMITY` near-state, add opt-in Pocket Touch-Lock overlay, and add S24 Ultra 120 Hz window preference + landscape Desk HUD.
+   - [x] **Queue Remaining Time, Finish Timestamp & Track-Count Sleep Timer ("Stop After N Songs"):** Queue duration/end-time pill via `QueuePlaybackHistoryHook.java` (`layout_queue_sheet_content`) + track-boundary countdowns in `CustomSleepTimer` (`SleepTimerHook.java`). *(Built — PR #12, #13)*
+   - [ ] **Context Memory Suite (Auto-Resume + Per-Context Playback Profiles + Unified Track Notes):** Passive `contextUri -> trackUri/posMs` store & per-context filter/auto-skip profiles in `@suite/*` (`StorageBackupHelper`), surfacing Resume in `Playlist Plus` / `NowPlayingUITarget`, and unifying Track Notes into Phase 2B Item `11` (`BookmarksStore`).
+   - [ ] **Playlist Reverse Membership ("Which Playlists Have This?") & Intersection Builder + Discovery Auto-Skip:** Extend `playlist-index.mjs` / `playlist-merge.mjs` with URI+ISRC membership lookup & 2-playlist shared-tracks intersection, plus opt-in ~1.5 s Safe-Mode "Skip Already-Liked" in `smart-skip.mjs` (with Connect guard and consecutive-skip cap).
+   - [x] **Lyrics Screen-Awake Pause/Proximity Guard, Pocket Touch-Lock & S24 Ultra Display/Desk HUD Pack:** Clear `FLAG_KEEP_SCREEN_ON` (`BeautifulLyricsHook.java`) on pause or `Sensor.TYPE_PROXIMITY` near-state, add opt-in Pocket Touch-Lock overlay, and add S24 Ultra 120 Hz window preference + landscape Desk HUD. *(Built — PR #14)*
 2. **Tier 2 — Ready to Spec (Opt-In Open Metadata & Audio Intelligence, Rate-Limited & Cached):**
-   - **ReccoBeats Batch Audio Features (`<= 40` IDs/ISRCs) + Camelot/BPM Sort & Library Harmonic Matcher:** Consolidate `BeautifulLyricsHook.java`'s single-track ReccoBeats call into a shared opt-in `@suite/audio-features-v1` LRU cache powering BPM/Key badges, Harmonic sorting, and Camelot library crate matching in `Playlist Plus` / `Shuffle+`.
-   - **Open Music Knowledge & Release Radar Pack (MusicBrainz `ws/2` + Cover Art Archive + Wikidata/Wikimedia REST + ListenBrainz Explore):** Global `1 req/s` queue with custom `User-Agent` enriching `Phase3Panel` (`links-media.mjs` Item `27`) with sample/cover/remix lineage, 1200px archival art, Wikidata-resolved Wikipedia lore (CC BY-SA), and unblocking Phase 7 Release Watchlists (Item `32`) via ListenBrainz `/1/explore/fresh-releases/`. *(Optional Phase 7 BYO-key candidate: `setlist.fm` Tour Setlist → Playlist.)*
+   - [x] **ReccoBeats Batch Audio Features (`<= 40` IDs/ISRCs) + Camelot/BPM Sort & Library Harmonic Matcher:** Consolidate `BeautifulLyricsHook.java`'s single-track ReccoBeats call into a shared opt-in `@suite/audio-features-v1` LRU cache powering BPM/Key badges, Harmonic sorting, and Camelot library crate matching in `Playlist Plus` / `Shuffle+`. *(Built — PR #16; parallel batching, permanent 5,000-entry cache & harmonic chaining in PR #17)*
+   - [x] **Open Music Knowledge & Release Radar Pack (MusicBrainz `ws/2` + Cover Art Archive + Wikidata/Wikimedia REST + ListenBrainz Explore):** Global `1 req/s` queue with custom `User-Agent` enriching `Phase3Panel` (`links-media.mjs` Item `27`) with sample/cover/remix lineage, 1200px archival art, Wikidata-resolved Wikipedia lore (CC BY-SA), and unblocking Phase 7 Release Watchlists (Item `32`) via ListenBrainz `/1/explore/fresh-releases/`. *(Built — PR #15. Optional Phase 7 BYO-key candidate: `setlist.fm` Tour Setlist → Playlist.)*
 3. **Tier 3 — `9.2.0.2053` Device & DexKit Research Gates (Disabled Behind Flags Until Verified on S24 Ultra):**
-   - **A–B Section Looper & `9.2.0.2053` Live Seek Gate:** Pair with Phase 3 SponsorBlock live-seek verification (`PlayerHook` `seekTo(aMs)`, `200 ms` armed tick, `>= 1500 ms` minimum span, Connect active-device disablement).
-   - **`9.2.0.2053` Queue/Shuffle & DAC UI Declutter Spike ("Play After Context", Disable Smart Shuffle, Canvas/Feed Toggles):** Bounded DexKit/on-device spike checking `SetQueue` context-end insertion with Smart Shuffle, Esperanto shuffle-lens suppression, and clean `HomePageHook`/DAC card hiding without Compose slot breakage. *(Clean-room only; no GPL-3.0 code reuse.)*
-   - **Android Auto Custom Browse Tree & Playback Actions (Opt-In; Requires AA Developer Settings → Unknown Sources):** Hook Spotify's `MediaBrowserServiceCompat` (`onGetRoot`, `onLoadChildren`, `onCustomAction`) and `MediaSessionCompat` custom actions to surface pinned local collections, Shuffle+ triggers, and Quick Bookmark on car head units. Gate on headless cold-start hook attachment, 5-second FGS compliance, and clean fallback when AA Unknown Sources is off.
+   - [ ] **A–B Section Looper & `9.2.0.2053` Live Seek Gate:** Pair with Phase 3 SponsorBlock live-seek verification (`PlayerHook` `seekTo(aMs)`, `200 ms` armed tick, `>= 1500 ms` minimum span, Connect active-device disablement).
+   - [ ] **`9.2.0.2053` Queue/Shuffle & DAC UI Declutter Spike ("Play After Context", Disable Smart Shuffle, Canvas/Feed Toggles):** Bounded DexKit/on-device spike checking `SetQueue` context-end insertion with Smart Shuffle, Esperanto shuffle-lens suppression, and clean `HomePageHook`/DAC card hiding without Compose slot breakage. *(Clean-room only; no GPL-3.0 code reuse.)*
+   - [ ] **Android Auto Custom Browse Tree & Playback Actions (Opt-In; Requires AA Developer Settings → Unknown Sources):** Hook Spotify's `MediaBrowserServiceCompat` (`onGetRoot`, `onLoadChildren`, `onCustomAction`) and `MediaSessionCompat` custom actions to surface pinned local collections, Shuffle+ triggers, and Quick Bookmark on car head units. Gate on headless cold-start hook attachment, 5-second FGS compliance, and clean fallback when AA Unknown Sources is off.
 4. **Explicitly Excluded / Deferred (Do Not Re-Research):**
    - Retired/locked APIs: Odesli/Songlink public API (retired Jul 2026), WhoSampled (acquired by Spotify Nov 2025, no public API), AcousticBrainz (discontinued), Bandsintown (partner-only), and deprecated Spotify Web API Dev Mode endpoints.
    - Out-of-scope / blocked on non-root LSPatch Android 17: WebDAV/Jellyfin local-file streaming proxy, Discord user-token RPC (ToS risk), Client Waveform / `Visualizer`, and Android 16–17 Live Updates (`POST_PROMOTED_NOTIFICATIONS` manifest gate).
@@ -231,18 +236,19 @@ Defaults: Quick Load on; external providers and Friend Activity off until enable
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Per owner instructions for this session, do **not** create commits, alter branches, or install APKs on a device.
 
-**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (`main` @ `9a06a4b`, 2026-12-23; verify `git status` and `git log` before new work).
+**Active Checkout:** `C:/Users/wmako/Documents/GitHub/Plus` (`main` @ `5990485` + PR `#17` on `feat/phase7-recaps-listenbrainz`, 2026-12-27; verify `git status` and `git log` before new work).
 
-**Current project status (2026-12-23):** Phases 0–2A (`1–10`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 lyrics hosting (`20–23`, Checkpoint 6L partial), and Phase 6 (`28–29` + unified settings/Liquid Glass, partial S24 Ultra QA) are implemented on `main` (`9a06a4b`). S24 Ultra acceptance is partial but recorded: native settings, Bookmarks, Sleep Timer, Song Credits, SponsorBlock, representative extension sheets, and anonymous Worker lyrics flows passed the exercised checks. Song Credits is known to close on rotation; landscape content after reopening, TalkBack, managed bearer-token auth matrix, and remaining device matrix checks remain open/deferred. See [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md) and [docs/CHECKPOINT_6L_HANDOFF.md](docs/CHECKPOINT_6L_HANDOFF.md).
+**Current project status (2026-12-27):** Phases 0–2A (`1–10`), Phase 2B (`11–15`, PR `#6`), Phase 3 (`16–19`), Phase 4 (`25–27`), Phase 5 (`20–23`, Checkpoint 6L partial; Item `24` Genius meaning, PR `#8`), Phase 6 (`28–29` + unified Theme/Liquid Glass/perf fixes, PRs `#9–#10`), Tier 1 queue/timer/display packs (PRs `#12–#14`), Tier 2 Open Music Knowledge + Phase 7 Item `32` (PR `#15`), and Tier 2 ReccoBeats audio features/harmonic matcher (PR `#16`) are shipped on `main`. Phase 7 Items `30–31` (local stats recaps & opt-in ListenBrainz scrobbling with backfill and auto-flush) plus parallel ReccoBeats batching / permanent `5,000`-entry cache / harmonic chaining are implemented and S24 Ultra-verified in PR `#17`. S24 Ultra acceptance is partial but recorded: native settings, Bookmarks, Sleep Timer, Song Credits, SponsorBlock, representative extension sheets, anonymous Worker lyrics flows, Recaps/Taste Summary, ListenBrainz Keystore save/clear + live 146-listen submission, and ReccoBeats batch persistence passed the exercised checks. Song Credits is known to close on rotation; landscape content after reopening, TalkBack, managed bearer-token auth matrix, and remaining device matrix checks remain open/deferred. See [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md) and [docs/CHECKPOINT_6L_HANDOFF.md](docs/CHECKPOINT_6L_HANDOFF.md).
 
 **Phase Scope & Deferral Record:**
 - **Phase 0, Phase 1, and Phase 2A** (checklist items `1–10`): Implemented on `main` (see [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md)); Marketplace device repro (`4`), Connect discovery, and live Spotify `9.2.0.2053` seek interaction remain explicitly deferred/unverified.
-- **Phase 2B** (checklist items `11–15`: bookmark folders/tags/notes/migration beyond `BookmarksStore`, named queue snapshots `queue-snapshots.mjs`, JSON/CSV/M3U8 collection transfer `collection-transfer.mjs`, playlist audit `playlist-audit.mjs`, duplicate-aware playlist merge `playlist-merge.mjs`, and batch-like planning): **Explicitly DEFERRED by owner.**
+- **Phase 2B** (checklist items `11–15`: bookmark folders/tags/notes/migration, named queue snapshots `queue-snapshots.mjs`, JSON/CSV/M3U8 collection transfer `collection-transfer.mjs`, playlist audit `playlist-audit.mjs`, duplicate-aware playlist merge `playlist-merge.mjs`, and tabbed UX): **Implemented on `main` (PR `#6`).**
 - **Phase 3** (checklist items `16–19`): **Implemented on `main`.** Covers Shuffle+ order preservation, planned/skipped/observed readback and guarded queue undo (`16`); deterministic local taste/radio with "why this track" and artist caps (`17`); six local collections with opt-in explicit/version filters and user-managed artist exclusions (`18`); and the Experimental podcast SponsorBlock parser, validation, bounded cache, visible segment display, manual skip, undo suppression, and gated automatic skip (`19`).
 - **Phase 4** (checklist items `25–27`): **Implemented on `main`**, with live empty/429 edge cases (`25`) and conservative matching (`27`) noted in [docs/ROADMAP_ACCEPTANCE.md](docs/ROADMAP_ACCEPTANCE.md).
-- **Phase 5** (checklist items `20–24`): Items `20–23` **implemented on `main`** with Checkpoint 6L **partial** (anonymous Worker flows passed on S24 Ultra; managed bearer-token auth matrix still open). Item `24` (Genius meaning) is **not started**.
-- **Phase 6** (checklist items `28–29`): **Implemented on `main`** with unified settings/Liquid Glass; partial S24 Ultra QA recorded.
-- **Phase 7 & Research Gates** (checklist items `30–33`, `35`): **Not started.**
+- **Phase 5** (checklist items `20–24`): Items `20–23` **implemented on `main`** with Checkpoint 6L **partial** (anonymous Worker flows passed on S24 Ultra; managed bearer-token auth matrix still open). Item `24` (Genius meaning) **implemented on `main` (PR `#8`)**.
+- **Phase 6** (checklist items `28–29`): **Implemented on `main`** with unified Theme/Liquid Glass/perf fixes (PRs `#9–#10`); partial S24 Ultra QA recorded.
+- **Phase 7 & Tier 1/2 Shortlist** (checklist items `30–32`): Item `32` + Open Music Knowledge **implemented on `main` (PR `#15`)**; Tier 1 queue/timer/display packs (PRs `#12–#14`) and Tier 2 ReccoBeats audio features (PR `#16`) **implemented on `main`**; Items `30–31` + parallel ReccoBeats batching / permanent cache / harmonic chaining **implemented & S24 Ultra-verified in PR `#17`**.
+- **Research Gates** (checklist items `33`, `35` & remaining Tier 1/3 shortlist items): **Not started / gated.**
 
 **Historical Phase 3 Goal (retained for reference):** Deliver Phase 3 (Shuffle+ order readback & guarded queue undo, deterministic local taste/radio & six local collections with opt-in filters/exclusions, and Experimental podcast SponsorBlock segment inspection & manual skip/undo) with full offline test coverage while diagnosing the `app-debug.apk` signing certificate mismatch prior to device testing.
 
@@ -366,7 +372,7 @@ foreach ($candidate in @(
   - `ShuffleClient.prototype.readbackOrder(job?: { cancelled?: boolean }): Promise<OrderComparison>`
   - `ShuffleClient.prototype.previewUndo(job?: { cancelled?: boolean }): Promise<ShuffleUndoPlan>`
 
-- [ ] **Step 1: Write failing unit tests in `extensions/local-suite/tests/shuffle.test.mjs` and `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
+- [x] **Step 1: Write failing unit tests in `extensions/local-suite/tests/shuffle.test.mjs` and `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
 
 Test assertions covering:
 1. `inversePermutation([2, 0, 1])` returns `[1, 2, 0]`, restores duplicate-URI `[Song1#0, Song1#1, Song2#2]` occurrences in exact original order, and throws on out-of-range/duplicate indices.
@@ -376,16 +382,16 @@ Test assertions covering:
    - Rejects undo when `needsReview()` is true (`phase: "unknown"`), when `mode === "collection"`, when `undone === true`, when `Player.getState().trackUri` changed externally, or when an external device/user added, removed, or reordered any upcoming song.
    - Best-effort `"shuffle-history-v1"` persistence never breaks `"shuffle-write-v1"` checkpoint failure handling.
 
-- [ ] **Step 2: Run focused Shuffle+ tests to verify RED failure**
+- [x] **Step 2: Run focused Shuffle+ tests to verify RED failure**
 
 Run: `node --test extensions/local-suite/tests/shuffle.test.mjs extensions/local-suite/tests/roadmap-discovery.test.mjs`
 Expected: FAIL with missing exports `inversePermutation` / `comparePlannedObservedOrder` / `previewUndo`.
 
-- [ ] **Step 3: Implement readback comparison and guarded undo in `extensions/local-suite/shared/shuffle.mjs`**
+- [x] **Step 3: Implement readback comparison and guarded undo in `extensions/local-suite/shared/shuffle.mjs`**
 
 Preserve existing Fisher-Yates `permutation`, `shuffleTracks`, `playbackRange`, `safeDiagnostics`, and `"shuffle-write-v1"` journal semantics. Retain `originalTracks` (with 0-based `occurrence`) on `ShuffleClient.queue()` plans; after `checkpointJournal` marks `"shuffle-write-v1"` `"complete"`, best-effort save bounded `"shuffle-history-v1"` (capping stored track rows to `SHUFFLE_LIMIT` compact `{ uri, title, artist, occurrence }` entries). Implement `readbackOrder(job)` (reading live current track + upcoming entries via `Queue.get()` / `UpNext.get()`, or `ShufflePlus.previewQueue()` when `Queue`/`UpNext` are absent, without sending any write) and `previewUndo(job)`.
 
-- [ ] **Step 4: Run focused Shuffle+ tests to verify GREEN**
+- [x] **Step 4: Run focused Shuffle+ tests to verify GREEN**
 
 Run: `node --test extensions/local-suite/tests/shuffle.test.mjs extensions/local-suite/tests/roadmap-discovery.test.mjs`
 Expected: PASS (0 failures).
@@ -412,7 +418,7 @@ Expected: PASS (0 failures).
   - `recommendLocal(input: DiscoveryInput): Recommendation[]`
   - `recommendLocalWithDiagnostics(input: DiscoveryInput): { recommendations: Recommendation[]; poolSize: number; eligibleCount: number; variantDedupedCount: number; artistCappedCount: number; insufficientPool: boolean }`
 
-- [ ] **Step 1: Write failing tests in `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
+- [x] **Step 1: Write failing tests in `extensions/local-suite/tests/roadmap-discovery.test.mjs`**
 
 Test assertions covering:
 1. `seededRng("seed-alpha")` produces identical sequences across calls and distinct sequences for `"seed-beta"`.
@@ -422,16 +428,16 @@ Test assertions covering:
    - Enforces `maxPerArtist` (e.g. `2`), avoids back-to-back same-artist placement when alternatives exist, deduplicates recording variants (`isrc` and `normalizeTitleArtistKey`), excludes seed tracks and their recording variants, handles URI-only `metadataUnavailable` rows without `NaN`, and returns partial non-throwing results when the eligible pool is smaller than `limit`.
 4. `buildLocalCollections(input)` populates all six collections (`unplayed_saves`, `rediscoveries`, `highly_rated`, `frequently_skipped`, `bookmarks`, `long_unheard_favorites`) with accurate membership boundaries and respects opt-in `explicitFilter` (`"off"` default vs `"hide-explicit"` vs `"clean-only"`), opt-in `excludedVersionPresets` (never false-matching `"Alive"` or `"Live Forever"`), and user-managed `excludedArtists`.
 
-- [ ] **Step 2: Run discovery tests to verify RED failure**
+- [x] **Step 2: Run discovery tests to verify RED failure**
 
 Run: `node --test extensions/local-suite/tests/roadmap-discovery.test.mjs`
 Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../shared/local-discovery.mjs`.
 
-- [ ] **Step 3: Implement burst-safe `skipCount` in `suite-store.mjs` and create `local-discovery.mjs` + register test in `package.json`**
+- [x] **Step 3: Implement burst-safe `skipCount` in `suite-store.mjs` and create `local-discovery.mjs` + register test in `package.json`**
 
 Keep all default filters opt-in (`explicitFilter: "off"`, `excludedVersionPresets: {}`, `excludedArtists: {}`, `maxPerArtist: 2`). Ensure `StatsBridge.syncFromEvents` preserves backward-compatible summary shape while adding `skipCount`, and `hydrateTracks` populates `skipCount`. Add `tests/roadmap-discovery.test.mjs` to `extensions/local-suite/package.json` `"test"`.
 
-- [ ] **Step 4: Run discovery and suite unit tests to verify GREEN**
+- [x] **Step 4: Run discovery and suite unit tests to verify GREEN**
 
 Run: `npm.cmd --prefix extensions/local-suite test`
 Expected: PASS across all unit test files including `roadmap-discovery.test.mjs`.
@@ -457,20 +463,20 @@ Expected: PASS across all unit test files including `roadmap-discovery.test.mjs`
   - `Listening Stats` (`apps/listening-stats/index.tsx`) adds local collection views (`Highly rated`, `Frequently skipped`, `Long-unheard favorites`) beside `Forgotten favorites (30d+)`.
   - `Phase3Panel` (`shared/phase3-panel.tsx`) adds per-artist `Exclude from Discovery` / `Include in Discovery` buttons synced with `@suite/discovery-prefs-v1`.
 
-- [ ] **Step 1: Add UI/integration assertions and verify TypeScript & host preflight requirements**
+- [x] **Step 1: Add UI/integration assertions and verify TypeScript & host preflight requirements**
 
 Add integration test cases in `extensions/local-suite/tests/roadmap-discovery.test.mjs` verifying end-to-end state flow across shared `@suite/*` storage (excluding an artist in `DiscoveryPrefsStore` immediately filters both `Playlist Plus` collection/radio projections and `Shuffle+` radio ordering; `Results`-compatible track projection carries `discoveryWhy`).
 
-- [ ] **Step 2: Run test to verify RED failure before UI projection helper / wiring**
+- [x] **Step 2: Run test to verify RED failure before UI projection helper / wiring**
 
 Run: `node --test extensions/local-suite/tests/roadmap-discovery.test.mjs`
 Expected: FAIL on missing UI projection / cross-app helper assertion.
 
-- [ ] **Step 3: Implement UI updates in `ui.tsx`, `shuffle-plus/index.tsx`, `playlist-plus/index.tsx`, `listening-stats/index.tsx`, and `phase3-panel.tsx`**
+- [x] **Step 3: Implement UI updates in `ui.tsx`, `shuffle-plus/index.tsx`, `playlist-plus/index.tsx`, `listening-stats/index.tsx`, and `phase3-panel.tsx`**
 
 Ensure zero network or sync bridge calls run unprompted on component mount so all existing preflight harnesses (`host-preflight.test.mjs`, `shuffle-host.test.mjs`, `phase3-overlay-preflight.test.mjs`) pass unmodified.
 
-- [ ] **Step 4: Run `typecheck`, `test`, `build`, and `preflight` (once SDK is linked)**
+- [x] **Step 4: Run `typecheck`, `test`, `build`, and `preflight` (once SDK is linked)**
 
 Run: `npm.cmd --prefix extensions/local-suite test`
 Expected: PASS.
@@ -499,7 +505,7 @@ Expected: PASS.
   - `EpisodeTracker` (`onPosition(String episodeId, long positionMs)`, `recordAppliedSkip(SkipDecision decision, long nowMs)`, `undoSkip(long nowMs)`, `evaluateAutoSkip(...)`)
   - `SegmentCache` (bounded 64-entry LRU; HTTP 404 cached as empty success; transient failures retry after `60_000 ms`)
 
-- [ ] **Step 1: Write failing JUnit 4 test suite in `app/src/test/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegmentsTest.java`**
+- [x] **Step 1: Write failing JUnit 4 test suite in `app/src/test/java/com/lenerd46/spotifyplus/features/PodcastSponsorSegmentsTest.java`**
 
 Test assertions covering:
 1. `extractEpisodeId` accepts valid episode URIs/URLs (including `intl-*` paths) and rejects `spotify:track:*`, music videos, `spotify:ad:*`, and wrong-length IDs.
@@ -509,16 +515,16 @@ Test assertions covering:
 5. `EpisodeTracker` + `nextSkip` + `undoSkip`: applying a skip records `fromPositionMs`; calling `undoSkip` returns `fromPositionMs` and suppresses that segment while the playhead stays inside `[startMs - 1500, endMs)`, re-enabling it only after the playhead exits the segment or `episodeId` changes; rapid seek cooldown prevents seek loops; `evaluateAutoSkip` stays false whenever `hostSeekVerified == false`, `autoSkipOptIn == false`, paused, buffering, or in an ad.
 6. `SegmentCache` caches HTTP 404 as definitive empty segments and enforces a `60_000 ms` cooldown on transient failures before permitting a retry.
 
-- [ ] **Step 2: Prepare API-2 generated sources (if not yet generated in root) and run JUnit test to verify RED failure**
+- [x] **Step 2: Prepare API-2 generated sources (if not yet generated in root) and run JUnit test to verify RED failure**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "com.lenerd46.spotifyplus.features.PodcastSponsorSegmentsTest" --no-daemon`
 Expected: FAIL (compilation error: `PodcastSponsorSegments` does not exist).
 
-- [ ] **Step 3: Implement `PodcastSponsorSegments.java`, `PodcastSponsorSkip.java`, strings, and guarded hooks in `SleepTimerHook.java` & `Api2Runtime.java`**
+- [x] **Step 3: Implement `PodcastSponsorSegments.java`, `PodcastSponsorSkip.java`, strings, and guarded hooks in `SleepTimerHook.java` & `Api2Runtime.java`**
 
 Store preferences in `"spotifyplus_sponsorblock"` (automatically covered by `StorageBackupHelper`). Default `enabled = false` and `autoSkipOptIn = false`; keep `HOST_SEEK_DEVICE_VERIFIED = false` so zero automatic seeks run until Spotify `9.2.0.2053` seek is validated on device. Cancel in-flight OkHttp calls on episode switch or disable. Bump `Api2Runtime.SUITE_SEED_REV` to `"phase3-discovery-shuffle-0.4.0"`.
 
-- [ ] **Step 4: Run `PodcastSponsorSegmentsTest` and full `:app:testDebugUnitTest` to verify GREEN**
+- [x] **Step 4: Run `PodcastSponsorSegmentsTest` and full `:app:testDebugUnitTest` to verify GREEN**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --no-daemon`
 Expected: BUILD SUCCESSFUL (all unit tests pass).
@@ -534,7 +540,7 @@ Expected: BUILD SUCCESSFUL (all unit tests pass).
 - Consumes: All Phase 3 modules, tests, Python verifiers, Gradle debug/release builds, and `apksigner`.
 - Produces: Verified ARM64 `app-debug.apk`, `app-release-unsigned.apk`, local-suite bundles, updated `docs/ROADMAP_ACCEPTANCE.md`, and independent subagent code-review signoff.
 
-- [ ] **Step 1: Run complete extension, Python, Gradle, APK verifier, and non-device certificate checks**
+- [x] **Step 1: Run complete extension, Python, Gradle, APK verifier, and non-device certificate checks**
 
 ```powershell
 $env:ANDROID_SDK_ROOT = (Resolve-Path "scratch\android-sdk").Path
@@ -555,11 +561,11 @@ python tools/verify_variant_addon.py app/build/outputs/apk/release/app-release-u
 
 Expected: Every test suite, TypeScript check, production-loader preflight, Python verifier, and Gradle assembly exits `0`.
 
-- [ ] **Step 2: Update `docs/ROADMAP_ACCEPTANCE.md` with Phase 2B deferral, APK signing diagnosis, Phase 3 offline evidence, and exact remaining device validation steps**
+- [x] **Step 2: Update `docs/ROADMAP_ACCEPTANCE.md` with Phase 2B deferral, APK signing diagnosis, Phase 3 offline evidence, and exact remaining device validation steps**
 
 Record exact passing counts and list the manual phone checks required after repatching Spotify `9.2.0.2053` with `scratch/lspatch-field-id-fixed.jar` (Shuffle+ readback & queue undo, local radio & six collections, Spotify 9.2 seek check, and SponsorBlock manual skip/undo before enabling automatic skip).
 
-- [ ] **Step 3: Request independent code review subagent (`requesting-code-review`)**
+- [x] **Step 3: Request independent code review subagent (`requesting-code-review`)**
 
 Dispatch read-only review subagent against the working-tree diff (`git status` + `git diff`) and `PLAN.md` (including `Review Focus`). Fix any Critical or Important findings via RED→GREEN TDD and re-run the full verification suite.
 

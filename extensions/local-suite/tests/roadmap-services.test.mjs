@@ -648,3 +648,143 @@ test("Item 31: async bridge polling, cancellation, import preview/dedup, no echo
   assert.equal(f1.sent, 1);
   assert.equal(f2.sent, 1);
 });
+
+test("Item 31: queueExistingLocalHistory backfills safely without re-scrobbling sent or imported rows", async () => {
+  const storage = makeMemoryStorage();
+  const bridge = makeFakeBridge({ available: true, hasToken: true });
+  const sentPayloads = [];
+  const sync = new ListenBrainzSync({
+    storage,
+    bridge,
+    submitter: async (payload) => {
+      sentPayloads.push(payload);
+      return { status: "ok", httpStatus: 200, retryAfterMs: 0 };
+    },
+  });
+
+  const oldPlay1 = makeEvent({ id: "old-1", title: "Old 1", startedAt: 1700000100000, play: true });
+  const oldPlay2 = makeEvent({ id: "old-2", title: "Old 2", startedAt: 1700000200000, play: true });
+  const skippedPlay = makeEvent({ id: "skip-1", title: "Skip", startedAt: 1700000300000, durationMs: 40_000, listenedMs: 21_000, play: false });
+  const importedPlay = makeEvent({
+    id: "imp-1",
+    title: "Imported",
+    startedAt: 1700000400000,
+    play: true,
+    source: LISTENBRAINZ_IMPORT_SOURCE,
+  });
+  const history = [oldPlay2, importedPlay, skippedPlay, oldPlay1];
+
+  // Disabled -> skipped
+  assert.equal(sync.queueExistingLocalHistory(history).skippedDisabled, true);
+
+  // Opt in with existingEvents -> automatic enqueue ignores pre-opt-in plays
+  sync.setEnabled(true, { existingEvents: history });
+  assert.equal(sync.enqueueQualifiedEvents(history).enqueued, 0);
+
+  // Explicit backfill queues only qualified, non-imported pre-opt-in plays (old-1, old-2)
+  const backfill1 = sync.queueExistingLocalHistory(history);
+  assert.equal(backfill1.enqueued, 2);
+  assert.equal(backfill1.counts.pending, 2);
+
+  // Repeating backfill does not duplicate already-queued plays
+  assert.equal(sync.queueExistingLocalHistory(history).enqueued, 0);
+
+  // Flush marks old-1 & old-2 sent and records sentEventIds
+  const flushed = await sync.flushListens();
+  assert.equal(flushed.ok, true);
+  assert.equal(flushed.sent, 2);
+  assert.equal(sentPayloads.length, 1);
+
+  // Even after clearQueue(), sentEventIds prevents re-queuing old-1 / old-2 on backfill
+  sync.clearQueue();
+  assert.equal(sync.getQueueCounts().sent, 0);
+  const newPlay = makeEvent({ id: "new-1", title: "New 1", startedAt: 1700000500000, play: true });
+  const backfillAfterClear = sync.queueExistingLocalHistory([...history, newPlay]);
+  assert.equal(backfillAfterClear.enqueued, 1);
+  assert.equal(sync.getQueueState().items[0].eventId, "new-1");
+
+  // 500-entry queue bound retains the newest 500 plays chronologically
+  sync.clearQueue();
+  const many = Array.from({ length: 525 }, (_, i) =>
+    makeEvent({ id: `bf-${i}`, title: `Backfill ${i}`, startedAt: 1700010000000 + i * 60_000, play: true }),
+  );
+  // Reverse order input verifies chronological sorting before capping
+  const capped = sync.queueExistingLocalHistory([...many].reverse());
+  assert.equal(capped.enqueued, 525);
+  assert.equal(capped.dropped, 25);
+  assert.equal(capped.counts.pending, MAX_PENDING_LISTENS);
+  assert.equal(sync.getQueueState().items[0].eventId, "bf-25");
+  assert.equal(sync.getQueueState().items[MAX_PENDING_LISTENS - 1].eventId, "bf-524");
+});
+
+test("Item 31: autoFlush defaults false, guards disabled/unconfigured/429/401, and resets on opt-out", async () => {
+  let now = 1_700_000_000_000;
+  const clock = () => now;
+  const storage = makeMemoryStorage();
+  const bridge = makeFakeBridge({ available: true, hasToken: false });
+  let calls = 0;
+  let nextResult = { status: "ok", httpStatus: 200, retryAfterMs: 0 };
+
+  const sync = new ListenBrainzSync({
+    storage,
+    bridge,
+    clock,
+    submitter: async () => {
+      calls++;
+      return nextResult;
+    },
+  });
+
+  // Defaults to false
+  assert.equal(sync.isAutoFlushEnabled(), false);
+  assert.equal(sync.getQueueState().autoFlush, false);
+
+  // Disabled & autoFlush off -> zero calls
+  assert.equal((await sync.maybeAutoFlush()).skipped, true);
+  assert.equal(calls, 0);
+
+  // Enable scrobbling, leave autoFlush off -> zero calls
+  sync.setEnabled(true);
+  sync.enqueueQualifiedEvents([makeEvent({ id: "af-1", startedAt: now })]);
+  assert.equal((await sync.maybeAutoFlush()).reason, "auto_flush_disabled");
+  assert.equal(calls, 0);
+
+  // Enable autoFlush while token is missing -> zero calls (unconfigured)
+  assert.equal(sync.setAutoFlush(true), true);
+  assert.equal((await sync.maybeAutoFlush()).reason, "unconfigured");
+  assert.equal(calls, 0);
+
+  // Configure token -> maybeAutoFlush submits pending listen
+  assert.equal(sync.saveToken("valid-auto-flush-token-1234").ok, true);
+  const sent = await sync.maybeAutoFlush();
+  assert.equal(sent.ok, true);
+  assert.equal(sent.sent, 1);
+  assert.equal(calls, 1);
+
+  // Empty queue -> zero calls
+  assert.equal((await sync.maybeAutoFlush()).reason, "empty");
+  assert.equal(calls, 1);
+
+  // 429 cooldown blocks maybeAutoFlush
+  sync.enqueueQualifiedEvents([makeEvent({ id: "af-2", startedAt: now + 60_000 })]);
+  nextResult = { status: "rate_limited", httpStatus: 429, retryAfterMs: 30_000 };
+  const rl = await sync.maybeAutoFlush();
+  assert.equal(rl.reason, "rate_limited");
+  assert.equal(calls, 2);
+  assert.equal((await sync.maybeAutoFlush()).reason, "cooldown");
+  assert.equal(calls, 2);
+
+  // 401 halts maybeAutoFlush until token is updated
+  now += 31_000;
+  nextResult = { status: "unauthorized", httpStatus: 401, retryAfterMs: 0 };
+  const unauth = await sync.maybeAutoFlush();
+  assert.equal(unauth.halted, true);
+  assert.equal(calls, 3);
+  assert.equal((await sync.maybeAutoFlush()).halted, true);
+  assert.equal(calls, 3);
+
+  // optOutAndDelete resets autoFlush back to false
+  sync.optOutAndDelete();
+  assert.equal(sync.isAutoFlushEnabled(), false);
+  assert.equal(sync.isEnabled(), false);
+});

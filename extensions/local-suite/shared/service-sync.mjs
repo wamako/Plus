@@ -202,6 +202,7 @@ export function createStorageBridge(storage) {
 function emptyAccountState() {
   return {
     enabled: false,
+    autoFlush: false,
     authHalted: false,
     authHaltedReason: "",
     nextRetryAt: 0,
@@ -213,6 +214,7 @@ function emptyAccountState() {
     lastFlushAt: 0,
     lastStatus: "",
     seenEventIds: [],
+    sentEventIds: [],
     items: [],
   };
 }
@@ -222,6 +224,7 @@ function normalizeAccountState(raw) {
   if (!raw || typeof raw !== "object") return base;
   return {
     enabled: raw.enabled === true,
+    autoFlush: raw.autoFlush === true,
     authHalted: raw.authHalted === true,
     authHaltedReason: typeof raw.authHaltedReason === "string" ? raw.authHaltedReason : "",
     nextRetryAt: Number.isFinite(Number(raw.nextRetryAt)) ? Number(raw.nextRetryAt) : 0,
@@ -241,6 +244,7 @@ function normalizeAccountState(raw) {
     lastFlushAt: Number.isFinite(Number(raw.lastFlushAt)) ? Number(raw.lastFlushAt) : 0,
     lastStatus: typeof raw.lastStatus === "string" ? raw.lastStatus : "",
     seenEventIds: Array.isArray(raw.seenEventIds) ? raw.seenEventIds.map(String).slice(-MAX_SEEN_EVENT_IDS) : [],
+    sentEventIds: Array.isArray(raw.sentEventIds) ? raw.sentEventIds.map(String).slice(-MAX_SEEN_EVENT_IDS) : [],
     items: Array.isArray(raw.items) ? raw.items.filter((x) => x && typeof x === "object").map((x) => ({ ...x })) : [],
   };
 }
@@ -386,6 +390,17 @@ export class ListenBrainzSync {
 
   isEnabled() {
     return this._loadAccount().account.enabled === true;
+  }
+
+  isAutoFlushEnabled() {
+    return this._loadAccount().account.autoFlush === true;
+  }
+
+  setAutoFlush(value) {
+    const { envelope, accountKey, account } = this._loadAccount();
+    account.autoFlush = value === true;
+    this._saveAccount(envelope, accountKey, account);
+    return account.autoFlush;
   }
 
   /**
@@ -542,6 +557,143 @@ export class ListenBrainzSync {
     };
   }
 
+  /**
+   * Explicitly queues retained local listening history (including pre-opt-in plays)
+   * while skipping imported rows, unqualified plays, and any play already queued or sent.
+   */
+  queueExistingLocalHistory(events) {
+    const { envelope, accountKey, account } = this._loadAccount();
+    if (!account.enabled) {
+      return {
+        enqueued: 0,
+        dropped: 0,
+        skippedDisabled: true,
+        counts: computeQueueCounts(account),
+      };
+    }
+    if (!Array.isArray(events) || events.length === 0) {
+      return {
+        enqueued: 0,
+        dropped: 0,
+        skippedDisabled: false,
+        counts: computeQueueCounts(account),
+      };
+    }
+
+    const activeOrSentIds = new Set(account.sentEventIds);
+    for (const item of account.items) {
+      if (item?.eventId) activeOrSentIds.add(String(item.eventId));
+    }
+    const seenSet = new Set(account.seenEventIds);
+    const nowMs = this.clock();
+    let enqueued = 0;
+    let droppedThisCall = 0;
+
+    // Sort chronologically so if >500 plays exist, the newest 500 are retained.
+    const sorted = [...events].sort((a, b) => (Number(a?.startedAt) || 0) - (Number(b?.startedAt) || 0));
+
+    for (const event of sorted) {
+      if (!isQualifiedScrobbleEvent(event)) continue;
+      const eventId =
+        typeof event.id === "string" && event.id.trim()
+          ? event.id.trim()
+          : `${event.uri}:${Math.floor(Number(event.startedAt))}`;
+      if (activeOrSentIds.has(eventId)) continue;
+
+      activeOrSentIds.add(eventId);
+      if (!seenSet.has(eventId)) {
+        seenSet.add(eventId);
+        account.seenEventIds.push(eventId);
+        if (account.seenEventIds.length > MAX_SEEN_EVENT_IDS) {
+          const evicted = account.seenEventIds.splice(
+            0,
+            account.seenEventIds.length - MAX_SEEN_EVENT_IDS,
+          );
+          for (const id of evicted) seenSet.delete(id);
+        }
+      }
+
+      const listen = buildListenPayloadItem(event);
+      account.items.push({
+        eventId,
+        uri: String(event.uri),
+        title: String(event.title || "").trim(),
+        artist: String(event.artist || "").trim(),
+        listenedAt: listen.listened_at,
+        listen,
+        status: "pending",
+        enqueuedAt: nowMs,
+        updatedAt: nowMs,
+        httpStatus: 0,
+        error: "",
+      });
+      enqueued++;
+
+      let pendingCount = 0;
+      for (const item of account.items) {
+        if (item.status === "pending") pendingCount++;
+      }
+      while (pendingCount > MAX_PENDING_LISTENS) {
+        const oldestIdx = account.items.findIndex((item) => item.status === "pending");
+        if (oldestIdx < 0) break;
+        account.items.splice(oldestIdx, 1);
+        pendingCount--;
+        droppedThisCall++;
+        account.droppedCount++;
+      }
+    }
+
+    if (enqueued > 0 || droppedThisCall > 0) {
+      this._saveAccount(envelope, accountKey, account);
+    }
+    return {
+      enqueued,
+      dropped: droppedThisCall,
+      skippedDisabled: false,
+      counts: computeQueueCounts(account),
+    };
+  }
+
+  /**
+   * Opt-in background flush helper invoked after local save() ticks.
+   * Performs zero network calls unless enabled, autoFlush is enabled, token is configured,
+   * pending listens exist, auth is not halted, cooldown has expired, and no flush is in flight.
+   */
+  async maybeAutoFlush(job = null) {
+    if (this._activeFlush) {
+      return { ok: false, skipped: true, reason: "in_flight", sent: 0, counts: this.getQueueCounts() };
+    }
+    const bridgeStatus = this.getBridgeStatus();
+    const { account } = this._loadAccount(bridgeStatus.accountKey);
+    const counts = computeQueueCounts(account);
+    if (!account.enabled || !account.autoFlush) {
+      return { ok: false, skipped: true, reason: "auto_flush_disabled", sent: 0, counts };
+    }
+    if (!this.submitter && (!bridgeStatus.available || !bridgeStatus.hasToken)) {
+      return { ok: false, skipped: true, reason: "unconfigured", sent: 0, counts };
+    }
+    if (this.submitter && bridgeStatus.available && !bridgeStatus.hasToken) {
+      return { ok: false, skipped: true, reason: "unconfigured", sent: 0, counts };
+    }
+    if (account.authHalted) {
+      return { ok: false, halted: true, reason: "unauthorized", sent: 0, counts };
+    }
+    if (account.nextRetryAt > this.clock()) {
+      return {
+        ok: false,
+        rateLimited: true,
+        reason: "cooldown",
+        retryAfterMs: account.nextRetryAt - this.clock(),
+        sent: 0,
+        counts,
+      };
+    }
+    if (counts.pending === 0) {
+      return { ok: true, skipped: true, reason: "empty", sent: 0, counts };
+    }
+    return this.flushListens(job);
+  }
+
   getQueueCounts() {
     return computeQueueCounts(this._loadAccount().account);
   }
@@ -554,6 +706,7 @@ export class ListenBrainzSync {
       available: bridgeStatus.available,
       hasToken: bridgeStatus.hasToken,
       enabled: account.enabled,
+      autoFlush: account.autoFlush,
       authHalted: account.authHalted,
       authHaltedReason: account.authHaltedReason,
       nextRetryAt: account.nextRetryAt,
@@ -761,11 +914,19 @@ export class ListenBrainzSync {
         break;
       }
       if (result.status === "ok") {
+        const sentSet = new Set(account.sentEventIds);
         for (const item of batch) {
           item.status = "sent";
           item.httpStatus = result.httpStatus || 200;
           item.error = "";
           item.updatedAt = tickMs;
+          if (item.eventId && !sentSet.has(item.eventId)) {
+            sentSet.add(item.eventId);
+            account.sentEventIds.push(item.eventId);
+          }
+        }
+        if (account.sentEventIds.length > MAX_SEEN_EVENT_IDS) {
+          account.sentEventIds.splice(0, account.sentEventIds.length - MAX_SEEN_EVENT_IDS);
         }
         account.consecutiveFailures = 0;
         account.nextRetryAt = 0;

@@ -66,8 +66,9 @@ function save() {
   statsBridge.syncFromEvents(tracker.data.events);
   try {
     lbSync.enqueueQualifiedEvents(tracker.data.events);
+    void lbSync.maybeAutoFlush().catch(() => {});
   } catch {
-    // Best-effort local enqueue only; zero network calls.
+    // Best-effort local enqueue and opt-in auto-flush.
   }
   lastSave = Date.now();
 }
@@ -643,11 +644,11 @@ function App() {
       <Label large>ListenBrainz (Opt-in)</Label>
       <Label muted>
         External-request disclosure: Disabled by default. When enabled and you
-        press Flush Now, qualified Spotify tracks (title, artist, album,
-        timestamp, duration, and Spotify track ID) are sent to
-        https://api.listenbrainz.org/1/submit-listens using your encrypted user
-        token. Spotify credentials are never sent. Zero automatic network calls
-        occur when disabled or unconfigured.
+        press Flush Now (or enable Auto-flush below), qualified Spotify tracks
+        (title, artist, album, timestamp, duration, and Spotify track ID) are
+        sent to https://api.listenbrainz.org/1/submit-listens using your
+        encrypted user token. Spotify credentials are never sent. Zero automatic
+        network calls occur when disabled or unconfigured.
       </Label>
       <Toggle
         label="Enable ListenBrainz scrobbling (opt-in)"
@@ -657,8 +658,21 @@ function App() {
           setLbTick((n) => n + 1);
           lbTask.setStatus(
             value
-              ? "ListenBrainz scrobbling enabled for new plays. Press Flush Now to submit queued listens."
+              ? "ListenBrainz scrobbling enabled for new plays. Press Flush Now (or Queue Existing Local History) to submit."
               : "ListenBrainz scrobbling disabled.",
+          );
+        }}
+      />
+      <Toggle
+        label="Auto-flush queued listens (opt-in)"
+        value={lbState.autoFlush}
+        onChange={(value) => {
+          lbSync.setAutoFlush(value);
+          setLbTick((n) => n + 1);
+          lbTask.setStatus(
+            value
+              ? "Auto-flush enabled. New qualified plays will submit automatically while ListenBrainz is enabled and configured."
+              : "Auto-flush disabled. Use Flush Now to submit manually.",
           );
         }}
       />
@@ -748,6 +762,22 @@ function App() {
               },
             )
           }
+        />
+        <Button
+          title="Queue Existing Local History"
+          disabled={lbTask.busy || !lbState.enabled}
+          onPress={() => {
+            const res = lbSync.queueExistingLocalHistory(tracker.data.events);
+            setLbTick((n) => n + 1);
+            if (res.enqueued > 0) {
+              const dropNote = res.dropped > 0 ? ` (${res.dropped} oldest dropped at 500-listen queue cap)` : "";
+              lbTask.setStatus(
+                `Queued ${res.enqueued} existing local play(s)${dropNote}. Press Flush Now to send to ListenBrainz.`,
+              );
+            } else {
+              lbTask.setStatus("No additional qualified local plays to queue.");
+            }
+          }}
         />
         <Button
           title={showQueueInspector ? "Hide Queue" : "Inspect Queue"}

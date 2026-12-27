@@ -16,6 +16,10 @@ import {
   previewListenBrainzImport,
   mergeImportedListens,
 } from "../../shared/service-sync.mjs";
+import {
+  RECCOBEATS_DISCLOSURE,
+  fetchAudioFeaturesBatch,
+} from "../../shared/audio-features.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import { LOCAL_COLLECTION_LABELS, projectDiscoveryView } from "../../shared/local-discovery.mjs";
 import { Cache } from "../../shared/net.mjs";
@@ -134,6 +138,7 @@ function App() {
   const [recapWindow, setRecapWindow] = useState("month");
   const [confirmDeleteHistory, setConfirmDeleteHistory] = useState(false);
   const [recapStatus, setRecapStatus] = useState("");
+  const recapEnrichTask = useTask();
   const [lbTick, setLbTick] = useState(0);
   const [tokenInput, setTokenInput] = useState("");
   const tokenDraftRef = useRef("");
@@ -538,7 +543,7 @@ function App() {
             {recap.tasteSummary.avgValence != null
               ? ` · Valence ${Math.round(recap.tasteSummary.avgValence * 100)}%`
               : ""}
-            {` (${recap.tasteSummary.matchedTracks} tracks)`}
+            {` (${recap.tasteSummary.matchedTracks} ${recap.tasteSummary.matchedTracks === 1 ? "track" : "tracks"})`}
           </Label>
         ) : null}
         {recap.topTracks.length ? (
@@ -559,6 +564,39 @@ function App() {
         ) : null}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Enrich Recap Tracks (ReccoBeats)"
+          disabled={recapEnrichTask.busy || recap.totalPlays === 0}
+          onPress={() => {
+            setRecapStatus("");
+            const recapTracks = tracker.data.events
+              .filter((e: any) => e?.play && /^spotify:track:/.test(String(e?.uri || "")))
+              .map((e: any) => ({ uri: e.uri }));
+            recapEnrichTask.run(
+              (job, progress) =>
+                fetchAudioFeaturesBatch(recapTracks, {
+                  request: client.request,
+                  storage: S.Platform.Storage,
+                  job,
+                  progress,
+                  maxUncached: 200,
+                }),
+              (res) => {
+                setTick((n) => n + 1);
+                const remNote = res.remainingUncached > 0 ? ` · ${res.remainingUncached} uncached remaining` : "";
+                if (res.cancelled) {
+                  setRecapStatus(`Cancelled. Saved ${res.fetchedCount} track(s) permanently${remNote}.`);
+                } else if (res.rateLimited) {
+                  const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                  setRecapStatus(`ReccoBeats rate limit (retry in ${waitSec}s). Saved ${res.fetchedCount} new, ${res.cachedCount} cached${remNote}.`);
+                } else {
+                  setRecapStatus(`Saved audio features: ${res.fetchedCount} new, ${res.cachedCount} cached${remNote}.`);
+                }
+              },
+              { deliverCancelled: true },
+            );
+          }}
+        />
         <Button title="Export Recap JSON" onPress={() => exportRecap(true)} />
         <Button title="Export Recap CSV" onPress={() => exportRecap(false)} />
         {!confirmDeleteHistory ? (
@@ -599,7 +637,9 @@ function App() {
           </View>
         )}
       </View>
+      <Status task={recapEnrichTask} />
       {recapStatus ? <Label muted>{recapStatus}</Label> : null}
+      <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
       <Label large>ListenBrainz (Opt-in)</Label>
       <Label muted>
         External-request disclosure: Disabled by default. When enabled and you

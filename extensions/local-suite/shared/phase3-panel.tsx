@@ -228,7 +228,24 @@ export function Phase3Panel({
     setGeniusResult(null);
     setGeniusManualInput("");
     setKnowledgeResult(null);
-    setAudioFeaturesResult(null);
+    let cachedFeat: any = null;
+    try {
+      const id = extractSpotifyTrackId(targetUri);
+      if (id) {
+        cachedFeat = new AudioFeaturesCache(S.Platform.Storage).get(id);
+      }
+    } catch {
+      cachedFeat = null;
+    }
+    setAudioFeaturesResult(
+      cachedFeat
+        ? {
+            trackUri: targetUri,
+            features: cachedFeat,
+            message: "Saved locally (@suite/audio-features-v1).",
+          }
+        : null,
+    );
     setHarmonicMatches([]);
     setHarmonicMessage("");
     setUniversalLinks((prev) => (prev && prev.trackUri === targetUri ? prev : null));
@@ -1058,6 +1075,89 @@ export function Phase3Panel({
                     (res) => {
                       if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
                       setAudioFeaturesResult(res);
+                    },
+                    { deliverCancelled: true },
+                  );
+                }}
+              />
+              <Button
+                title="Batch Enrich Library (Next 200)"
+                disabled={harmonicTask.busy}
+                onPress={() => {
+                  const reqUri = targetUri;
+                  const reqRev = targetRevRef.current;
+                  setHarmonicMessage("");
+                  harmonicTask.run(
+                    async (job, progress) => {
+                      progress("Collecting cached library tracks for batch enrichment…");
+                      const seen = new Set<string>();
+                      const pool: any[] = [];
+                      const addTrack = (t: any) => {
+                        const id = extractSpotifyTrackId(t);
+                        if (!id || seen.has(id)) return;
+                        seen.add(id);
+                        pool.push(t);
+                      };
+                      addTrack(effectiveTrack || targetTrack);
+                      try {
+                        if (typeof client?.likedSnapshots?.readSlots === "function") {
+                          const slots = await client.likedSnapshots.readSlots();
+                          if (job.cancelled) return { trackUri: reqUri, cancelled: true, message: "Cancelled." };
+                          if (Array.isArray(slots)) {
+                            for (const slot of slots) {
+                              for (const t of Array.isArray(slot?.tracks) ? slot.tracks : []) {
+                                addTrack(t);
+                              }
+                            }
+                          }
+                        }
+                      } catch {
+                        // Ignore unreadable snapshot slots.
+                      }
+                      try {
+                        const rawPl = S.Platform.Storage?.get?.("@suite/playlist-index-v1");
+                        if (Array.isArray(rawPl?.playlists)) {
+                          for (const pl of rawPl.playlists) {
+                            for (const t of Array.isArray(pl?.tracks) ? pl.tracks : []) {
+                              addTrack(t);
+                            }
+                          }
+                        }
+                      } catch {
+                        // Ignore missing playlist index cache.
+                      }
+                      const reqFn = client?.request || client?.musicbrainz?.request || makeHttp();
+                      const res = await fetchAudioFeaturesBatch(pool, {
+                        request: reqFn,
+                        storage: S.Platform.Storage,
+                        job,
+                        progress,
+                        maxUncached: 200,
+                      });
+                      const trackId = extractSpotifyTrackId(effectiveTrack || targetTrack);
+                      const targetFeatures = trackId ? res.features[trackId] || new AudioFeaturesCache(S.Platform.Storage).get(trackId) : null;
+                      const remNote = res.remainingUncached > 0 ? ` · ${res.remainingUncached} uncached remaining` : "";
+                      let message = "";
+                      if (res.cancelled) {
+                        message = `Cancelled. Saved ${res.fetchedCount} newly enriched track(s) permanently${remNote}.`;
+                      } else if (res.rateLimited) {
+                        const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                        message = `ReccoBeats rate limit (retry in ${waitSec}s). Saved ${res.fetchedCount} new, ${res.cachedCount} already saved${remNote}.`;
+                      } else {
+                        message = `Batch saved: ${res.fetchedCount} new, ${res.cachedCount} already cached, ${res.missingCount + res.cachedMissCount} unavailable (${res.chunksRequested} request(s))${remNote}.`;
+                      }
+                      return { trackUri: reqUri, features: targetFeatures, message };
+                    },
+                    (res) => {
+                      if (targetRevRef.current !== reqRev || targetUriRef.current !== reqUri) return;
+                      if (res.features) {
+                        setAudioFeaturesResult({
+                          trackUri: reqUri,
+                          features: res.features,
+                          message: "",
+                        });
+                      }
+                      setHarmonicMessage(res.message || "");
                     },
                     { deliverCancelled: true },
                   );

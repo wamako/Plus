@@ -788,3 +788,25 @@ test("Item 31: autoFlush defaults false, guards disabled/unconfigured/429/401, a
   assert.equal(sync.isAutoFlushEnabled(), false);
   assert.equal(sync.isEnabled(), false);
 });
+
+test("playback and imports retain the newest 25,000 sessions across reloads", () => {
+  const events = Array.from({ length: 24999 }, (_, i) => ({ startedAt: i + 1 }));
+  const tracker = new ListeningTracker({ events });
+  const sample = { isPlaying: true, track: { uri: "spotify:track:a" }, positionMs: 0 };
+  tracker.sample(sample, 30000);
+  assert.equal(tracker.data.events.length, 25000);
+  sample.track = { uri: "spotify:track:b" };
+  tracker.sample(sample, 31000);
+  assert.equal(tracker.data.events[0].startedAt, 2);
+  const merged = mergeImportedListens(tracker.data.events, [
+    { artist: "A", title: "Too old", startedAt: 1 },
+    { artist: "B", title: "Recent", startedAt: 29000 },
+  ]);
+  assert.equal(merged.added, 1);
+  tracker.data.events = merged.events;
+  tracker.sample({ ...sample, positionMs: 2000 }, 33000);
+  const restored = new ListeningTracker(JSON.parse(JSON.stringify(tracker.snapshot())));
+  assert.equal(restored.data.events.length, 25000);
+  assert.equal(restored.data.events[0].startedAt, 3);
+  assert.equal(restored.data.events.at(-1).listenedMs, 2000);
+});

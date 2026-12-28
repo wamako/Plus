@@ -1,4 +1,5 @@
 import { clean } from "./model.mjs";
+import { MAX_LISTENING_SESSIONS } from "./stats.mjs";
 
 export const LISTENBRAINZ_QUEUE_KEY = "@suite/listenbrainz-queue-v1";
 export const LISTENBRAINZ_STATUS_KEY = "@listenbrainz/status";
@@ -1144,24 +1145,25 @@ export function previewListenBrainzImport(rawJson, existingEvents = []) {
   };
 }
 
-export function mergeImportedListens(existingEvents, rowsToImport, maxEvents = 10000) {
-  const base = Array.isArray(existingEvents) ? existingEvents.map((e) => ({ ...e })) : [];
+export function mergeImportedListens(existingEvents, rowsToImport, maxEvents = MAX_LISTENING_SESSIONS) {
+  // Keep live event references so playback updates still reach history after import.
+  const base = Array.isArray(existingEvents) ? existingEvents.slice() : [];
   if (!Array.isArray(rowsToImport) || rowsToImport.length === 0) {
     return { events: base, added: 0 };
   }
   const index = buildDedupIndex(base);
-  let added = 0;
+  const imported = new Set();
   for (const row of rowsToImport) {
     if (!row || typeof row !== "object") continue;
     const tagged = { ...row, source: LISTENBRAINZ_IMPORT_SOURCE };
     if (hasNearTimestamp(index, tagged.artist, tagged.title, Number(tagged.startedAt))) continue;
     addTimestampToIndex(index, tagged.artist, tagged.title, Number(tagged.startedAt));
     base.push(tagged);
-    added++;
+    imported.add(tagged);
   }
   base.sort((a, b) => (Number(a.startedAt) || 0) - (Number(b.startedAt) || 0));
   if (base.length > maxEvents) {
-    base.splice(0, base.length - maxEvents);
+    for (const event of base.splice(0, base.length - maxEvents)) imported.delete(event);
   }
-  return { events: base, added };
+  return { events: base, added: imported.size };
 }

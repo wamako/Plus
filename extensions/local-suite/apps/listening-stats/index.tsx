@@ -3,7 +3,7 @@ import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient } from "../../shared/data.mjs";
 import { normalizeTrack, csv } from "../../shared/model.mjs";
-import { ListeningTracker, aggregate, playsCsv } from "../../shared/stats.mjs";
+import { ListeningTracker, SESSION_LIMIT_LABEL, aggregate, playsCsv } from "../../shared/stats.mjs";
 import {
   AUDIO_FEATURES_CACHE_KEY,
   buildLocalRecap,
@@ -309,8 +309,7 @@ function App() {
             {stats.plays} qualifying plays · {minutes(stats.listenedMs)}
           </Label>
           <Label muted>
-            {stats.events} sessions in this view. Retains at most 10,000
-            sessions. Artist totals use the primary artist label exposed by the
+            {stats.events} sessions in this view. Retains at most {SESSION_LIMIT_LABEL} sessions. Artist totals use the primary artist label exposed by the
             host.
           </Label>
           <Label large>Daily listening · last 31 active days in range</Label>

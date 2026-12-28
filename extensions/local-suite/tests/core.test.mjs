@@ -205,15 +205,15 @@ test("short tracks qualify at ninety percent; long gaps and buffering do not acc
 });
 test("local stats retain bounded sessions and filter ranges without inventing plays", () => {
   const t = new ListeningTracker({
-    events: Array.from({ length: 10000 }, (_, i) => ({
+    events: Array.from({ length: 25000 }, (_, i) => ({
       uri: uri(i),
       startedAt: i,
       listenedMs: 0,
       play: false,
     })),
   });
-  t.sample(sample(0), 10001);
-  assert.equal(t.data.events.length, 10000);
+  t.sample(sample(0), 25001);
+  assert.equal(t.data.events.length, 25000);
   const result = aggregate(
     [
       {

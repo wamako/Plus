@@ -143,6 +143,10 @@ public final class GlassStyle {
             if(modified) view.setLayoutParams(margins);
         }
     }
+    static boolean isPlayerSurface(View view) {
+        return view.getBackground() instanceof Surface surface && surface.playerSurface;
+    }
+
     private static boolean isNavigation(String resource){
         return resource.contains("bottom_navigation")||resource.equals("navigation_bar")||resource.equals("navigation_bar_container")||resource.equals("bottom_nav");
     }
@@ -174,19 +178,31 @@ public final class GlassStyle {
         }
 
         @Override public boolean onPreDraw() {
-            if (!running || gpuFailed || android.os.Build.VERSION.SDK_INT<31) return true;
+            if (!running) return true;
             AppearanceProfiles.ResolvedAppearanceConfig config=AppearanceController.getActiveConfig();
-            if (!config.wantsGlass("player",true) || !config.captureEnabled()
-                    || !root.isHardwareAccelerated() || !root.hasWindowFocus() || players.isEmpty()) {
+            if (!config.wantsGlass("player",false) || !root.hasWindowFocus() || players.isEmpty()) {
                 if (shared!=null) releaseShared();
                 return true;
             }
             try {
                 for (View view : players.keySet()) {
-                    if (view.getRootView()==root && view.isShown() && view.getWidth()>0 && view.getHeight()>0
-                            && view.getBackground()==players.get(view)) targets.add(view);
+                    Surface player = players.get(view);
+                    if (view.getRootView()!=root || player==null || view.getBackground()!=player
+                            || !view.isShown() || view.getWidth()<=0 || view.getHeight()<=0) continue;
+                    if (player.controls!=null) {
+                        try {
+                            player.controls.update(view);
+                        } catch (RuntimeException failure) {
+                            player.controls.reset();
+                            player.controls=null;
+                            player.invalidateSelf();
+                            android.util.Log.w("SpotifyPlusAppearance","Control feedback unavailable",failure);
+                        }
+                    }
+                    targets.add(view);
                 }
-                if (targets.isEmpty()) {
+                if (targets.isEmpty() || gpuFailed || android.os.Build.VERSION.SDK_INT<31
+                        || !config.captureEnabled() || !root.isHardwareAccelerated()) {
                     if (shared!=null) releaseShared();
                     return true;
                 }
@@ -199,7 +215,7 @@ public final class GlassStyle {
                 for (int i=0;i<targets.size();i++) {
                     Surface player=players.get(targets.get(i));
                     if (player==null) continue;
-                    if (active!=null && player.shared==null) player.release();
+                    if (active!=null && player.shared==null) player.releaseBackdrop();
                     // A child can translate inside a stationary outer container.
                     // Refresh its crop even when the union of the controls is unchanged.
                     if (active!=null) {
@@ -290,6 +306,13 @@ public final class GlassStyle {
             running = false;
             scheduled = false;
             root.removeCallbacks(this);
+            for (Surface player : players.values()) {
+                View view = player.owner.get();
+                if (view!=null && view.getRootView()==root && player.controls!=null) {
+                    player.controls.reset();
+                    player.invalidateSelf();
+                }
+            }
             releaseShared();
             ViewTreeObserver observer = root.getViewTreeObserver();
             if (observer.isAlive()) {
@@ -363,8 +386,8 @@ public final class GlassStyle {
     public static void releaseBitmaps() {
         for (Observer observer : observers.values()) observer.releaseShared();
         for(Saved saved:new ArrayList<>(changed.values()))
-            if(saved.decoration!=null) saved.decoration.release();
-        for (Surface surface : new ArrayList<>(cached.keySet())) surface.release();
+            if(saved.decoration!=null) saved.decoration.releaseBackdrop();
+        for (Surface surface : new ArrayList<>(cached.keySet())) surface.releaseBackdrop();
         GlassBackdrop.trimBuffers();
     }
 
@@ -413,6 +436,7 @@ public final class GlassStyle {
         private Runnable captureTask;
         private SharedGlassBackdrop shared;
         private PlayerGlassTint playerTint;
+        private GlassControls controls;
         private GlassLens lens;
         private boolean lensFailed;
         private int cropX, cropY;
@@ -436,6 +460,10 @@ public final class GlassStyle {
             owner=new WeakReference<>(view); this.radius=radius; this.config=config; this.intensity=config.intensity();
             this.cardSurface = cardSurface;
             this.playerSurface = playerSurface;
+            if (playerSurface && (view instanceof ViewGroup || view.isClickable())) {
+                controls = new GlassControls(GlassTargets.navigation(resourceName(view)),
+                        view.getResources().getDisplayMetrics().density,config,this::invalidateSelf);
+            }
             updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
         }
         void updateTheme(int generation) {
@@ -448,6 +476,7 @@ public final class GlassStyle {
             if (playerSurface) {
                 playerTint = PlayerGlassTint.resolve(config, themeActive, surf, hi, acc);
                 resolvedTint = playerTint.fallback();
+                if (controls!=null) controls.palette(themeActive ? acc : 0xffc9d6e6, resolvedTint.sheenContrastOverlay());
                 flatBase = resolvedTint.baseColor();
                 flatScrim = resolvedTint.scrimAlpha();
             } else if (cardSurface) {
@@ -470,6 +499,10 @@ public final class GlassStyle {
             invalidateSelf();
         }
         void release() {
+            if (controls!=null) controls.reset();
+            releaseBackdrop();
+        }
+        void releaseBackdrop() {
             View view = owner.get();
             if (view != null && captureTask != null) view.removeCallbacks(captureTask);
             lens = null;
@@ -531,7 +564,7 @@ public final class GlassStyle {
             }
             Rect b=getBounds();
             if(b.left!=cachedLeft||b.top!=cachedTop||b.right!=cachedRight||b.bottom!=cachedBottom||fillShader==null||strokeShader==null){
-                if (cachedLeft != Integer.MIN_VALUE && (cachedRight-cachedLeft != b.width() || cachedBottom-cachedTop != b.height())) release();
+                if (cachedLeft != Integer.MIN_VALUE && (cachedRight-cachedLeft != b.width() || cachedBottom-cachedTop != b.height())) releaseBackdrop();
                 cachedLeft=b.left;cachedTop=b.top;cachedRight=b.right;cachedBottom=b.bottom;
                 drawRect.set(b.left+.7f,b.top+.7f,b.right-.7f,b.bottom-.7f);
                 clipPath.reset();
@@ -575,6 +608,7 @@ public final class GlassStyle {
                 paint.setAlpha(config.reducedTransparency()?255:alpha*scrim/255);
                 c.drawRoundRect(drawRect,radius,radius,paint);
             }
+            if (controls!=null && !GlassBackdrop.isCapturing()) controls.draw(c,alpha);
             c.restoreToCount(save);
             paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,radius,radius,paint);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
@@ -586,7 +620,7 @@ public final class GlassStyle {
                 Bitmap image=GlassBackdrop.capture(view, config, backdrop);
                 if (image == null) {
                     AppearanceController.disableCapture();
-                    release();
+                    releaseBackdrop();
                     invalidateSelf();
                     return;
                 }
@@ -598,7 +632,7 @@ public final class GlassStyle {
                 while (cached.size() > config.maxSurfaces()) {
                     Surface evicted=cached.keySet().iterator().next();
                     long lastCapture=evicted.captured;
-                    evicted.release();
+                    evicted.releaseBackdrop();
                     evicted.captured=lastCapture;
                 }
             } catch (RuntimeException | OutOfMemoryError error) {

@@ -66,6 +66,54 @@ public class GlassRenderingTest {
             image.recycle();
         });
     }
+    @Test public void filterRimPreservesNativeBackgroundAndYieldsToExistingForeground() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            var config=AppearanceProfiles.resolve(java.util.Collections.singletonMap("enabled",true),
+                    AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+            View chip=new View(context);
+            chip.setBackgroundColor(Color.BLACK);
+            Drawable original=chip.getBackground();
+            GlassChip.apply(chip,config);
+            assertSame(original,chip.getBackground());
+            assertTrue(chip.getForeground() instanceof GlassChip);
+            assertTrue(chip.getForeground().isStateful());
+            GlassChip.restore(chip);
+            assertNull(chip.getForeground());
+            Drawable host=new android.graphics.drawable.ColorDrawable(Color.GREEN);
+            chip.setForeground(host);
+            GlassChip.apply(chip,config);
+            GlassChip.restore(chip);
+            assertSame(host,chip.getForeground());
+        });
+    }
+
+    @Test public void nestedHeadersUseOnlyTheOuterBackground() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            try {
+                FrameLayout outer=new FrameLayout(context);
+                View inner=new View(context);
+                outer.setTag("plus:header");
+                inner.setTag("plus:header");
+                outer.addView(inner);
+                var constructor=Class.forName("com.lenerd46.spotifyplus.features.GlassStyle$Surface")
+                        .getDeclaredConstructor(View.class,float.class,int.class);
+                constructor.setAccessible(true);
+                outer.setBackground((Drawable)constructor.newInstance(outer,20f,50));
+                Drawable child=(Drawable)constructor.newInstance(inner,20f,50);
+                inner.setBackground(child);
+                child.setBounds(0,0,160,80);
+                Bitmap image=Bitmap.createBitmap(160,80,Bitmap.Config.ARGB_8888);
+                Canvas canvas=new Canvas(image);
+                child.draw(canvas);
+                assertEquals(0,image.getPixel(80,40));
+                outer.setBackground(null);
+                child.draw(canvas);
+                assertTrue(Color.alpha(image.getPixel(80,40))>0);
+                image.recycle();
+            } catch(ReflectiveOperationException e) { throw new AssertionError(e); }
+        });
+    }
+
     @Test public void failedCaptureRestoresVisibilityAndCaptureState() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
             FrameLayout root=new FrameLayout(context);root.setBackground(new Drawable(){public void draw(Canvas c){throw new IllegalStateException("fixture");}public void setAlpha(int a){}public void setColorFilter(ColorFilter f){}public int getOpacity(){return PixelFormat.OPAQUE;}});

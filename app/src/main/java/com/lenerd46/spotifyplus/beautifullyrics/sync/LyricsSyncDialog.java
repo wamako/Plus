@@ -19,6 +19,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import com.lenerd46.spotifyplus.References;
+import com.lenerd46.spotifyplus.features.AppearanceController;
+import com.lenerd46.spotifyplus.theme.BackdropBlur;
+import com.lenerd46.spotifyplus.theme.FrostedBackdrop;
 
 final class LyricsSyncDialog extends Dialog {
     private View songBackground;
@@ -71,27 +74,41 @@ final class LyricsSyncDialog extends Dialog {
         card.addView(secondary, secondaryParams);
 
         ScrollView viewport = new ScrollView(context) {
-            @Override
-            protected void onDraw(android.graphics.Canvas canvas) {
+            private final FrostedBackdrop frost = new FrostedBackdrop(BackdropBlur.Profile.SHEET);
+            private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+            private final android.graphics.RectF bounds = new android.graphics.RectF();
+            private final int[] source = new int[2], target = new int[2];
+
+            @Override protected void onDetachedFromWindow() {
+                frost.release();
+                super.onDetachedFromWindow();
+            }
+
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
                 int save = canvas.save();
                 canvas.translate(0, getScrollY());
-
-                if (songBackground != null && songBackground.isAttachedToWindow()) {
-                    int[] source = new int[2], target = new int[2];
-                    songBackground.getLocationOnScreen(source);
-
-                    getLocationOnScreen(target);
-                    canvas.translate(source[0] - target[0], source[1] - target[1]);
-
-                    songBackground.draw(canvas);
-                    canvas.translate(target[0] - source[0], target[1] - source[1]);
+                var config = AppearanceController.getActiveConfig();
+                boolean glass = config.wantsGlass("menus", false);
+                boolean attached = songBackground != null && songBackground.isAttachedToWindow();
+                if (glass && attached && config.captureEnabled()) {
+                    bounds.set(0,0,getWidth(),getHeight());
+                    frost.draw(canvas,songBackground,this,bounds,paint,false);
+                    if (config.backgroundMotion() && frost.canSample()) postInvalidateDelayed(Math.max(33,config.frostedInterval()));
+                } else {
+                    frost.release();
+                    if (!glass && attached && !config.reducedTransparency()) {
+                        songBackground.getLocationOnScreen(source);
+                        getLocationOnScreen(target);
+                        int offset = canvas.save();
+                        canvas.translate(source[0]-target[0],source[1]-target[1]);
+                        songBackground.draw(canvas);
+                        canvas.restoreToCount(offset);
+                        if (config.backgroundMotion()) postInvalidateDelayed(33);
+                    }
+                    canvas.drawColor(config.highContrast() ? 0xc4000000 : 0x99000000);
                 }
-
-                canvas.drawColor(0x99000000);
                 canvas.restoreToCount(save);
-
                 super.onDraw(canvas);
-                if (songBackground != null) postInvalidateDelayed(33);
             }
 
             @Override

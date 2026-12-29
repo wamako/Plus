@@ -8,12 +8,21 @@ import android.os.SystemClock;
 import android.view.View;
 
 public final class FrostedBackdrop {
+    private final BackdropBlur.Profile profile;
+
+    public FrostedBackdrop() { this(BackdropBlur.Profile.UNIFORM); }
+
+    public FrostedBackdrop(BackdropBlur.Profile profile) { this.profile = profile; }
+
     private Bitmap tracks, controls;
     private Canvas sampleCanvas;
     private int[] pixels, scratch;
     private final int[] sourcePosition = new int[2], targetPosition = new int[2];
     private final RectF destination = new RectF();
     private long sampledAt;
+    private boolean unsupportedSource;
+
+    public boolean canSample() { return !unsupportedSource; }
 
     public void draw(Canvas canvas, View source, View target, RectF bounds, Paint paint, boolean elevated) {
         var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
@@ -25,7 +34,7 @@ public final class FrostedBackdrop {
             canvas.drawRect(bounds,paint);
             return;
         }
-        if (!config.captureEnabled() || source == null || !target.hasWindowFocus() || !target.isShown()
+        if (unsupportedSource || !config.captureEnabled() || source == null || !target.hasWindowFocus() || !target.isShown()
                 || source.getWidth() == 0 || source.getHeight() == 0) {
             if(!config.captureEnabled() || source==null || !target.hasWindowFocus()) release();
             paint.setColor(config.surface(0xff151b26));
@@ -42,7 +51,7 @@ public final class FrostedBackdrop {
             if (tracks == null || tracks.getWidth() != width || tracks.getHeight() != height) {
                 release();
                 tracks = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                controls = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                if (profile == BackdropBlur.Profile.UNIFORM) controls = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 sampleCanvas = new Canvas(tracks);
                 pixels = new int[width * height];
                 scratch = new int[pixels.length];
@@ -56,11 +65,13 @@ public final class FrostedBackdrop {
                 source.draw(sampleCanvas);
                 sampleCanvas.restoreToCount(saved);
                 tracks.getPixels(pixels, 0, width, 0, 0, width, height);
-                BackdropBlur.apply(pixels, scratch, width, height, config.radius()+1);
+                BackdropBlur.apply(pixels, scratch, width, height, config.radius()+1, profile);
                 tracks.setPixels(pixels, 0, width, 0, 0, width, height);
 
-                BackdropBlur.apply(pixels, scratch, width, height, (config.radius()+1)*2);
-                controls.setPixels(pixels, 0, width, 0, 0, width, height);
+                if (controls != null) {
+                    BackdropBlur.apply(pixels, scratch, width, height, (config.radius()+1)*2);
+                    controls.setPixels(pixels, 0, width, 0, 0, width, height);
+                }
                 sampledAt = now;
             }
             source.getLocationOnScreen(sourcePosition);
@@ -72,14 +83,18 @@ public final class FrostedBackdrop {
             canvas.clipRect(bounds);
 
             try {
-                canvas.drawBitmap(elevated ? controls : tracks, null, destination, paint);
+                canvas.drawBitmap(elevated && controls!=null ? controls : tracks, null, destination, paint);
                 paint.setColor(0xff000000);
-                paint.setAlpha(Math.round(config.scrimAlpha()*originalAlpha/255f));
+                int scrim = config.scrimAlpha();
+                if (profile == BackdropBlur.Profile.SHEET) scrim = Math.max(scrim, config.highContrast() ? 196 : 160);
+                paint.setAlpha(Math.round(scrim*originalAlpha/255f));
                 canvas.drawRect(bounds, paint);
             } finally { canvas.restoreToCount(saved); }
         } catch (Throwable error) {
             release();
-            com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
+            // A lyrics background may require a hardware canvas. Keep failures local to that dialog.
+            if (profile == BackdropBlur.Profile.SHEET) unsupportedSource = true;
+            else com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
             paint.setColor(config.surface(0xff151b26));
             paint.setAlpha(originalAlpha);
             canvas.drawRect(bounds,paint);
@@ -87,8 +102,12 @@ public final class FrostedBackdrop {
     }
 
     public void release() {
-        if (tracks != null) tracks.recycle();
-        if (controls != null) controls.recycle();
+        unsupportedSource = false;
+        // A sheet display list can still reference the previous frame after a resize.
+        if (profile == BackdropBlur.Profile.UNIFORM) {
+            if (tracks != null) tracks.recycle();
+            if (controls != null) controls.recycle();
+        }
         tracks = controls = null;
         sampleCanvas = null;
         pixels = scratch = null;

@@ -2251,6 +2251,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         chipBg.setColor(0x28FFFFFF);
         chipBg.setStroke(dpToPx(1, activity), 0x44FFFFFF);
         syncOffsetChip.setBackground(chipBg);
+        syncOffsetChip.setTag("plus:action");
         syncOffsetChip.setOnClickListener(v -> showOffsetAdjustmentDialog(activity));
         rightContainer.addView(syncOffsetChip, 0);
         updateSyncOffsetChip();

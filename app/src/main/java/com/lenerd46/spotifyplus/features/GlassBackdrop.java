@@ -1,6 +1,7 @@
 package com.lenerd46.spotifyplus.features;
 
 import android.graphics.*;
+import com.lenerd46.spotifyplus.theme.BackdropBlur;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,14 +24,20 @@ public final class GlassBackdrop {
     }
     public static Bitmap capture(View view) {
         return capture(view, AppearanceProfiles.resolve(Collections.emptyMap(),
-                AppearanceProfiles.SystemAccessibilityState.DEFAULT), null, 3, 3);
+                AppearanceProfiles.SystemAccessibilityState.DEFAULT), null, 3, 3, BackdropBlur.Profile.UNIFORM);
     }
 
     public static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse) {
-        return capture(view, config, reuse, config.blurPasses(), config.radius());
+        return capture(view, config, reuse, config.blurPasses(), config.radius(), BackdropBlur.Profile.UNIFORM);
     }
 
-    private static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse, int passes, int radius) {
+    static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse,
+                          BackdropBlur.Profile profile) {
+        return capture(view, config, reuse, config.blurPasses(), config.radius(), profile);
+    }
+
+    private static Bitmap capture(View view, AppearanceProfiles.ResolvedAppearanceConfig config, Bitmap reuse,
+                                  int passes, int radius, BackdropBlur.Profile profile) {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Capture must run on main");
         if (!config.captureEnabled() || capturing || view == view.getRootView()
                 || view.getWidth() < 1 || view.getHeight() < 1) return null;
@@ -42,6 +49,9 @@ public final class GlassBackdrop {
             float divisor = Math.max(config.divisor(), Math.max(view.getWidth(), view.getHeight()) / (float) config.maxEdge());
             int width = Math.max(1, Math.min(config.maxEdge(), (int)Math.ceil(view.getWidth() / divisor)));
             int height = Math.max(1, Math.min(config.maxEdge(), (int)Math.ceil(view.getHeight() / divisor)));
+            double scale = profile.captureScale(width,height,passes);
+            width = Math.max(2,(int)(width*scale));
+            height = Math.max(2,(int)(height*scale));
             image = reuse != null && !reuse.isRecycled() && reuse.isMutable() && reuse.getWidth() == width && reuse.getHeight() == height
                     ? reuse : Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             image.eraseColor(Color.TRANSPARENT);
@@ -66,7 +76,7 @@ public final class GlassBackdrop {
             } finally {
                 canvas.restoreToCount(checkpoint);
             }
-            blur(image, passes, radius);
+            blur(image, passes, radius, profile);
             return image;
         } catch (Throwable error) {
             android.util.Log.w("SpotifyPlusAppearance","Backdrop capture failed: "+error.getClass().getSimpleName());
@@ -122,7 +132,7 @@ public final class GlassBackdrop {
         blurBufB = new int[0];
     }
 
-    private static void blur(Bitmap image, int passes, int radius) {
+    private static void blur(Bitmap image, int passes, int radius, BackdropBlur.Profile profile) {
         int w = image.getWidth(), h = image.getHeight(), size = w * h;
         if (blurBufA.length < size || blurBufB.length < size) {
             int[] first=new int[size],second=new int[size];
@@ -130,7 +140,7 @@ public final class GlassBackdrop {
         }
         image.getPixels(blurBufA, 0, w, 0, 0, w, h);
         for (int pass = 0; pass < passes; pass++) {
-            com.lenerd46.spotifyplus.theme.BackdropBlur.apply(blurBufA, blurBufB, w, h, radius);
+            BackdropBlur.apply(blurBufA, blurBufB, w, h, radius, profile);
         }
         image.setPixels(blurBufA, 0, w, 0, 0, w, h);
     }

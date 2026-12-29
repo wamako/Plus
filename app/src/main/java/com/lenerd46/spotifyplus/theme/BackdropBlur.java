@@ -1,6 +1,56 @@
 package com.lenerd46.spotifyplus.theme;
 
 public final class BackdropBlur {
+    public enum Profile {
+        UNIFORM, HEADER, SHEET;
+
+        // Limit work per refresh on the UI thread. Keep the existing resolution for thin strips.
+        public double captureScale(int width, int height, int passes) {
+            if (this == UNIFORM || passes <= 0) return 1;
+            double work = (double)width * height * passes;
+            return work <= 36000 ? 1 : Math.sqrt(36000 / work);
+        }
+    }
+
+    /** A fractional box kernel, strongest at the top of headers and inside sheets.
+     * Only the two existing downsampled capture buffers are needed. */
+    public static void apply(int[] pixels, int[] scratch, int width, int height, int radius, Profile profile) {
+        if (profile == Profile.UNIFORM || height < 2) {
+            apply(pixels, scratch, width, height, radius);
+            return;
+        }
+        for (int axis=0; axis<2; axis++) {
+            int[] src = axis==0 ? pixels : scratch;
+            int[] dst = axis==0 ? scratch : pixels;
+            int stride = axis==0 ? 1 : width;
+            for (int y=0; y<height; y++) {
+                float t = y / (float)(height-1);
+                if (profile == Profile.HEADER) t = 1f-t;
+                // Maintain a low frost floor so scrolling text never becomes a sharp copy.
+                float r = radius * (.35f + .65f * t*t*(3-2*t));
+                int whole = (int)r;
+                int fringe = Math.round((r-whole)*256);
+                int weight = (2*whole+1)*256 + 2*fringe;
+                for (int x=0; x<width; x++) {
+                    int index = y*width+x;
+                    int pos = axis==0 ? x : y;
+                    int last = (axis==0 ? width : height)-1;
+                    int a=0, red=0, green=0, blue=0;
+                    for (int k=-whole-1; k<=whole+1; k++) {
+                        int scale = Math.abs(k)>whole ? fringe : 256;
+                        int offset = Math.max(-pos, Math.min(last-pos,k));
+                        int c = src[index+offset*stride];
+                        a += (c>>>24)*scale;
+                        red += ((c>>>16)&255)*scale;
+                        green += ((c>>>8)&255)*scale;
+                        blue += (c&255)*scale;
+                    }
+                    dst[index] = (a/weight<<24) | (red/weight<<16) | (green/weight<<8) | blue/weight;
+                }
+            }
+        }
+    }
+
     public static void apply(int[] pixels, int[] scratch, int width, int height, int radius) {
         pass(pixels, scratch, width, height, radius, true);
         pass(scratch, pixels, width, height, radius, false);

@@ -146,7 +146,6 @@ public final class GlassThemeTint {
         } else {
             cardBase = themeSurface | 0xFF000000;
         }
-        cardBase = ensureWhiteContrast(cardBase, minContrast);
 
         int sheenAlpha = (config.highContrast() || config.amoled() || config.reducedTransparency() || !config.glassEnabled())
                 ? 0 : 16;
@@ -157,7 +156,10 @@ public final class GlassThemeTint {
         int rimAlpha = config.highContrast() ? 0xAA : 0x34;
         int rimRgb = config.highContrast() ? 0xFFFFFF : (ThemeContrast.blend(0xFFFFFFFF, accentRgb | 0xFF000000, 0.35f) & 0x00FFFFFF);
         int[] stroke = new int[]{argb(rimAlpha, rimRgb), argb(rimAlpha / 2, rimRgb), argb(rimAlpha, rimRgb)};
-        return new Resolved(cardBase, 255, sheen, stroke, 0);
+        int overlay = sheenAlpha == 0 ? 0 : argb(sheenAlpha, 0xffffff);
+        int shade = ThemeContrast.readableScrim(cardBase, 0xff000000, overlay, 0, minContrast + .1);
+        cardBase = ThemeContrast.over(shade << 24, cardBase);
+        return new Resolved(cardBase, 255, sheen, stroke, overlay);
     }
 
     /** Subtle hue-tinted border color for settings inputs/dividers matching the active surface. */

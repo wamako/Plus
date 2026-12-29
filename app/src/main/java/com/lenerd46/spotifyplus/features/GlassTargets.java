@@ -13,6 +13,21 @@ public final class GlassTargets {
                 || id.equals("navigation_bar") || id.equals("navigation_bar_container")
                 || id.equals("bottom_nav") || id.equals("bottom_bar") || id.equals("tab_bar");
     }
+    static boolean filterChip(String type, String id) {
+        return type.endsWith(".ChipButtonView") || id.equals("filter_chip")
+                || id.equals("library_filter_type_chip") || id.equals("podcast_topic_chip");
+    }
+
+    private static boolean sheet(String id) {
+        return switch (id) {
+            case "context_menu", "contextmenu", "context_menu_root", "context_menu_container",
+                 "side_drawer", "sidedrawer", "side_drawer_container", "side_drawer_root",
+                 "bottom_sheet_root", "bottom_sheet_content", "design_bottom_sheet",
+                 "feedback_menu_content", "expanded_menu" -> true;
+            default -> false;
+        };
+    }
+
     public static String category(String className,String resourceName,boolean clickable){
         String id=resourceName.toLowerCase(Locale.ROOT),name=className.toLowerCase(Locale.ROOT);
         if(id.equals("settings_root"))return null;
@@ -20,8 +35,14 @@ public final class GlassTargets {
                 ||id.equals("floating_now_playing_bar")||id.equals("nowplaying_bar")
                 ||id.contains("miniplayer")||id.contains("mini_player")
                 ||navigation(id))return "player";
-        if(id.contains("context_menu")||id.contains("contextmenu")||id.contains("side_drawer")||id.contains("sidedrawer"))return "menus";
-        if(name.endsWith("appbarlayout")||id.equals("app_bar")||id.equals("toolbar")||id.equals("toolbar_wrapper")||id.endsWith("_toolbar"))return "headers";
+        if (name.endsWith("composeview") || name.endsWith("imageview")) return null;
+        if (sheet(id)) return "menus";
+        if (name.endsWith("appbarlayout") || id.equals("app_bar") || id.equals("browse_app_bar")
+                || id.equals("app_bar_layout") || id.equals("toolbar") || id.equals("toolbar_wrapper")
+                || id.endsWith("_toolbar")) return "headers";
+        if (id.equals("search_album_card") || id.equals("search_playlist_card")
+                || id.equals("search_audiobook_card") || id.equals("search_podcast_episode_card")
+                || id.equals("search_show_card") || (id.equals("card_root") && clickable)) return "cards";
         if(clickable&&(id.startsWith("settings_")||id.endsWith("_card")||name.endsWith("materialcardview")))return "cards";
         return null;
     }

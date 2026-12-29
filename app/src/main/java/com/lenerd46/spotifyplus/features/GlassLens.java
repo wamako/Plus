@@ -1,7 +1,10 @@
 package com.lenerd46.spotifyplus.features;
 
 import android.annotation.TargetApi;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RecordingCanvas;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
@@ -53,6 +56,30 @@ final class GlassLens {
     }
 
     boolean draw(Canvas canvas, SharedGlassBackdrop shared, View view, float cornerRadius) {
+        if (!prepare(canvas,view,cornerRadius)) return false;
+        RecordingCanvas input = crop.beginRecording();
+        try {
+            if (!shared.draw(input, view)) return false;
+        } finally {
+            crop.endRecording();
+        }
+        canvas.drawRenderNode(crop);
+        return true;
+    }
+
+    boolean preview(Canvas canvas, View view, Bitmap image, Rect bounds, Paint paint) {
+        if (!prepare(canvas,view,bounds.height()*.5f)) return false;
+        RecordingCanvas input = crop.beginRecording();
+        try {
+            input.drawBitmap(image,null,bounds,paint);
+        } finally {
+            crop.endRecording();
+        }
+        canvas.drawRenderNode(crop);
+        return true;
+    }
+
+    private boolean prepare(Canvas canvas, View view, float cornerRadius) {
         int w = view.getWidth(), h = view.getHeight();
         float r = Math.min(cornerRadius, Math.min(w, h) * .5f - .7f);
         float scale = view.getResources().getDisplayMetrics().density;
@@ -68,13 +95,6 @@ final class GlassLens {
             radius = r;
             density = scale;
         }
-        RecordingCanvas input = crop.beginRecording();
-        try {
-            if (!shared.draw(input, view)) return false;
-        } finally {
-            crop.endRecording();
-        }
-        canvas.drawRenderNode(crop);
         return true;
     }
 }

@@ -88,7 +88,7 @@ final class LyricsSyncDialog extends Dialog {
                 int save = canvas.save();
                 canvas.translate(0, getScrollY());
                 var config = AppearanceController.getActiveConfig();
-                boolean glass = config.wantsGlass("menus", false);
+                boolean glass = !config.classic() && config.wantsGlass("menus", false);
                 boolean attached = songBackground != null && songBackground.isAttachedToWindow();
                 if (glass && attached && config.captureEnabled()) {
                     bounds.set(0,0,getWidth(),getHeight());

@@ -67,6 +67,8 @@ public final class GlassThemeTint {
         int opaqueSurface = themeSurface | 0xFF000000;
         int opaqueHighlight = themeHighlight | 0xFF000000;
         int opaqueAccent = themeAccent | 0xFF000000;
+        opaqueSurface = styledSurface(config,opaqueSurface,opaqueAccent);
+        opaqueHighlight = styledSurface(config,opaqueHighlight,opaqueAccent);
 
         // Luminous jewel-toned glass base preserving the full Dark < Neutral < Light separation.
         // In translucent frosted mode (blur active, Reduced Transparency off), cap only near the upper
@@ -144,7 +146,7 @@ public final class GlassThemeTint {
         } else if (config.amoled()) {
             cardBase = ThemeContrast.blend(0xFF000000, themeHighlight | 0xFF000000, config.highContrast() ? 0.35f : 0.52f) | 0xFF000000;
         } else {
-            cardBase = themeSurface | 0xFF000000;
+            cardBase = styledSurface(config,themeSurface | 0xff000000,themeAccent | 0xff000000);
         }
 
         int sheenAlpha = (config.highContrast() || config.amoled() || config.reducedTransparency() || !config.glassEnabled())
@@ -160,6 +162,15 @@ public final class GlassThemeTint {
         int shade = ThemeContrast.readableScrim(cardBase, 0xff000000, overlay, 0, minContrast + .1);
         cardBase = ThemeContrast.over(shade << 24, cardBase);
         return new Resolved(cardBase, 255, sheen, stroke, overlay);
+    }
+
+    private static int styledSurface(AppearanceProfiles.ResolvedAppearanceConfig config, int color, int accent) {
+        if (config.amoled() || config.highContrast()) return color;
+        return switch (config.style()) {
+            case CRYSTAL -> ThemeContrast.blend(color,0xff15191f,.55f);
+            case ARTWORK -> ThemeContrast.blend(color,accent,.32f);
+            default -> color;
+        };
     }
 
     /** Subtle hue-tinted border color for settings inputs/dividers matching the active surface. */

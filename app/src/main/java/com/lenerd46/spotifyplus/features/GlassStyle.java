@@ -207,7 +207,7 @@ public final class GlassStyle {
                     }
                     targets.add(view);
                 }
-                if (targets.isEmpty() || gpuFailed || android.os.Build.VERSION.SDK_INT<31
+                if (targets.isEmpty() || config.classic() || gpuFailed || android.os.Build.VERSION.SDK_INT<31
                         || !config.captureEnabled() || !root.isHardwareAccelerated()) {
                     if (shared!=null) releaseShared();
                     return true;
@@ -442,6 +442,7 @@ public final class GlassStyle {
         final boolean cardSurface;
         final boolean playerSurface;
         final BackdropBlur.Profile blurProfile;
+        private final boolean classicPlayer;
         private boolean emphasized;
         private int emphasisColor;
         private Runnable captureTask;
@@ -458,7 +459,7 @@ public final class GlassStyle {
         private int lastBrightestBackdrop = 0xFF1A2226;
         private int themeGen = Integer.MIN_VALUE;
         private com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved resolvedTint;
-        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float radius;final int intensity;int alpha=255;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final float radius;int alpha=255;
         final RectF drawRect=new RectF();
         final Path clipPath=new Path();
         int cachedLeft=Integer.MIN_VALUE,cachedTop=Integer.MIN_VALUE,cachedRight=Integer.MIN_VALUE,cachedBottom=Integer.MIN_VALUE;
@@ -468,13 +469,14 @@ public final class GlassStyle {
                     AppearanceProfiles.SystemAccessibilityState.DEFAULT), false, false);
         }
         Surface(View view,float radius,AppearanceProfiles.ResolvedAppearanceConfig config, boolean cardSurface, boolean playerSurface) {
-            owner=new WeakReference<>(view); this.radius=radius; this.config=config; this.intensity=config.intensity();
+            owner=new WeakReference<>(view); this.radius=radius; this.config=config;
             this.cardSurface = cardSurface;
-            this.playerSurface = playerSurface;
+            this.playerSurface = playerSurface && !config.classic();
+            classicPlayer = playerSurface && config.classic();
             String role = category(view);
-            blurProfile = "headers".equals(role) ? BackdropBlur.Profile.HEADER
+            blurProfile = config.classic() ? BackdropBlur.Profile.UNIFORM : "headers".equals(role) ? BackdropBlur.Profile.HEADER
                     : "menus".equals(role) ? BackdropBlur.Profile.SHEET : BackdropBlur.Profile.UNIFORM;
-            if (playerSurface && (view instanceof ViewGroup || view.isClickable())) {
+            if (this.playerSurface && (view instanceof ViewGroup || view.isClickable())) {
                 controls = new GlassControls(GlassTargets.navigation(resourceName(view)),
                         view.getResources().getDisplayMetrics().density,config,this::invalidateSelf);
             }
@@ -541,7 +543,7 @@ public final class GlassStyle {
                     && bounds.left == 0 && bounds.top == 0
                     && bounds.right == view.getWidth() && bounds.bottom == view.getHeight()) {
                 try {
-                    if (lens == null) lens = new GlassLens(intensity);
+                    if (lens == null) lens = new GlassLens(config.lensIntensity());
                     if (lens.draw(canvas, shared, view, radius)) return true;
                 } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
                     // A shader failure must not disable the shared Android 12 blur.
@@ -553,10 +555,10 @@ public final class GlassStyle {
             return shared.draw(canvas, view);
         }
 
-        @Override public boolean isStateful() { return cardSurface; }
+        @Override public boolean isStateful() { return cardSurface && !config.classic(); }
 
         @Override protected boolean onStateChange(int[] states) {
-            if (!cardSurface) return false;
+            if (!isStateful()) return false;
             boolean active = false;
             for (int state : states) {
                 if (state==android.R.attr.state_pressed || state==android.R.attr.state_focused
@@ -647,6 +649,7 @@ public final class GlassStyle {
             } else {
                 paint.setColor(bitmap ? backdropBase : flatBase);
                 int scrim = bitmap ? backdropScrim : flatScrim;
+                if (classicPlayer && bitmap) scrim = config.playerScrim(scrim);
                 paint.setAlpha(config.reducedTransparency()?255:alpha*scrim/255);
                 c.drawRoundRect(drawRect,radius,radius,paint);
             }

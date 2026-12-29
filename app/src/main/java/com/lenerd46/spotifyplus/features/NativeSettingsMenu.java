@@ -42,7 +42,7 @@ public final class NativeSettingsMenu {
         List<Group> groups = List.of(
                 new Group("Appearance", List.of(
                         new Entry("Theme", "Auto theme, colors, surfaces and overrides", R.id.settings_theme, openUnifiedTheme),
-                        new Entry("Appearance & Glass", "Presets, overrides and accessibility", R.id.settings_appearance, AppearanceSettings::show),
+                        new Entry("Appearance & Glass", "Glass styles, live preview and accessibility", R.id.settings_appearance, AppearanceSettings::show),
                         existing(page, R.id.settings_layout, "Layout", "Spacing and content width"))),
                 new Group("Plus features", List.of(
                         existing(page, R.id.settings_general, "General", "Updates, Last.fm and sleep timers"),

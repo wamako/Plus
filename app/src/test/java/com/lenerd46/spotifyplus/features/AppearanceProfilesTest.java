@@ -14,6 +14,43 @@ public class AppearanceProfilesTest {
         return resolve(prefs, SystemAccessibilityState.DEFAULT);
     }
 
+    @Test public void styleIsIndependentOfPerformanceAndManualOverrides() {
+        assertEquals(Style.LIQUID_GLASS,resolveV1(Map.of()).style());
+        assertEquals(Style.LIQUID_GLASS,resolveV1(Map.of("glass_style","future")).style());
+        assertFalse(OVERRIDES.contains("glass_style"));
+        assertTrue(KEYS.contains("glass_style"));
+        for (Style style : Style.values()) {
+            var config=resolveV1(Map.of("enabled",true,"glass_style",style.key(),"preset","quality",
+                    "override_blur_level",2,"override_glass_intensity",72,"override_scrim_opacity",101));
+            assertEquals(style,config.style());
+            assertEquals(Preset.QUALITY,config.preset());
+            assertEquals(2,config.blurPasses());
+            assertEquals(72,config.intensity());
+            assertEquals(101,config.scrimAlpha());
+            assertEquals(style!=Style.CLASSIC,config.lensEnabled(33));
+            var flat=resolveV1(Map.of("enabled",true,"glass_style",style.key(),"preset","performance"));
+            assertFalse(flat.captureEnabled());
+            var opaque=resolveV1(Map.of("enabled",true,"glass_style",style.key(),"reduced_transparency_mode","on"));
+            assertEquals(255,opaque.scrimAlpha());
+            assertFalse(opaque.lensEnabled(35));
+            assertFalse(opaque.captureEnabled());
+        }
+        var crystal=resolveV1(Map.of("glass_style","crystal"));
+        var liquid=resolveV1(Map.of("glass_style","liquid_glass"));
+        var frost=resolveV1(Map.of("glass_style","frosted"));
+        assertTrue(crystal.lensIntensity()>liquid.lensIntensity() && liquid.lensIntensity()>frost.lensIntensity());
+        assertTrue(crystal.scrimAlpha()<liquid.scrimAlpha() && liquid.scrimAlpha()<frost.scrimAlpha());
+        assertTrue(crystal.blurPasses()<liquid.blurPasses() && liquid.blurPasses()<frost.blurPasses());
+    }
+
+    @Test public void olderBackupClearsStyleWithoutTouchingFutureFields() {
+        var previous=Map.of("schema_version",2,"glass_style","artwork","future",true);
+        var restored=restoreSnapshot(previous, Map.of("schema_version",1,"enabled",true));
+        assertFalse(restored.containsKey("glass_style"));
+        assertEquals(true,restored.get("future"));
+        assertEquals(Style.LIQUID_GLASS,resolve(restored,SystemAccessibilityState.DEFAULT).style());
+    }
+
     @Test public void opticsRequireSupportedPlayerAndAccessibleProfile() {
         var balanced = resolveV1(Map.of("enabled", true));
         assertFalse(balanced.lensEnabled(32));

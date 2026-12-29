@@ -13,6 +13,10 @@ public class UnifiedSettingsBridgeTest {
     }
 
     @Test public void rejectUnknownAndWronglyTypedAppearanceWrites() {
+        for (String name : new String[]{"crystal","liquid_glass","frosted","artwork","classic"})
+            assertTrue(UnifiedSettingsBridge.validAppearanceValue("glass_style",name));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("glass_style","unknown"));
+        assertFalse(UnifiedSettingsBridge.validAppearanceValue("glass_style",3));
         assertTrue(UnifiedSettingsBridge.validAppearanceValue("preset","quality"));
         assertTrue(UnifiedSettingsBridge.validAppearanceValue("override_glass_intensity",73));
         assertTrue(UnifiedSettingsBridge.validAppearanceValue("override_scrim_opacity",255));

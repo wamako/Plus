@@ -48,6 +48,25 @@ public class PlayerGlassTintTest {
         }
     }
 
+    @Test public void stylesAdaptToArtworkWhileKeepingWhiteControlsReadable() {
+        for (String style : new String[]{"crystal","liquid_glass","artwork","frosted"}) {
+            for (String contrast : new String[]{"normal","high"}) {
+                var profile=config(Map.of("enabled",true,"glass_style",style,"contrast_mode",contrast));
+                for (int color : new int[]{0xff0a1321,0xffffffff,0xff7834e5,0xff00ff00}) {
+                    var tint=PlayerGlassTint.resolve(profile,true,color,color,color);
+                    for (int stop : tint.fallback().sheenColors()) {
+                        int pixel=ThemeContrast.over(stop,composite(tint,0xffffffff));
+                        assertTrue(style,ThemeContrast.ratio(0xffffffff,pixel)>=(profile.highContrast()?7:4.5));
+                    }
+                }
+            }
+        }
+        var art=config(Map.of("enabled",true,"glass_style","artwork"));
+        var liquid=config(Map.of("enabled",true));
+        assertNotEquals(PlayerGlassTint.resolve(art,true,0xff151515,0xff333333,0xffbb44ff).fallback().baseColor(),
+                PlayerGlassTint.resolve(liquid,true,0xff151515,0xff333333,0xffbb44ff).fallback().baseColor());
+    }
+
     @Test public void darkDetailShowsThroughAndManualThemeChangesTheColor() {
         var config = config(Map.of("preset","balanced"));
         var purple = PlayerGlassTint.resolve(config,true,0xff391558,0xff6938a2,0xffb387ff);

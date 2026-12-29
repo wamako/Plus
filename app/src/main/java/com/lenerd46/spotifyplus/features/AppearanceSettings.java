@@ -3,7 +3,7 @@ package com.lenerd46.spotifyplus.features;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
+import com.lenerd46.spotifyplus.hooks.ThemeHook;
 import android.os.Build;
 import android.view.View;
 import android.widget.*;
@@ -35,7 +35,8 @@ public final class AppearanceSettings {
         private final LinearLayout body, footer;
         private final Context context;
         private long session;
-        private TextView sample, status;
+        private GlassPreview sample;
+        private TextView status;
         private Button apply, discard;
         private final Runnable refreshListener = this::refreshStatus;
         private boolean populating;
@@ -45,18 +46,27 @@ public final class AppearanceSettings {
 
         void open() {
             session = AppearanceController.beginPreview();
+            sample = new GlassPreview(context);
             body.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View v) { AppearanceController.addListener(refreshListener); }
+                @Override public void onViewAttachedToWindow(View v) {
+                    AppearanceController.addListener(refreshListener);
+                    ThemeHook.addPaletteListener(refreshListener);
+                }
                 @Override public void onViewDetachedFromWindow(View v) {
                     AppearanceController.removeListener(refreshListener);
+                    ThemeHook.removePaletteListener(refreshListener);
                     AppearanceController.cancelPreview(session);
                     body.removeOnAttachStateChangeListener(this);
                 }
             });
-            if (body.isAttachedToWindow()) AppearanceController.addListener(refreshListener);
+            if (body.isAttachedToWindow()) {
+                AppearanceController.addListener(refreshListener);
+                ThemeHook.addPaletteListener(refreshListener);
+            }
             footer.removeAllViews();
             footer.setOrientation(LinearLayout.VERTICAL);
             status = FeatureSheets.text(context, "Preview changes until you apply.", 13);
+            if (!compact()) footer.addView(sample,new LinearLayout.LayoutParams(-1,-2));
             footer.addView(status);
             LinearLayout actions = new LinearLayout(context);
             footer.addView(actions);
@@ -127,15 +137,38 @@ public final class AppearanceSettings {
             body.addView(text);
         }
 
+        private boolean compact() {
+            var screen=context.getResources().getConfiguration();
+            return screen.screenHeightDp < 460 || screen.fontScale > 1.5f;
+        }
+
         private void rebuild() {
             populating = true;
             body.removeAllViews();
             Map<String, Object> values = values();
             heading("Appearance & Glass");
-            sample = FeatureSheets.text(context, "Now playing\nArtwork and surface preview", 18);
-            sample.setPadding(FeatureSheets.dp(context,20),FeatureSheets.dp(context,20),
-                    FeatureSheets.dp(context,20),FeatureSheets.dp(context,20));
-            body.addView(sample, new LinearLayout.LayoutParams(-1,-2));
+            toggle("Enable glass styling","enabled",false);
+            if (sample.getParent()==null) body.addView(sample,new LinearLayout.LayoutParams(-1,-2));
+            heading("Glass style");
+            body.addView(FeatureSheets.text(context,"Styles follow your theme. Manual overrides take priority over style and preset defaults.",14));
+            RadioGroup styles = new RadioGroup(context);
+            styles.setOrientation(RadioGroup.VERTICAL);
+            Style selected = resolve(values,SystemAccessibilityState.DEFAULT).style();
+            for (Style style : Style.values()) {
+                RadioButton choice = new RadioButton(context);
+                choice.setId(View.generateViewId());
+                choice.setText(style.label+"\n"+style.description);
+                choice.setMinHeight(FeatureSheets.dp(context,60));
+                choice.setChecked(style==selected);
+                styles.addView(choice);
+                choice.setOnClickListener(v -> {
+                    if (AppearanceController.getActiveConfig().style()!=style) {
+                        set("glass_style",style.key());
+                        rebuild();
+                    }
+                });
+            }
+            body.addView(styles);
             heading("Appearance preset");
             RadioGroup presets = new RadioGroup(context);
             presets.setOrientation(RadioGroup.VERTICAL);
@@ -154,10 +187,10 @@ public final class AppearanceSettings {
                 choice.setOnClickListener(v -> { set("preset", name); rebuild(); });
             }
             body.addView(presets);
-            toggle("Enable glass styling","enabled",false);
-            toggle("Headers and toolbars","headers",true);
+            heading("Surfaces");
+            toggle("Headers, toolbars and filter chips","headers",true);
             toggle("Mini-player and navigation","player",true);
-            toggle("Menus and drawer surfaces","menus",true);
+            toggle("Menus, drawers and sheets","menus",true);
             toggle("Cards and settings rows","cards",true);
             heading("Independent overrides");
             options("Blur level","override_blur_level",new String[]{"Inherited","Off","Low","Medium","High"},
@@ -171,6 +204,7 @@ public final class AppearanceSettings {
             options("Background motion","override_background_motion",new String[]{"Inherited","Off","On"},
                     new Object[]{null,0,1});
             heading("Accessibility");
+            body.addView(FeatureSheets.text(context,"White text contrast target · 4.5:1 normally, 7:1 in high contrast",14));
             toggle("AMOLED black","amoled_enabled",false);
             options("Contrast","contrast_mode",new String[]{"Follow system","Normal","High"},
                     new Object[]{"system","normal","high"});
@@ -185,7 +219,7 @@ public final class AppearanceSettings {
                 if (!canShowDialog()) return;
                 new android.app.AlertDialog.Builder(References.currentActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("Reset appearance defaults?")
-                        .setMessage("Reset presets, glass categories, overrides and accessibility choices in this preview.")
+                        .setMessage("Reset glass style, presets, glass categories, overrides and accessibility choices in this preview.")
                         .setNegativeButton("Cancel",null)
                         .setPositiveButton("Reset",(dialog,which)->{
                             AppearanceController.resetDefaults(session); rebuild();
@@ -273,7 +307,7 @@ public final class AppearanceSettings {
 
         private void recolorLabels(View view, int background, int foreground, double ratio) {
             if (view == sample) return;
-            if (view instanceof TextView text && !(text instanceof Button)) {
+            if (view instanceof TextView text && (!(text instanceof Button) || text instanceof CompoundButton)) {
                 text.setTextColor(com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(foreground, background, Color.WHITE, ratio));
             } else if (view instanceof android.view.ViewGroup group) {
                 for (int i = 0; i < group.getChildCount(); i++) recolorLabels(group.getChildAt(i), background, foreground, ratio);
@@ -283,36 +317,12 @@ public final class AppearanceSettings {
         private void drawSample() {
             if (sample == null) return;
             ResolvedAppearanceConfig config = AppearanceController.getActiveConfig();
-            int base = config.surface(config.amoled()?0xff000000:0xff222830);
             int[] palette = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
             body.setBackgroundColor(palette[0]);
             footer.setBackgroundColor(palette[1]);
             recolorLabels(body,palette[0],palette[2],config.highContrast()?7:4.5);
             recolorLabels(footer,palette[1],palette[2],config.highContrast()?7:4.5);
-            String detail=config.glassEnabled()
-                    ? config.captureEnabled()?"Blur "+config.blurPasses()+" · "+config.captureIntervalMs()+" ms":"Flat glass"
-                    : "Glass disabled";
-            int end=base;
-            if(config.glassEnabled() && !config.reducedTransparency()) {
-                int glassBase=config.flatGlassBase();
-                int firstBackdrop=0xff685f98,secondBackdrop=0xff617e95;
-                int scrim=config.readableGlassScrim(0xff687e98,glassBase);
-                int scrimColor=(scrim<<24)|(glassBase&0xffffff);
-                int tint=config.amoled()||config.highContrast()?0:config.tintAlpha();
-                base=com.lenerd46.spotifyplus.theme.ThemeContrast.over((tint<<24)|0xc4b5fd,
-                        com.lenerd46.spotifyplus.theme.ThemeContrast.over(scrimColor,firstBackdrop));
-                end=com.lenerd46.spotifyplus.theme.ThemeContrast.over((tint<<24)|0x7ce6ab,
-                        com.lenerd46.spotifyplus.theme.ThemeContrast.over(scrimColor,secondBackdrop));
-            }
-            int foreground=Color.WHITE;
-            double ratio=Math.min(com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(foreground,base),
-                    com.lenerd46.spotifyplus.theme.ThemeContrast.ratio(foreground,end));
-            sample.setText("Now playing\n"+detail+"\nText contrast "+String.format(java.util.Locale.ROOT,"%.1f:1",ratio));
-            GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{base,end});
-            bg.setCornerRadius(FeatureSheets.dp(context,16));
-            bg.setStroke(FeatureSheets.dp(context,config.highContrast()?2:1),config.strokeAlpha()<<24|0xffffff);
-            sample.setBackground(bg);
-            sample.setTextColor(foreground);
+            sample.update(config);
         }
     }
 }

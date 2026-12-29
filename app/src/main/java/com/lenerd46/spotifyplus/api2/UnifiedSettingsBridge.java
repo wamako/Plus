@@ -214,6 +214,7 @@ public final class UnifiedSettingsBridge {
         if (value == null) return true;
         return switch (key) {
             case "enabled","headers","player","menus","cards","amoled_enabled" -> value instanceof Boolean;
+            case "glass_style" -> value instanceof String style && AppearanceProfiles.Style.parse(style).key().equals(style);
             case "preset" -> value instanceof String && Set.of("performance","balanced","quality").contains(value);
             case "contrast_mode" -> value instanceof String && Set.of("system","normal","high").contains(value);
             case "reduced_transparency_mode","reduced_motion_mode" -> value instanceof String && Set.of("system","on","off").contains(value);

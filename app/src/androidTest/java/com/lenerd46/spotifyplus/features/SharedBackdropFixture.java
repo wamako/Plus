@@ -113,6 +113,13 @@ final class SharedBackdropFixture {
             canvas.translate(0,160);
             canvas.clipRect(0,0,400,160);
             assertTrue(cache.draw(canvas,nav));
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                // Compare adjacent columns of the same horizontal red/blue transition.
+                canvas.save();
+                canvas.clipRect(240,0,400,160);
+                assertTrue(new GlassLens(100).draw(canvas,cache,nav,80f));
+                canvas.restore();
+            }
             checkTintPatch(canvas,purple);
         } finally {
             output.endRecording();
@@ -132,6 +139,13 @@ final class SharedBackdropFixture {
                         assertTrue(Color.blue(bright)>Color.green(bright));
                         assertTrue(ThemeContrast.luminance(bright)>ThemeContrast.luminance(dark)+.08);
                         assertTrue(ThemeContrast.ratio(Color.WHITE,bright)>=4.5);
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        int plain=pixel(plane,200,161), lens=pixel(plane,280,161);
+                        assertTrue("Missing reflection", Color.green(lens)>Color.green(plain)+5);
+                        assertTrue("Expected a shift into blue below the boundary",
+                                Color.blue(lens)-Color.red(lens)>Color.blue(plain)-Color.red(plain)+5);
+                        assertEquals(pixel(plane,200,240),pixel(plane,280,240));
                     }
                     int x=200*plane.getPixelStride(), row=plane.getRowStride();
                     assertTrue((plane.getBuffer().get(x+80*row)&255)>200);

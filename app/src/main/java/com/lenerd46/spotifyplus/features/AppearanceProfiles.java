@@ -44,6 +44,11 @@ public final class AppearanceProfiles {
             return category != null && glassEnabled && category(category) && (!shared || !reducedTransparency);
         }
         public boolean captureEnabled() { return captureSafe && blurPasses > 0 && captureIntervalMs > 0; }
+        public boolean lensEnabled(int sdk) {
+            return sdk >= 33 && wantsGlass("player", true) && captureEnabled()
+                    && preset != Preset.PERFORMANCE && intensity > 0 && scrimAlpha < 255
+                    && !highContrast && !reducedMotion;
+        }
         public boolean paletteModified() { return amoled || highContrast || reducedTransparency; }
         public int surface(int fallback) {
             if (amoled) return highContrast ? 0xff121214 : 0xff0c0c0e;

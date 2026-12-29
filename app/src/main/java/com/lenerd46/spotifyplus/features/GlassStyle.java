@@ -124,6 +124,7 @@ public final class GlassStyle {
         if (player != null && player.shared != null) {
             player.shared.clear();
             player.shared=null;
+            player.lens=null;
         }
         Saved old = changed.remove(view);
         if (old == null) return;
@@ -165,6 +166,7 @@ public final class GlassStyle {
             for (Surface player : players.values()) {
                 if (player.shared==shared) {
                     player.shared=null;
+                    player.lens=null;
                     player.invalidateSelf();
                 }
             }
@@ -209,6 +211,7 @@ public final class GlassStyle {
                         }
                     }
                     if (updated || player.shared!=active) player.invalidateSelf();
+                    if (active==null) player.lens=null;
                     player.shared=active;
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
@@ -410,6 +413,8 @@ public final class GlassStyle {
         private Runnable captureTask;
         private SharedGlassBackdrop shared;
         private PlayerGlassTint playerTint;
+        private GlassLens lens;
+        private boolean lensFailed;
         private int cropX, cropY;
         private int backdropScrim;
         private int backdropBase;
@@ -467,6 +472,7 @@ public final class GlassStyle {
         void release() {
             View view = owner.get();
             if (view != null && captureTask != null) view.removeCallbacks(captureTask);
+            lens = null;
             pending = false; captureTask = null;
             if (backdrop != null) {
                 Bitmap retired=backdrop;
@@ -480,6 +486,24 @@ public final class GlassStyle {
             captured=0;
             capturedEpoch=-1L;
         }
+        private boolean drawShared(Canvas canvas, View view, Rect bounds) {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !lensFailed && playerSurface
+                    && config.lensEnabled(android.os.Build.VERSION.SDK_INT)
+                    && bounds.left == 0 && bounds.top == 0
+                    && bounds.right == view.getWidth() && bounds.bottom == view.getHeight()) {
+                try {
+                    if (lens == null) lens = new GlassLens(intensity);
+                    if (lens.draw(canvas, shared, view, radius)) return true;
+                } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
+                    // A shader failure must not disable the shared Android 12 blur.
+                    lensFailed = true;
+                    lens = null;
+                    android.util.Log.w("SpotifyPlusAppearance", "Glass lens unavailable", failure);
+                }
+            }
+            return shared.draw(canvas, view);
+        }
+
         public void draw(Canvas c){
             View v=owner.get();
             long epoch=backdropEpoch;
@@ -527,7 +551,7 @@ public final class GlassStyle {
             boolean gpu=false;
             if (useShared) {
                 try {
-                    gpu=shared.draw(c,v);
+                    gpu=drawShared(c,v,b);
                 } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
                     shared.disable();
                     v.postInvalidateOnAnimation();

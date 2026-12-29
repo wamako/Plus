@@ -14,6 +14,26 @@ public class AppearanceProfilesTest {
         return resolve(prefs, SystemAccessibilityState.DEFAULT);
     }
 
+    @Test public void opticsRequireSupportedPlayerAndAccessibleProfile() {
+        var balanced = resolveV1(Map.of("enabled", true));
+        assertFalse(balanced.lensEnabled(32));
+        assertTrue(balanced.lensEnabled(33));
+        assertTrue(resolveV1(Map.of("enabled", true, "preset", "quality")).lensEnabled(35));
+        assertFalse(resolveV1(Map.of()).lensEnabled(35));
+        assertFalse(resolveV1(Map.of("enabled", true, "player", false)).lensEnabled(35));
+        assertFalse(resolveV1(Map.of("enabled", true, "override_blur_level", 2,
+                "preset", "performance")).lensEnabled(35));
+        assertFalse(resolveV1(Map.of("enabled", true, "override_glass_intensity", 0)).lensEnabled(35));
+        assertFalse(resolveV1(Map.of("enabled", true, "override_scrim_opacity", 255)).lensEnabled(35));
+        assertFalse(resolve(Map.of("enabled", true), SystemAccessibilityState.DEFAULT, false).lensEnabled(35));
+        for (var system : new SystemAccessibilityState[]{
+                new SystemAccessibilityState(true, false, false),
+                new SystemAccessibilityState(false, true, false),
+                new SystemAccessibilityState(false, false, true)}) {
+            assertFalse(resolve(Map.of("enabled", true), system).lensEnabled(35));
+        }
+    }
+
     @Test public void settingsAlwaysCoverThePreviousPage() {
         var normal = resolveV1(Map.of());
         assertEquals(0xff141b1b, normal.settingsBackground(0));

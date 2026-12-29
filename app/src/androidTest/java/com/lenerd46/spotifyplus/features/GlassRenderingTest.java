@@ -18,6 +18,10 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public class GlassRenderingTest {
     private final Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    @Test public void sharesBlurredStripAcrossPlayerAndNavigation() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=31);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->SharedBackdropFixture.verify(context));
+    }
     @Test public void excludesForegroundAcrossRepeatedCapturesAndRendersReadableGlass() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
             try {

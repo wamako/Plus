@@ -16,6 +16,11 @@ public final class GlassBackdrop {
     private static int[] blurBufB = new int[0];
     private GlassBackdrop() {}
     public static boolean isCapturing(){return capturing;}
+    static void recordContent(View content, Canvas canvas) {
+        if (capturing) throw new IllegalStateException("Nested glass recording");
+        capturing = true;
+        try { content.draw(canvas); } finally { capturing = false; }
+    }
     public static Bitmap capture(View view) {
         return capture(view, AppearanceProfiles.resolve(Collections.emptyMap(),
                 AppearanceProfiles.SystemAccessibilityState.DEFAULT), null, 3, 3);

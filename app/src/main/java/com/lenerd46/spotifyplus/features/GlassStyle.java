@@ -14,6 +14,7 @@ import java.util.*;
 public final class GlassStyle {
     private static final Map<Activity, Observer> observers = new WeakHashMap<>();
     private static final LinkedHashMap<Surface, Boolean> cached = new LinkedHashMap<>(16, .75f, true);
+    private static final Map<View, Surface> players = new WeakHashMap<>();
     private static boolean frameCaptureUsed;
     private static volatile long backdropEpoch = 1L;
     private static final Map<View,Saved> changed=new WeakHashMap<>();
@@ -102,6 +103,7 @@ public final class GlassStyle {
         if (old.decoration!=null) old.decoration.release();
         else if (view.getBackground() instanceof Surface previous) previous.release();
         old.decoration=new Surface(view,radius,config,cardSurface,playerSurface);
+        if (playerSurface) players.put(view,old.decoration);
         view.setBackground(old.decoration);
         view.setPadding(left,top,right,bottom);
     }
@@ -117,6 +119,11 @@ public final class GlassStyle {
 
     /** Release a glass-owned background before another renderer takes ownership. */
     public static void restore(View view) {
+        Surface player = players.remove(view);
+        if (player != null && player.shared != null) {
+            player.shared.clear();
+            player.shared=null;
+        }
         Saved old = changed.remove(view);
         if (old == null) return;
         if(old.decoration!=null) old.decoration.release();
@@ -138,13 +145,87 @@ public final class GlassStyle {
         return resource.contains("bottom_navigation")||resource.equals("navigation_bar")||resource.equals("navigation_bar_container")||resource.equals("bottom_nav");
     }
     private static final class Observer implements Runnable, ViewTreeObserver.OnWindowFocusChangeListener,
-            ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnScrollChangedListener {
+            ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnScrollChangedListener, ViewTreeObserver.OnPreDrawListener {
+        private SharedGlassBackdrop shared;
+        private final ArrayList<View> targets=new ArrayList<>();
+        private boolean gpuFailed, wakeScheduled;
+        private final int[] cropLocation=new int[2];
+        private final Runnable wake=()-> {
+            wakeScheduled=false;
+            if (this.running) requestFrame();
+        };
+        private void requestFrame() { root.invalidate(); }
+
+        private void releaseShared() {
+            root.removeCallbacks(wake);
+            wakeScheduled=false;
+            if (shared==null) return;
+            shared.clear();
+            for (Surface player : players.values()) {
+                if (player.shared==shared) {
+                    player.shared=null;
+                    player.invalidateSelf();
+                }
+            }
+            shared=null;
+        }
+
+        @Override public boolean onPreDraw() {
+            if (!running || gpuFailed || android.os.Build.VERSION.SDK_INT<31) return true;
+            AppearanceProfiles.ResolvedAppearanceConfig config=AppearanceController.getActiveConfig();
+            if (!config.wantsGlass("player",true) || !config.captureEnabled()
+                    || !root.isHardwareAccelerated() || !root.hasWindowFocus() || players.isEmpty()) {
+                if (shared!=null) releaseShared();
+                return true;
+            }
+            try {
+                for (View view : players.keySet()) {
+                    if (view.getRootView()==root && view.isShown() && view.getWidth()>0 && view.getHeight()>0
+                            && view.getBackground()==players.get(view)) targets.add(view);
+                }
+                if (targets.isEmpty()) {
+                    if (shared!=null) releaseShared();
+                    return true;
+                }
+                if (shared==null) shared=new SharedGlassBackdrop();
+                long now=android.os.SystemClock.uptimeMillis();
+                boolean updated=shared.prepare(targets,config,backdropEpoch+gpuGeneration,now);
+                long delay=shared.remaining(now,config.captureIntervalMs());
+                if (delay>0 && !wakeScheduled) wakeScheduled=root.postDelayed(wake,delay);
+                SharedGlassBackdrop active=shared.available() ? shared : null;
+                for (int i=0;i<targets.size();i++) {
+                    Surface player=players.get(targets.get(i));
+                    if (player==null) continue;
+                    if (active!=null && player.shared==null) player.release();
+                    // A child can translate inside a stationary outer container.
+                    // Refresh its crop even when the union of the controls is unchanged.
+                    if (active!=null) {
+                        targets.get(i).getLocationInWindow(cropLocation);
+                        if (player.cropX!=cropLocation[0] || player.cropY!=cropLocation[1]) {
+                            player.cropX=cropLocation[0];
+                            player.cropY=cropLocation[1];
+                            player.invalidateSelf();
+                        }
+                    }
+                    if (updated || player.shared!=active) player.invalidateSelf();
+                    player.shared=active;
+                }
+            } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
+                gpuFailed=true;
+                releaseShared();
+                android.util.Log.w("SpotifyPlusAppearance","GPU backdrop unavailable",failure);
+            } finally {
+                targets.clear();
+            }
+            return true;
+        }
+
         final View root;
         boolean running;
         boolean scheduled;
         long lastLayoutSignature = Long.MIN_VALUE;
         long lastVisitAt;
-        long lastScrollEpochAt;
+        long lastScrollEpochAt, gpuGeneration;
         Observer(View root) { this.root = root; }
         void start() {
             if (!AppearanceController.getActiveConfig().glassEnabled() || !root.hasWindowFocus()) return;
@@ -154,6 +235,7 @@ public final class GlassStyle {
                 if (observer.isAlive()) {
                     observer.addOnGlobalLayoutListener(this);
                     observer.addOnScrollChangedListener(this);
+                    observer.addOnPreDrawListener(this);
                 }
             }
             scheduleVisit(true);
@@ -170,6 +252,7 @@ public final class GlassStyle {
         }
         @Override public void onGlobalLayout() {
             if (!running || !root.hasWindowFocus()) return;
+            gpuGeneration++;
             long sig = computeSignature(root);
             if (sig == lastLayoutSignature) return;
             lastLayoutSignature = sig;
@@ -179,6 +262,7 @@ public final class GlassStyle {
         @Override public void onScrollChanged() {
             if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
             long now = android.os.SystemClock.uptimeMillis();
+            gpuGeneration++;
             long interval = Math.max(120L, AppearanceController.getActiveConfig().captureIntervalMs());
             if (now - lastScrollEpochAt >= interval) {
                 lastScrollEpochAt = now;
@@ -202,10 +286,12 @@ public final class GlassStyle {
             running = false;
             scheduled = false;
             root.removeCallbacks(this);
+            releaseShared();
             ViewTreeObserver observer = root.getViewTreeObserver();
             if (observer.isAlive()) {
                 observer.removeOnGlobalLayoutListener(this);
                 observer.removeOnScrollChangedListener(this);
+                observer.removeOnPreDrawListener(this);
             }
         }
         @Override public void onWindowFocusChanged(boolean focused) {
@@ -271,6 +357,7 @@ public final class GlassStyle {
     }
 
     public static void releaseBitmaps() {
+        for (Observer observer : observers.values()) observer.releaseShared();
         for(Saved saved:new ArrayList<>(changed.values()))
             if(saved.decoration!=null) saved.decoration.release();
         for (Surface surface : new ArrayList<>(cached.keySet())) surface.release();
@@ -326,6 +413,8 @@ public final class GlassStyle {
         final boolean cardSurface;
         final boolean playerSurface;
         private Runnable captureTask;
+        private SharedGlassBackdrop shared;
+        private int gpuScrim, cropX, cropY;
         private int backdropScrim;
         private int backdropBase;
         private int flatScrim;
@@ -364,6 +453,12 @@ public final class GlassStyle {
             } else {
                 com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved flat =
                         com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, 0xFF202020);
+                // No GPU readback. Budget for white artwork beneath the glass.
+                if (playerSurface) {
+                    int required=com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(
+                            config, themeActive, surf, hi, acc, Color.WHITE).scrimAlpha();
+                    gpuScrim=Math.max(required,applyPlayerScrimFloor(required,true));
+                }
                 flatBase = flat.baseColor();
                 flatScrim = flat.scrimAlpha();
                 resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, lastBrightestBackdrop);
@@ -394,7 +489,10 @@ public final class GlassStyle {
             View v=owner.get();
             long epoch=backdropEpoch;
             boolean stale = backdrop == null || backdrop.isRecycled() || capturedEpoch != epoch;
-            if (!cardSurface && stale && !getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
+            boolean useShared=shared!=null && v!=null && alpha==255 && c.isHardwareAccelerated()
+                    && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
+                    && !GlassBackdrop.isCapturing() && shared.available();
+            if (!useShared && !cardSurface && stale && !getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
                     && v.getRootView()!=v
                     && v.isAttachedToWindow() && v.hasWindowFocus() && v.isShown() && !pending && !capturing
                     && !GlassBackdrop.isCapturing() && android.os.SystemClock.uptimeMillis()-captured >= config.captureIntervalMs()) {
@@ -431,10 +529,20 @@ public final class GlassStyle {
             int save=c.save();
             if (radius > 0f) c.clipPath(clipPath);
             else c.clipRect(drawRect);
-            if(!cardSurface && backdrop!=null && !backdrop.isRecycled() && !GlassBackdrop.isCapturing() && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()){cached.get(this);paint.setAlpha(alpha);paint.setFilterBitmap(true);c.drawBitmap(backdrop,null,drawRect,paint);}
+            boolean gpu=false;
+            if (useShared) {
+                try {
+                    gpu=shared.draw(c,v);
+                } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
+                    shared.disable();
+                    v.postInvalidateOnAnimation();
+                    android.util.Log.w("SpotifyPlusAppearance","GPU crop unavailable",failure);
+                }
+            }
+            if(!gpu && !cardSurface && backdrop!=null && !backdrop.isRecycled() && !GlassBackdrop.isCapturing() && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()){cached.get(this);paint.setAlpha(alpha);paint.setFilterBitmap(true);c.drawBitmap(backdrop,null,drawRect,paint);}
             boolean flat = cardSurface || backdrop == null || backdrop.isRecycled() || GlassBackdrop.isCapturing() || !config.captureEnabled() || !AppearanceController.getActiveConfig().captureEnabled();
-            paint.setColor(flat?flatBase:backdropBase);
-            int scrim = flat ? flatScrim : backdropScrim;
+            paint.setColor(gpu || flat ? flatBase : backdropBase);
+            int scrim = gpu ? gpuScrim : flat ? flatScrim : backdropScrim;
             paint.setAlpha(config.reducedTransparency()?255:alpha*scrim/255);c.drawRoundRect(drawRect,radius,radius,paint);c.restoreToCount(save);
             paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,radius,radius,paint);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);

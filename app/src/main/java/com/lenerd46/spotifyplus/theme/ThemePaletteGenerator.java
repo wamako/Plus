@@ -85,7 +85,14 @@ public final class ThemePaletteGenerator {
      * Primary text and icons remain crisp white; backgrounds stay dark-tinted and hue-faithful.
      */
     public static Map<String, Integer> generate(int seedColor, Style style) {
+        return generate(ArtworkColorExtractor.Swatches.single(seedColor), style);
+    }
+
+    public static Map<String, Integer> generate(ArtworkColorExtractor.Swatches artwork, Style style) {
         Style resolved = style == null ? Style.NEUTRAL : style;
+        int seedColor = artwork.dominant();
+        float[] supporting = rgbToHsl(artwork.secondary());
+        float[] vibrant = rgbToHsl(artwork.vibrant());
         int opaqueSeed = seedColor | 0xFF000000;
         float[] hsl = rgbToHsl(opaqueSeed);
         float hue = hsl[0];
@@ -151,9 +158,11 @@ public final class ThemePaletteGenerator {
         int backgroundHighlight = colorAtLuminance(hue, cardSat, bgHiLum, maxSurfaceLum, primaryMinRatio);
         int backgroundPress = colorAtLuminance(hue, bgSat, bgPressLum, maxSurfaceLum, primaryMinRatio);
         int frame = colorAtLuminance(hue, cardSat, frameLum, maxSurfaceLum, primaryMinRatio);
-        int surface = colorAtLuminance(hue, cardSat, surfLum, maxSurfaceLum, primaryMinRatio);
-        int surfaceHighlight = colorAtLuminance(hue, cardSat, surfHiLum, maxSurfaceLum, primaryMinRatio);
-        int surfacePress = colorAtLuminance(hue, cardSat, surfPressLum, maxSurfaceLum, primaryMinRatio);
+        float supportingSat = artwork.secondary() == seedColor ? cardSat
+                : Math.min(cardSat, (float) Math.sqrt(supporting[1]));
+        int surface = colorAtLuminance(supporting[0], supportingSat, surfLum, maxSurfaceLum, primaryMinRatio);
+        int surfaceHighlight = colorAtLuminance(supporting[0], supportingSat, surfHiLum, maxSurfaceLum, primaryMinRatio);
+        int surfacePress = colorAtLuminance(supporting[0], supportingSat, surfPressLum, maxSurfaceLum, primaryMinRatio);
 
         int text = WHITE;
         int essential = WHITE;
@@ -177,9 +186,9 @@ public final class ThemePaletteGenerator {
         // Accent: punchy, jewel-saturated pop for active filter chips ("All"), Play buttons, and mini-player checkmarks.
         int accent;
         if (chromatic) {
-            float accentSat = clamp(Math.max(boosted * 1.15f, 0.88f), 0.85f, 1.00f);
+            float accentSat = clamp(Math.max((float) Math.pow(vibrant[1], 0.45) * 1.15f, 0.88f), 0.85f, 1.00f);
             double accentTargetLum = resolved == Style.LIGHT ? 0.58 : 0.50;
-            accent = colorAtLuminanceUnbounded(hue, accentSat, accentTargetLum);
+            accent = colorAtLuminanceUnbounded(vibrant[0], accentSat, accentTargetLum);
             accent = ThemeContrast.ensure(accent, surface, WHITE, 3.4);
         } else {
             accent = 0xFFEFF3F6;
@@ -194,7 +203,7 @@ public final class ThemePaletteGenerator {
                 4.55
         );
 
-        int decorative = colorAtLuminanceUnbounded(hue, cardSat * 0.65f, resolved == Style.LIGHT ? 0.36 : 0.24);
+        int decorative = colorAtLuminanceUnbounded(supporting[0], supportingSat * 0.65f, resolved == Style.LIGHT ? 0.36 : 0.24);
         int negative = ensureOnMultiple(0xFFFF7A88, new int[]{background, surface}, 4.5);
         int warning = ensureOnMultiple(0xFFFFBD4A, new int[]{background, surface}, 4.5);
         int positive = ensureOnMultiple(0xFF47E680, new int[]{background, surface}, 4.5);

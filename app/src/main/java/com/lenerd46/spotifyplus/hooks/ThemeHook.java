@@ -5,6 +5,7 @@ import com.lenerd46.spotifyplus.theme.AlbumGradientColors;
 import com.lenerd46.spotifyplus.theme.AnimatedThemeBackground;
 import com.lenerd46.spotifyplus.theme.AnimatedThemePalette;
 import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor;
+import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.Swatches;
 import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd46.spotifyplus.theme.NativePaletteRefresh;
 import com.lenerd46.spotifyplus.theme.PaletteColors;
@@ -303,7 +304,7 @@ public class ThemeHook extends SpotifyHook {
     private static volatile ThemePaletteGenerator.Style autoThemeStyle = ThemePaletteGenerator.Style.NEUTRAL;
     private static volatile boolean manualOverridesEnabled;
     private static volatile Map<String, Integer> manualOverrideSlots = Collections.emptyMap();
-    private static volatile Integer lastExtractedSeed;
+    private static volatile Swatches lastArtworkSwatches;
     private static volatile boolean api2ThemeOwnerActive;
 
     public static boolean isCustomThemeActive() { return themeEnabled; }
@@ -419,7 +420,7 @@ public class ThemeHook extends SpotifyHook {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger artworkRequestGeneration = new AtomicInteger();
     private final java.util.concurrent.atomic.AtomicReference<HttpURLConnection> activeArtworkConnection = new java.util.concurrent.atomic.AtomicReference<>();
-    private final LruCache<String, Integer> artworkColorCache = new LruCache<>(64);
+    private final LruCache<String, Swatches> artworkColorCache = new LruCache<>(64);
 
     private volatile String lastArtworkUrl;
     private volatile boolean lastArtworkRequestedForAnimation;
@@ -446,7 +447,7 @@ public class ThemeHook extends SpotifyHook {
         autoThemeStyle = state.autoThemeStyle;
         manualOverridesEnabled = state.manualOverrides;
         manualOverrideSlots = state.overrideSlots;
-        Map<String, Integer> effective = activeColors != null ? activeColors : state.effectiveColors(lastExtractedSeed);
+        Map<String, Integer> effective = activeColors != null ? activeColors : state.effectiveArtworkColors(lastArtworkSwatches);
         applyLegacySlots(ThemePaletteGenerator.toLegacySlots(effective, state.autoThemeStyle));
     }
 
@@ -559,8 +560,8 @@ public class ThemeHook extends SpotifyHook {
         Object state = com.lenerd46.spotifyplus.References.playerState.get();
         if (state != null) {
             instance.handlePlayerState(state);
-        } else if (lastExtractedSeed != null && themeEnabled && autoThemeEnabled) {
-            instance.applyArtworkTheme(lastExtractedSeed);
+        } else if (lastArtworkSwatches != null && themeEnabled && autoThemeEnabled) {
+            instance.applyArtworkTheme(lastArtworkSwatches);
         }
     }
 
@@ -2316,8 +2317,8 @@ public class ThemeHook extends SpotifyHook {
                 abortInFlightArtworkDownload();
                 paletteHandler.post(() -> {
                     if (generation == artworkRequestGeneration.get()) {
-                        lastExtractedSeed = fallbackColor;
-                        applyArtworkTheme(fallbackColor);
+                        lastArtworkSwatches = Swatches.single(fallbackColor);
+                        applyArtworkTheme(lastArtworkSwatches);
                     }
                 });
             }
@@ -2337,13 +2338,13 @@ public class ThemeHook extends SpotifyHook {
         int generation = artworkRequestGeneration.incrementAndGet();
         abortInFlightArtworkDownload();
 
-        Integer cachedColor = artworkColorCache.get(downloadUrl);
+        Swatches cachedColor = artworkColorCache.get(downloadUrl);
 
         if (cachedColor != null && !animatedBackgroundEnabled) {
             if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation == artworkRequestGeneration.get()) {
-                    lastExtractedSeed = cachedColor;
+                    lastArtworkSwatches = cachedColor;
                     applyArtworkTheme(cachedColor);
                 }
             });
@@ -2352,7 +2353,7 @@ public class ThemeHook extends SpotifyHook {
 
         artworkExecutor.execute(() -> {
             if (generation != artworkRequestGeneration.get()) return;
-            Integer selectedColor = null;
+            Swatches selectedColor = null;
 
             try {
                 Bitmap artwork = downloadArtwork(downloadUrl, generation);
@@ -2383,9 +2384,8 @@ public class ThemeHook extends SpotifyHook {
 
             if (generation != artworkRequestGeneration.get()) return;
 
-            if (selectedColor == null) {
-                selectedColor = fallbackColor;
-            }
+            if (selectedColor != null) artworkColorCache.put(downloadUrl, selectedColor);
+            else if (fallbackColor != null) selectedColor = Swatches.single(fallbackColor);
 
             if (selectedColor == null) {
                 // Allow retry on subsequent player-state updates after transient network failure.
@@ -2393,16 +2393,15 @@ public class ThemeHook extends SpotifyHook {
                 return;
             }
 
-            artworkColorCache.put(downloadUrl, selectedColor);
 
-            final int result = selectedColor;
+            final Swatches result = selectedColor;
 
             if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation != artworkRequestGeneration.get()) {
                     return;
                 }
-                lastExtractedSeed = result;
+                lastArtworkSwatches = result;
                 applyArtworkTheme(result);
             });
         });
@@ -2470,12 +2469,12 @@ public class ThemeHook extends SpotifyHook {
         }
     }
 
-    private static int selectArtworkColor(Bitmap bitmap) {
+    private static Swatches selectArtworkColor(Bitmap bitmap) {
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
         int[] pixels = new int[width * height];
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-        return ArtworkColorExtractor.extract(pixels);
+        return ArtworkColorExtractor.extractSwatches(pixels);
     }
 
     private static int averageBitmapColor(int[] pixels) {
@@ -2502,7 +2501,7 @@ public class ThemeHook extends SpotifyHook {
         return Color.rgb((int) (red / count), (int) (green / count), (int) (blue / count));
     }
 
-    private void applyArtworkTheme(int artworkColor) {
+    private void applyArtworkTheme(Swatches artworkColor) {
         if (!themeEnabled || !(autoThemeEnabled || prefs.getBoolean("auto_theme", false))) return;
         ThemePaletteGenerator.Style style = autoThemeStyle != null
                 ? autoThemeStyle

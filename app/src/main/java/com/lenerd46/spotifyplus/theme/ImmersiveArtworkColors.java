@@ -14,7 +14,7 @@ public final class ImmersiveArtworkColors {
      */
     public static int background(int[] pixels, ThemePaletteGenerator.Style style) {
         if (style != null) {
-            int seed = ArtworkColorExtractor.extract(pixels);
+            var seed = ArtworkColorExtractor.extractSwatches(pixels);
             return ThemePaletteGenerator.generate(seed, style).get("background");
         }
         int[] count = new int[512], red = new int[512], green = new int[512], blue = new int[512];

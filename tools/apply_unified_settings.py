@@ -207,6 +207,7 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if 'UNIFIED_THEME_SYNC_V2' in theme_text:
         _apply_theme_v5(theme_path)
         _apply_theme_v6(theme_path)
+        _apply_theme_v7(theme_path)
         return
 
     # Upgrade translucent floating mini-player / bottom-nav pill tinting (applies cleanly on both pristine and V1-patched ThemeHook).
@@ -288,6 +289,7 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if 'UNIFIED_THEME_SYNC_V1' in theme_text:
         _apply_theme_v5(theme_path)
         _apply_theme_v6(theme_path)
+        _apply_theme_v7(theme_path)
         return
 
     # 1. Replace light lavender DEFAULT_COLORS with rich dark default colors.
@@ -744,6 +746,51 @@ def patch_api2_theme_hooks(source: Path) -> None:
     change(theme_path, old_with_auto, new_with_auto)
     _apply_theme_v5(theme_path)
     _apply_theme_v6(theme_path)
+    _apply_theme_v7(theme_path)
+
+
+def _apply_theme_v7(theme_path: Path) -> None:
+    """Carry the same artwork through extraction, cache hits, restarts and style switches."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V7' in text:
+        return
+    replacements = [
+        ('import android.', 'import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.Swatches;\nimport android.'),
+        ('private volatile Integer autoSeed;', '// UNIFIED_THEME_SYNC_V7\n    private volatile Swatches autoSeed;'),
+        ('LruCache<String, Integer> artworkColorCache', 'LruCache<String, Swatches> artworkColorCache'),
+        ('Integer seed = autoSeed;', 'Swatches seed = autoSeed;'),
+        ('ArtworkTheme.generate(seed, autoThemeStyle)',
+         'com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.generate(seed,\n'
+         '                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(autoThemeStyle.id()))'),
+        ('String expectedKey, int seed) {\n        saveSeed(seed);', 'String expectedKey, Swatches seed) {'),
+        ('autoSeed = seed;', '''autoSeed = seed;
+            artworkLoader.execute(() -> {
+                if (autoSeed == seed) saveSeed(seed);
+            });'''),
+        ('applyExtractedSeed(generation, key, fallbackColor);',
+         'applyExtractedSeed(generation, key, Swatches.single(fallbackColor));'),
+        ('Integer cached = artworkColorCache.get(url);', 'Swatches cached = artworkColorCache.get(url);'),
+        ('Integer color = null;\n            try {\n                int[] pixels', 'Swatches color = null;\n            try {\n                int[] pixels'),
+        ('color = ArtworkTheme.dominantColor(pixels);',
+         'color = com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.extractSwatches(pixels);'),
+        ('if (color == null) color = fallbackColor;', '''if (color == null && fallbackColor != null) {
+                applyExtractedSeed(generation, key, Swatches.single(fallbackColor));
+                return;
+            }'''),
+        ('private void saveSeed(int seed)', 'private void saveSeed(Swatches seed)'),
+        ('new JSONObject().put("seed", String.format(Locale.ROOT, "#%06X", seed & 0xffffff))',
+         '''new JSONObject().put("seed", String.format(Locale.ROOT, "#%06X", seed.vibrant() & 0xffffff))
+                    .put("dominant", seed.dominant()).put("secondary", seed.secondary())'''),
+        ('autoSeed = parseColor(new JSONObject(new String(autoSeedFile.readFully(), StandardCharsets.UTF_8)).getString("seed"));',
+         '''JSONObject snapshot = new JSONObject(new String(autoSeedFile.readFully(), StandardCharsets.UTF_8));
+            int vibrant = parseColor(snapshot.getString("seed"));
+            autoSeed = new Swatches(snapshot.optInt("dominant", vibrant), snapshot.optInt("secondary", vibrant), vibrant);'''),
+    ]
+    for old, new in replacements:
+        if old not in text:
+            raise RuntimeError('Artwork palette anchor changed: ' + old)
+        text = text.replace(old, new, 1)
+    theme_path.write_text(text, encoding='utf-8')
 
 
 def _apply_theme_v5(theme_path: Path) -> None:

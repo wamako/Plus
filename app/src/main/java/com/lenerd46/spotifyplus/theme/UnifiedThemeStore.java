@@ -207,6 +207,10 @@ public final class UnifiedThemeStore {
         }
 
         public Map<String, Integer> effectiveColors(Integer autoSeedColor) {
+            return effectiveArtworkColors(autoSeedColor == null ? null : ArtworkColorExtractor.Swatches.single(autoSeedColor));
+        }
+
+        public Map<String, Integer> effectiveArtworkColors(ArtworkColorExtractor.Swatches autoSeedColor) {
             Map<String, Integer> resolved;
             if (autoTheme && autoSeedColor != null) {
                 resolved = new LinkedHashMap<>(ThemePaletteGenerator.generate(autoSeedColor, autoThemeStyle));

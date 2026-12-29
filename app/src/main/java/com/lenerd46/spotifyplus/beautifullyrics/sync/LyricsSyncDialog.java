@@ -79,7 +79,24 @@ final class LyricsSyncDialog extends Dialog {
             private final android.graphics.RectF bounds = new android.graphics.RectF();
             private final int[] source = new int[2], target = new int[2];
 
+            private final Runnable refresh = () -> {
+                frost.release();
+                invalidate();
+            };
+
+            @Override protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                AppearanceController.addListener(refresh);
+            }
+
+            @Override public void onWindowFocusChanged(boolean focused) {
+                super.onWindowFocusChanged(focused);
+                if (focused) invalidate();
+                else frost.release();
+            }
+
             @Override protected void onDetachedFromWindow() {
+                AppearanceController.removeListener(refresh);
                 frost.release();
                 super.onDetachedFromWindow();
             }
@@ -93,7 +110,7 @@ final class LyricsSyncDialog extends Dialog {
                 if (glass && attached && config.captureEnabled()) {
                     bounds.set(0,0,getWidth(),getHeight());
                     frost.draw(canvas,songBackground,this,bounds,paint,false);
-                    if (config.backgroundMotion() && frost.canSample()) postInvalidateDelayed(Math.max(33,config.frostedInterval()));
+                    if (config.animateFrost() && hasWindowFocus() && isShown() && frost.canSample()) postInvalidateDelayed(Math.max(33,config.frostedInterval()));
                 } else {
                     frost.release();
                     if (!glass && attached && !config.reducedTransparency()) {
@@ -103,7 +120,7 @@ final class LyricsSyncDialog extends Dialog {
                         canvas.translate(source[0]-target[0],source[1]-target[1]);
                         songBackground.draw(canvas);
                         canvas.restoreToCount(offset);
-                        if (config.backgroundMotion()) postInvalidateDelayed(33);
+                        if (config.backgroundMotion() && hasWindowFocus() && isShown()) postInvalidateDelayed(33);
                     }
                     canvas.drawColor(config.highContrast() ? 0xc4000000 : 0x99000000);
                 }

@@ -22,6 +22,8 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
     private final RectF rect = new RectF();
     private final Path clip = new Path();
     private Shader sheen;
+    private GlassThemeTint.Resolved tint;
+    private com.lenerd46.spotifyplus.features.AppearanceProfiles.ResolvedAppearanceConfig lastConfig;
     private int sheenHeight;
     private int sheenTop;
     private int sheenPaletteGen = Integer.MIN_VALUE;
@@ -56,15 +58,13 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         if (!header) {
             int currentGen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
             boolean themeActive = com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive();
-            GlassThemeTint.Resolved tint = GlassThemeTint.resolve(
-                    config,
-                    themeActive,
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(),
-                    0xFF202020
-            );
-            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top || sheenPaletteGen != currentGen) {
+            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top
+                    || sheenPaletteGen != currentGen || config != lastConfig) {
+                lastConfig = config;
+                tint = GlassThemeTint.resolve(config, themeActive,
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(), 0xFF202020);
                 sheenHeight = getBounds().height();
                 sheenTop = getBounds().top;
                 sheenPaletteGen = currentGen;
@@ -97,8 +97,11 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
             paint.setStyle(Paint.Style.FILL);
         }
         canvas.restoreToCount(saved);
-        unscheduleSelf(this);
-        if (config.backgroundMotion() && config.captureEnabled() && owner.hasWindowFocus() && owner.isShown() && owner.isAttachedToWindow()) scheduleSelf(this, now + config.frostedInterval());
+        if (!com.lenerd46.spotifyplus.features.GlassBackdrop.isCapturing()) {
+            unscheduleSelf(this);
+            if (config.animateThemeFrost() && owner.hasWindowFocus() && owner.isShown() && owner.isAttachedToWindow())
+                scheduleSelf(this, now + config.frostedInterval());
+        }
     }
 
     @Override public void run() {

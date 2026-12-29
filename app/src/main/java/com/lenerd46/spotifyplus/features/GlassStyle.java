@@ -217,6 +217,10 @@ public final class GlassStyle {
                 boolean updated=shared.prepare(targets,config,backdropEpoch+gpuGeneration,now);
                 long delay=shared.remaining(now,config.captureIntervalMs());
                 if (delay>0 && !wakeScheduled) wakeScheduled=root.postDelayed(wake,delay);
+                if (delay==0 && wakeScheduled) {
+                    root.removeCallbacks(wake);
+                    wakeScheduled=false;
+                }
                 SharedGlassBackdrop active=shared.available() ? shared : null;
                 for (int i=0;i<targets.size();i++) {
                     Surface player=players.get(targets.get(i));
@@ -598,6 +602,7 @@ public final class GlassStyle {
                     AppearanceDiagnostics.Work.CAPTURE_CALLBACK.record();
                     pending=false; captureTask=null;
                     if (generation != AppearanceController.generation() || !AppearanceController.getActiveConfig().captureEnabled()) return;
+                    if (shared!=null && shared.available() && alpha==255 && v.isHardwareAccelerated()) return;
                     if (frameCaptureUsed) { invalidateSelf(); return; }
                     frameCaptureUsed=true;
                     Choreographer.getInstance().postFrameCallback(time -> frameCaptureUsed=false);

@@ -15,7 +15,7 @@ final class SharedGlassBackdrop {
     private final Rect bounds = new Rect();
     private final int[] location = new int[2];
     private View source;
-    private long epoch, recordedAt;
+    private long epoch, recordedAt, revision;
     private int originX, originY, divisor, radius;
     private boolean dirty, disabled;
 
@@ -93,6 +93,7 @@ final class SharedGlassBackdrop {
         } finally {
             strip.endRecording();
         }
+        revision++;
         AppearanceDiagnostics.Work.GPU_RECORD.record();
         source=content;
         originX=x;
@@ -108,6 +109,8 @@ final class SharedGlassBackdrop {
     long remaining(long now, int interval) {
         return dirty ? Math.max(1,recordedAt+interval-now) : 0;
     }
+
+    long revision() { return revision; }
 
     boolean available() { return source!=null && strip.hasDisplayList(); }
 

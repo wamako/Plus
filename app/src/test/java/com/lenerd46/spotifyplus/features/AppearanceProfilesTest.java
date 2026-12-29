@@ -51,6 +51,54 @@ public class AppearanceProfilesTest {
         assertEquals(Style.LIQUID_GLASS,resolve(restored,SystemAccessibilityState.DEFAULT).style());
     }
 
+    @Test public void powerSaverSuspendsExpensiveEffectsWithoutChangingTheSavedProfile() {
+        for (Style style : Style.values()) {
+            var prefs=Map.of("schema_version",1,"enabled",true,"preset","quality","glass_style",style.key(),
+                    "override_capture_interval_ms",120,"override_background_motion",1,
+                    "override_glass_intensity",76,"reduced_motion_mode","off","contrast_mode","high");
+            var normal=resolve(prefs,SystemAccessibilityState.DEFAULT);
+            var saving=resolve(prefs,SystemAccessibilityState.DEFAULT,true,true);
+            assertTrue(normal.animateFrost());
+            assertTrue(saving.powerSave());
+            assertTrue(saving.highContrast());
+            assertFalse(saving.captureEnabled());
+            assertFalse(saving.animateFrost());
+            assertFalse(saving.backgroundMotion());
+            assertFalse(saving.lensEnabled(35));
+            assertEquals(0,saving.transitionMs(240));
+            assertEquals(style,saving.style());
+            assertEquals(76,saving.intensity());
+            assertEquals(normal,resolve(prefs,SystemAccessibilityState.DEFAULT,true,false));
+            assertEquals(Preset.QUALITY,saving.preset());
+        }
+    }
+
+    @Test public void opaqueThemeStopsBackgroundWorkAndSafeguardsHighContrastOverBrightArtwork() {
+        var neutral=resolveV1(Map.of());
+        assertTrue(neutral.animateThemeFrost());
+        assertFalse(resolveV1(Map.of("amoled_enabled",true)).animateThemeFrost());
+        for(String opacity : new String[]{"on","off"}) {
+            var config=resolveV1(Map.of("contrast_mode","high","reduced_transparency_mode",opacity));
+            assertTrue(config.opaqueThemeBackground());
+            assertFalse(config.animateThemeFrost());
+            for (int base : new int[]{0xff151515,0xff9634cb,0xffeebc31,0xffffffff}) {
+                int veil=com.lenerd46.spotifyplus.theme.AnimatedThemePalette.backdropOverlay(base,null,1,config);
+                assertEquals(255,veil>>>24);
+                assertTrue(ThemeContrast.ratio(0xffffffff,ThemeContrast.over(veil,0xffffffff))>=7);
+            }
+        }
+    }
+
+    @Test public void staticGlassNeverSchedulesRecurringFrost() {
+        assertFalse(resolveV1(Map.of("override_capture_interval_ms",0)).animateFrost());
+        assertFalse(resolveV1(Map.of("override_blur_level",0)).animateFrost());
+        assertFalse(resolveV1(Map.of("reduced_transparency_mode","on")).animateFrost());
+        var still=resolveV1(Map.of("reduced_motion_mode","on"));
+        assertTrue(still.captureEnabled());
+        assertFalse(still.animateFrost());
+        assertFalse(resolve(Map.of(),SystemAccessibilityState.DEFAULT,false).animateFrost());
+    }
+
     @Test public void opticsRequireSupportedPlayerAndAccessibleProfile() {
         var balanced = resolveV1(Map.of("enabled", true));
         assertFalse(balanced.lensEnabled(32));

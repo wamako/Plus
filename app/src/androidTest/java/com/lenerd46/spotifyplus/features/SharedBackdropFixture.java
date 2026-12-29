@@ -117,7 +117,11 @@ final class SharedBackdropFixture {
                 // Compare adjacent columns of the same horizontal red/blue transition.
                 canvas.save();
                 canvas.clipRect(240,0,400,160);
-                assertTrue(new GlassLens(100).draw(canvas,cache,nav,80f));
+                GlassLens lens=new GlassLens(100);
+                long before=AppearanceDiagnostics.Work.LENS_RECORD.total();
+                assertTrue(lens.draw(canvas,cache,nav,80f));
+                assertTrue(lens.draw(canvas,cache,nav,80f));
+                assertEquals(before+1,AppearanceDiagnostics.Work.LENS_RECORD.total());
                 canvas.restore();
             }
             checkTintPatch(canvas,purple);

@@ -35,6 +35,23 @@ public class ProgressiveBlurTest {
         assertTrue("Expected a smooth change, not just integer radii",steps>12);
     }
 
+    @Test public void packedChannelsDoNotBleedAcrossFractionalKernels() {
+        int[] source=new java.util.Random(8).ints(23*14).toArray();
+        int[] scratch=new int[source.length];
+        for (var profile : new BackdropBlur.Profile[]{HEADER,SHEET}) {
+            for (int radius=1;radius<=5;radius++) {
+                int[] full=source.clone();
+                BackdropBlur.apply(full,scratch,23,14,radius,profile);
+                for (int shift : new int[]{0,8,16,24}) {
+                    int[] channel=source.clone();
+                    for (int i=0;i<channel.length;i++) channel[i]=(channel[i]>>>shift)&255;
+                    BackdropBlur.apply(channel,scratch,23,14,radius,profile);
+                    for (int i=0;i<channel.length;i++) assertEquals((full[i]>>>shift)&255,channel[i]);
+                }
+            }
+        }
+    }
+
     @Test public void uniformPathStaysIdenticalAndScratchDoesNotBleed() {
         int[] src={0xff00ff00,0xff334477,0xffffff00,0xffff00ff,0xff331122,0xffcc0033};
         int[] actual=src.clone(), scratch=new int[6];

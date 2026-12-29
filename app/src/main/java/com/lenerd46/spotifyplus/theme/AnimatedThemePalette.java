@@ -56,15 +56,8 @@ public final class AnimatedThemePalette {
     ) {
         int bg = themeBackground | 0xFF000000;
         if (config != null && config.amoled()) return 0xFF000000;
-        if (config != null && config.reducedTransparency()) return bg;
-        if (config != null && config.highContrast()) {
-            int safe = bg;
-            if (ThemeContrast.ratio(0xFFFFFFFF, safe) < 7.0) {
-                int scrim = ThemeContrast.scrimAlpha(safe, 0, 7.0);
-                safe = ThemeContrast.blend(safe, 0xFF000000, scrim / 255f) | 0xFF000000;
-            }
-            return (0xEC << 24) | (safe & 0x00FFFFFF);
-        }
+        // A translucent contrast veil can fall below 7:1 over white album art.
+        if (config != null && config.opaqueThemeBackground()) return config.surface(bg);
 
         ThemePaletteGenerator.Style resolved = style == null ? ThemePaletteGenerator.Style.NEUTRAL : style;
         double bgLum = ThemeContrast.luminance(bg);

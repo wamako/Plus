@@ -67,6 +67,7 @@ public final class AppearanceSettings {
             footer.setOrientation(LinearLayout.VERTICAL);
             status = FeatureSheets.text(context, "Preview changes until you apply.", 13);
             if (!compact()) footer.addView(sample,new LinearLayout.LayoutParams(-1,-2));
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             footer.addView(status);
             LinearLayout actions = new LinearLayout(context);
             footer.addView(actions);
@@ -111,8 +112,9 @@ public final class AppearanceSettings {
             discard.setEnabled(!available || dirty);
             discard.setText(available?"Discard":"Start preview");
             discard.setContentDescription(discard.getText());
-            status.setText(!available?"Preview ended. Start a new preview to edit restored settings.":
-                    dirty?"Unsaved preview":"Preview changes until you apply.");
+            String message=!available?"Preview ended. Start a new preview to edit restored settings.":
+                    dirty?"Unsaved preview":"Preview changes until you apply.";
+            if (!android.text.TextUtils.equals(status.getText(),message)) status.setText(message);
             drawSample();
         }
 
@@ -134,6 +136,7 @@ public final class AppearanceSettings {
             TextView text = FeatureSheets.text(context, title, 18);
             text.setPadding(0, FeatureSheets.dp(context,12), 0, FeatureSheets.dp(context,6));
             text.setTypeface(null, android.graphics.Typeface.BOLD);
+            if (Build.VERSION.SDK_INT>=28) text.setAccessibilityHeading(true);
             body.addView(text);
         }
 
@@ -289,6 +292,8 @@ public final class AppearanceSettings {
             ResolvedAppearanceConfig config=AppearanceController.getActiveConfig();
             bar.setProgress(stored < 0 ? (key.contains("intensity") ? config.intensity() : config.scrimAlpha()) : stored);
             bar.setContentDescription(label);
+            if (Build.VERSION.SDK_INT>=30) bar.setStateDescription((stored<0?"Inherited, ":"Customized, ")
+                    +(scrim?Math.round(bar.getProgress()*100f/255)+"%":String.valueOf(bar.getProgress())));
             if (AppearanceController.getActiveConfig().reducedTransparency()) {
                 bar.setEnabled(false);
                 title.append(" · Opaque surfaces active");
@@ -296,7 +301,7 @@ public final class AppearanceSettings {
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 public void onProgressChanged(SeekBar view,int progress,boolean user) {
                     if (user) { set(key,progress); title.setText(label+" · Customized: "+(scrim?Math.round(progress*100f/255)+"%":progress));
-                        if (Build.VERSION.SDK_INT>=30) view.setStateDescription("Customized: "+progress); }
+                        if (Build.VERSION.SDK_INT>=30) view.setStateDescription("Customized, "+(scrim?Math.round(progress*100f/255)+"%":String.valueOf(progress))); }
                 }
                 public void onStartTrackingTouch(SeekBar view) {}
                 public void onStopTrackingTouch(SeekBar view) {}

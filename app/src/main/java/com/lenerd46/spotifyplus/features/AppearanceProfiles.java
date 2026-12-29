@@ -48,7 +48,7 @@ public final class AppearanceProfiles {
             int maxSurfaces, int observerIntervalMs, int frostedIntervalMs, int intensity, int scrimAlpha, int tintAlpha,
             int strokeAlpha, boolean artworkGradients, boolean backgroundMotion,
             boolean amoled, boolean highContrast, boolean reducedTransparency, boolean reducedMotion,
-            boolean captureSafe) {
+            boolean captureSafe, boolean powerSave) {
         public boolean category(String category) {
             return switch (category) {
                 case "headers" -> headers; case "player" -> player; case "menus" -> menus;
@@ -58,7 +58,10 @@ public final class AppearanceProfiles {
         public boolean wantsGlass(String category, boolean shared) {
             return category != null && glassEnabled && category(category) && (!shared || !reducedTransparency);
         }
-        public boolean captureEnabled() { return captureSafe && blurPasses > 0 && captureIntervalMs > 0; }
+        public boolean captureEnabled() { return captureSafe && !powerSave && blurPasses > 0 && captureIntervalMs > 0; }
+        public boolean animateFrost() { return captureEnabled() && backgroundMotion; }
+        public boolean opaqueThemeBackground() { return amoled || highContrast || reducedTransparency; }
+        public boolean animateThemeFrost() { return animateFrost() && !opaqueThemeBackground(); }
         public boolean classic() { return style==Style.CLASSIC; }
         // Preserve the earlier player's additional scrim without weakening an accessibility floor.
         public int playerScrim(int alpha) {
@@ -160,6 +163,11 @@ public final class AppearanceProfiles {
         return resolve(raw, system, true);
     }
     public static ResolvedAppearanceConfig resolve(Map<String, ?> raw, SystemAccessibilityState system, boolean safe) {
+        return resolve(raw,system,safe,false);
+    }
+    /** Runtime limits are applied after user preferences, never written into them. */
+    public static ResolvedAppearanceConfig resolve(Map<String, ?> raw, SystemAccessibilityState system,
+                                                    boolean safe, boolean powerSave) {
         Map<String, ?> prefs = integer(raw, "schema_version", 0) < 1 ? migrated(raw) : raw;
         Preset preset;
         try { preset = Preset.valueOf(string(prefs, "preset", "balanced").toUpperCase(Locale.ROOT)); }
@@ -189,8 +197,8 @@ public final class AppearanceProfiles {
         int tint = performance && customIntensity < 0 ? 36 : 28 + intensity / 2;
         boolean high = mode(prefs, "contrast_mode", system.highContrast(), "high", "normal");
         boolean opaque = mode(prefs, "reduced_transparency_mode", system.reducedTransparency(), "on", "off");
-        boolean still = mode(prefs, "reduced_motion_mode", system.reducedMotion(), "on", "off");
-        boolean motion = !still && option(prefs, "override_background_motion", 1, 1) != 0;
+        boolean still = powerSave || mode(prefs, "reduced_motion_mode", system.reducedMotion(), "on", "off");
+        boolean motion = safe && !still && option(prefs, "override_background_motion", 1, 1) != 0;
         if (high) scrim = Math.max(scrim, 196);
         if (opaque) { blur = 0; scrim = 255; tint = 0; }
         if (blur == 0) interval = 0;
@@ -202,6 +210,6 @@ public final class AppearanceProfiles {
                 interval, blur == 0 ? 0 : quality ? 8 : 6, performance ? 1000 : quality ? 350 : 500, frostedInterval,
                 intensity, scrim, tint, high ? 0xcc : opaque ? 0x99 : performance ? 0x66 : quality ? 0xaa : 0x8f,
                 option(prefs, "override_artwork_gradients", 1, 1) != 0, motion,
-                bool(prefs, "amoled_enabled", false), high, opaque, still, safe);
+                bool(prefs, "amoled_enabled", false), high, opaque, still, safe, powerSave);
     }
 }

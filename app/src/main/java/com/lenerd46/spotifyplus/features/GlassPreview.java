@@ -72,7 +72,7 @@ final class GlassPreview extends TextView {
             colors=new PlayerGlassTint(flat,(alpha<<24)|(flat.baseColor()&0xffffff),0);
         } else colors=PlayerGlassTint.resolve(config,themed,base,hi,accent);
         String detail=!config.glassEnabled() ? "Glass disabled" : !config.player() ? "Player glass disabled"
-                : config.reducedTransparency() ? "Opaque surfaces" : !blur ? "Flat glass"
+                : config.reducedTransparency() ? "Opaque surfaces" : config.powerSave() ? "Battery Saver · Flat glass" : !blur ? "Flat glass"
                 : "Blur "+config.blurPasses()+" · "+config.captureIntervalMs()+" ms";
         setText(config.style().label+"\n"+detail);
         setContentDescription("Mini-player preview, "+config.style().label+", "+detail);

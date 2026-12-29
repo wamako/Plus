@@ -64,7 +64,8 @@ final class GlassControls {
         if (depth > 0 && GlassStyle.isPlayerSurface(node)) return;
         if ((depth > 0 || !navigation) && node.isClickable()) action = node;
         if (action != null) {
-            if (node.isPressed()) pressed = action;
+            // Keyboard and D-pad focus share press feedback without activating a tab.
+            if (node.isPressed() || (node.isFocused() && !node.isInTouchMode() && pressed==null)) pressed = action;
             if (navigation && (node.isSelected() || node.isActivated()
                     || node instanceof Checkable check && check.isChecked())) {
                 if (selected != null && selected != action) ambiguous = true;

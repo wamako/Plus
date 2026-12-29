@@ -22,6 +22,8 @@ public final class FrostedBackdrop {
     private long sampledAt;
     private boolean unsupportedSource;
 
+    void markDirty() { sampledAt=0; }
+
     public boolean canSample() { return !unsupportedSource; }
 
     public void draw(Canvas canvas, View source, View target, RectF bounds, Paint paint, boolean elevated) {
@@ -57,7 +59,8 @@ public final class FrostedBackdrop {
                 scratch = new int[pixels.length];
             }
             long now = SystemClock.uptimeMillis();
-            if (sampledAt == 0 || config.backgroundMotion() && now - sampledAt >= config.frostedInterval()) {
+            boolean moving = profile==BackdropBlur.Profile.UNIFORM ? config.animateThemeFrost() : config.animateFrost();
+            if (sampledAt == 0 || moving && now - sampledAt >= config.frostedInterval()) {
                 com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.FROSTED_CAPTURE.record();
                 tracks.eraseColor(0xFF151B26);
                 int saved = sampleCanvas.save();

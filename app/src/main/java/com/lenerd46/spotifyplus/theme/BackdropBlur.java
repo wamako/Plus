@@ -35,16 +35,21 @@ public final class BackdropBlur {
                     int index = y*width+x;
                     int pos = axis==0 ? x : y;
                     int last = (axis==0 ? width : height)-1;
-                    int a=0, red=0, green=0, blue=0;
-                    for (int k=-whole-1; k<=whole+1; k++) {
-                        int scale = Math.abs(k)>whole ? fringe : 256;
+                    // Only the two fringe samples have fractional weight. Accumulate the
+                    // interior in pairs of 16-bit lanes (at most 11 samples per channel).
+                    int rb=0, ag=0;
+                    for (int k=-whole; k<=whole; k++) {
                         int offset = Math.max(-pos, Math.min(last-pos,k));
                         int c = src[index+offset*stride];
-                        a += (c>>>24)*scale;
-                        red += ((c>>>16)&255)*scale;
-                        green += ((c>>>8)&255)*scale;
-                        blue += (c&255)*scale;
+                        rb += c & 0x00ff00ff;
+                        ag += (c>>>8) & 0x00ff00ff;
                     }
+                    int left = src[index-Math.min(pos,whole+1)*stride];
+                    int right = src[index+Math.min(last-pos,whole+1)*stride];
+                    int a = (ag>>>16)*256 + ((left>>>24)+(right>>>24))*fringe;
+                    int red = (rb>>>16)*256 + (((left>>>16)&255)+((right>>>16)&255))*fringe;
+                    int green = (ag&65535)*256 + (((left>>>8)&255)+((right>>>8)&255))*fringe;
+                    int blue = (rb&65535)*256 + ((left&255)+(right&255))*fringe;
                     dst[index] = (a/weight<<24) | (red/weight<<16) | (green/weight<<8) | blue/weight;
                 }
             }

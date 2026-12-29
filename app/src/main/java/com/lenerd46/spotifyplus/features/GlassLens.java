@@ -48,6 +48,10 @@ final class GlassLens {
     private final RenderNode crop = new RenderNode("Plus glass lens");
     private final RuntimeShader shader = new RuntimeShader(SOURCE);
     private int width, height;
+    private final int[] position = new int[2];
+    private int cropX, cropY;
+    private SharedGlassBackdrop recorded;
+    private long revision;
     private float radius, density;
 
     // The owning Surface is replaced whenever the appearance config changes.
@@ -56,19 +60,34 @@ final class GlassLens {
     }
 
     boolean draw(Canvas canvas, SharedGlassBackdrop shared, View view, float cornerRadius) {
-        if (!prepare(canvas,view,cornerRadius)) return false;
+        if (!shared.available() || GlassBackdrop.isCapturing() || !prepare(canvas,view,cornerRadius)) return false;
+        // Press and selection redraws change only the foreground. Reuse the filtered layer
+        // until the strip, crop position or geometry changes.
+        view.getLocationInWindow(position);
+        if (recorded==shared && revision==shared.revision() && cropX==position[0]
+                && cropY==position[1] && crop.hasDisplayList()) {
+            canvas.drawRenderNode(crop);
+            return true;
+        }
+        recorded=null;
         RecordingCanvas input = crop.beginRecording();
         try {
             if (!shared.draw(input, view)) return false;
         } finally {
             crop.endRecording();
         }
+        recorded=shared;
+        revision=shared.revision();
+        cropX=position[0];
+        cropY=position[1];
+        AppearanceDiagnostics.Work.LENS_RECORD.record();
         canvas.drawRenderNode(crop);
         return true;
     }
 
     boolean preview(Canvas canvas, View view, Bitmap image, Rect bounds, Paint paint) {
         if (!prepare(canvas,view,bounds.height()*.5f)) return false;
+        recorded=null;
         RecordingCanvas input = crop.beginRecording();
         try {
             input.drawBitmap(image,null,bounds,paint);
@@ -85,6 +104,7 @@ final class GlassLens {
         float scale = view.getResources().getDisplayMetrics().density;
         if (r < 1f || !canvas.isHardwareAccelerated()) return false;
         if (w != width || h != height || radius != r || density != scale) {
+            recorded=null;
             crop.setPosition(0, 0, w, h);
             shader.setFloatUniform("extent", (float) w, (float) h);
             shader.setFloatUniform("radius", r);

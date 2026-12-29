@@ -67,13 +67,14 @@ public final class AnimatedThemeBackground {
         var next=config();
         var previous=previousConfig;
         previousConfig=next;
-        if (previous==null || previous.captureEnabled()!=next.captureEnabled()
+        if (previous==null || previous.opaqueThemeBackground()!=next.opaqueThemeBackground()
+                || previous.captureEnabled()!=next.captureEnabled()
                 || previous.radius()!=next.radius() || previous.preset()!=next.preset()
                 || previous.frostedInterval()!=next.frostedInterval() || previous.backgroundMotion()!=next.backgroundMotion()) {
             releaseBackdrops();
         }
         if (view != null) {
-            if (previous==null || previous.highContrast()!=next.highContrast()
+            if (previous==null || previous.amoled()!=next.amoled() || previous.highContrast()!=next.highContrast()
                     || previous.reducedTransparency()!=next.reducedTransparency()
                     || previous.backgroundMotion()!=next.backgroundMotion()) dimming.setColor(initialDimming(next));
             view.invalidate();
@@ -89,6 +90,7 @@ public final class AnimatedThemeBackground {
         if (activity == null || view == null) return;
         var next = config();
         brightnessSampleTime = 0;
+        frostedBackdrop.markDirty();
         dimmingDirty = true;
         surfacesDirty = true;
         forceChromeUpdate = true;
@@ -258,7 +260,7 @@ public final class AnimatedThemeBackground {
             if (player.getBackgroundTintList() != null) player.setBackgroundTintList(null);
             if (player.getBackground() != glass) player.setBackground(glass);
         }
-        boolean shouldRefresh = surfacesDirty || config().backgroundMotion();
+        boolean shouldRefresh = surfacesDirty || config().animateThemeFrost();
         if (shouldRefresh) {
             long now = android.os.SystemClock.uptimeMillis();
             if (now - surfacesInvalidatedAt >= config().frostedInterval()) {
@@ -308,7 +310,7 @@ public final class AnimatedThemeBackground {
                     ThemeHook.SURFACE, ThemeHook.BACKGROUND_HIGHLIGHT}, 0, 2, 0, 0, 2, 2);
         }
         previousConfig=config();
-        view = new LyricsBackgroundView(next, image);
+        view = new LyricsBackgroundView(next, image, true);
         if (artwork == null) image.recycle();
         dimming.setColor(initialDimming(config()));
         view.setForeground(dimming);
@@ -331,13 +333,13 @@ public final class AnimatedThemeBackground {
     }
 
     private void updateDimming() {
-        if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
-        long now = android.os.SystemClock.uptimeMillis();
         var activeConfig = config();
-        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.reducedTransparency() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
+        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.opaqueThemeBackground() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
             dimmingDirty = false;
             return;
         }
+        if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
+        long now = android.os.SystemClock.uptimeMillis();
         if (now - brightnessSampleTime < activeConfig.brightnessInterval()) return;
         try {
             brightnessSampleTime = now;
@@ -628,6 +630,7 @@ public final class AnimatedThemeBackground {
         artworkCanvas.drawBitmap(image, null, artworkBounds, artworkPaint);
         dimmingDirty = true;
         surfacesDirty = true;
+        frostedBackdrop.markDirty();
         if (view != null) view.updateImage(artwork);
     }
 

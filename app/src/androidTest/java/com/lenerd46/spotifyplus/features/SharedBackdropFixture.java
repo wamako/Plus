@@ -1,6 +1,8 @@
 package com.lenerd46.spotifyplus.features;
 
 import android.content.Context;
+import com.lenerd46.spotifyplus.theme.PlayerGlassTint;
+import com.lenerd46.spotifyplus.theme.ThemeContrast;
 import android.graphics.*;
 import android.media.Image;
 import android.media.ImageReader;
@@ -78,7 +80,27 @@ final class SharedBackdropFixture {
         assertFalse(cache.available());
     }
 
+    private static void checkTintPatch(Canvas canvas, PlayerGlassTint colors) {
+        canvas.save();
+        canvas.clipRect(0,0,80,160);
+        canvas.drawColor(0xff121212);
+        Paint paint=new Paint();
+        paint.setColor(Color.WHITE);
+        canvas.drawRect(40,0,80,160,paint);
+        PlayerGlass.draw(canvas,colors,255);
+        canvas.drawColor(colors.fallback().sheenContrastOverlay());
+        canvas.restore();
+    }
+
+    private static int pixel(Image.Plane plane,int x,int y) {
+        int offset=x*plane.getPixelStride()+y*plane.getRowStride();
+        var data=plane.getBuffer();
+        return Color.rgb(data.get(offset)&255,data.get(offset+1)&255,data.get(offset+2)&255);
+    }
+
     private static void checkPixels(SharedGlassBackdrop cache, View player, View nav) {
+        var config=AppearanceProfiles.resolve(Collections.emptyMap(),AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+        var purple=PlayerGlassTint.resolve(config,true,0xff391558,0xff6938a2,0xffb387ff);
         RenderNode output=new RenderNode("Two crops");
         output.setPosition(0,0,400,320);
         RecordingCanvas canvas=output.beginRecording();
@@ -86,10 +108,12 @@ final class SharedBackdropFixture {
             canvas.save();
             canvas.clipRect(0,0,400,160);
             assertTrue(cache.draw(canvas,player));
+            checkTintPatch(canvas,purple);
             canvas.restore();
             canvas.translate(0,160);
             canvas.clipRect(0,0,400,160);
             assertTrue(cache.draw(canvas,nav));
+            checkTintPatch(canvas,purple);
         } finally {
             output.endRecording();
         }
@@ -102,6 +126,13 @@ final class SharedBackdropFixture {
                 try (Image image=reader.acquireLatestImage()) {
                     assertNotNull(image);
                     Image.Plane plane=image.getPlanes()[0];
+                    for (int y : new int[]{80,240}) {
+                        int dark=pixel(plane,20,y), bright=pixel(plane,60,y);
+                        assertTrue(Color.blue(dark)>Color.green(dark));
+                        assertTrue(Color.blue(bright)>Color.green(bright));
+                        assertTrue(ThemeContrast.luminance(bright)>ThemeContrast.luminance(dark)+.08);
+                        assertTrue(ThemeContrast.ratio(Color.WHITE,bright)>=4.5);
+                    }
                     int x=200*plane.getPixelStride(), row=plane.getRowStride();
                     assertTrue((plane.getBuffer().get(x+80*row)&255)>200);
                     assertTrue((plane.getBuffer().get(x+240*row+2)&255)>200);

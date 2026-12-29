@@ -1,0 +1,72 @@
+package com.lenerd46.spotifyplus.theme;
+
+import com.lenerd46.spotifyplus.features.AppearanceProfiles;
+import java.util.Map;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class PlayerGlassTintTest {
+    private static AppearanceProfiles.ResolvedAppearanceConfig config(Map<String,Object> prefs) {
+        var current = new java.util.HashMap<>(prefs);
+        current.put("schema_version",1);
+        return AppearanceProfiles.resolve(current, AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+    }
+
+    private static int composite(PlayerGlassTint colors, int backdrop) {
+        int tinted = ThemeContrast.over(colors.tint(), backdrop);
+        int darker = ThemeContrast.over(colors.darken(), tinted);
+        int result = 0xff000000;
+        for (int shift = 0; shift < 24; shift += 8) {
+            result |= Math.min((tinted >> shift) & 255, (darker >> shift) & 255) << shift;
+        }
+        return result;
+    }
+
+    @Test public void autoThemePreservesTintAndContrastAcrossArtworkAndStyles() {
+        for (int seed : new int[]{0xff8434ed,0xff13a594,0xffffbd00,0xffe62021,0xff000000,0xffffffff}) {
+            for (var style : ThemePaletteGenerator.Style.values()) {
+                var palette = ThemePaletteGenerator.generate(seed,style);
+                for (String preset : new String[]{"balanced","quality"}) {
+                    for (String contrast : new String[]{"normal","high"}) {
+                        var config = config(Map.of("preset",preset,"contrast_mode",contrast));
+                        assertEquals(preset,config.preset().name().toLowerCase(java.util.Locale.ROOT));
+                        var colors = PlayerGlassTint.resolve(config,true,palette.get("surface"),
+                                palette.get("surfaceHighlight"),palette.get("accent"));
+                        assertEquals(config.scrimAlpha(),colors.tint() >>> 24);
+                        assertEquals(colors.fallback().baseColor(),colors.tint() | 0xff000000);
+                        double minimum = config.highContrast() ? 7 : 4.5;
+                        for (int bg : new int[]{0xff000000,0xffffffff,0xff00ff00,0xfffc00fe,seed}) {
+                            for (int sheen : colors.fallback().sheenColors()) {
+                                int pixel = ThemeContrast.over(sheen,composite(colors,bg));
+                                assertTrue(ThemeContrast.ratio(0xffffffff,pixel)>=minimum);
+                            }
+                            assertTrue(ThemeContrast.ratio(0xffffffff,colors.fallback().compositedOver(bg))>=minimum);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test public void darkDetailShowsThroughAndManualThemeChangesTheColor() {
+        var config = config(Map.of("preset","balanced"));
+        var purple = PlayerGlassTint.resolve(config,true,0xff391558,0xff6938a2,0xffb387ff);
+        var green = PlayerGlassTint.resolve(config,true,0xff153c28,0xff387142,0xff73ff92);
+        assertTrue((purple.tint() >>> 24)<purple.fallback().scrimAlpha());
+        assertEquals(ThemeContrast.over(purple.tint(),0xff121212),composite(purple,0xff121212));
+        assertNotEquals(composite(purple,0xff121212),composite(green,0xff121212));
+        assertNotEquals(composite(purple,0xffcccccc),composite(purple,0xffffffff));
+    }
+
+    @Test public void respectsOpacityAndAccessibilityOverrides() {
+        var opaque = config(Map.of("reduced_transparency_mode","on"));
+        assertEquals(255,PlayerGlassTint.resolve(opaque,true,0xff391558,0xff6938a2,0xffb387ff).tint() >>> 24);
+        var performance = config(Map.of("preset","performance"));
+        assertTrue((PlayerGlassTint.resolve(performance,true,0xff391558,0xff6938a2,0xffb387ff).tint() >>> 24)>=216);
+        var manual = config(Map.of("override_scrim_opacity",220,"amoled_enabled",true));
+        var colors = PlayerGlassTint.resolve(manual,false,0,0,0);
+        assertEquals(220,colors.tint() >>> 24);
+        assertEquals(manual.flatGlassBase(),colors.tint() | 0xff000000);
+        assertEquals(0,colors.fallback().sheenContrastOverlay());
+    }
+}

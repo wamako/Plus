@@ -2,11 +2,36 @@ package com.lenerd46.spotifyplus.api2;
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
 import java.util.Set;
 
 import static org.junit.Assert.*;
 
 public class StorageBackupHelperTest {
+    @Test public void fullListeningHistorySurvivesBackupFileRoundTrip() throws Exception {
+        String row = "{\"title\":\"Café 🎧\",\"metadata\":\"" + "x".repeat(400) + "\"}";
+        String history = "{\"events\":[" + (row + ",").repeat(24_999) + row + "]}";
+        String json = """
+                {"format":"spotifyplus-backup-v1","sharedPrefs":{"com.wamako.listeningstats":{
+                  "listening-history-v1":{"t":"s","v":"%s"}
+                }}}
+                """.formatted(history.replace("\"", "\\\""));
+        byte[] bytes = StorageBackupHelper.encodeBackupFile(json);
+        assertTrue(bytes.length > 8 * 1024 * 1024);
+        assertEquals(json, StorageBackupHelper.readBackupFile(new ByteArrayInputStream(bytes)));
+    }
+
+    @Test public void fileLimitIsInclusiveAndMeasuredInUtf8Bytes() throws Exception {
+        int limit = StorageBackupHelper.MAX_BACKUP_BYTES;
+        String exact = "é".repeat(limit / 2);
+        byte[] bytes = StorageBackupHelper.encodeBackupFile(exact);
+        assertEquals(limit, bytes.length);
+        assertEquals(exact, StorageBackupHelper.readBackupFile(new ByteArrayInputStream(bytes)));
+        assertThrows(IllegalArgumentException.class, () -> StorageBackupHelper.encodeBackupFile(exact + "x"));
+        assertThrows(IllegalArgumentException.class, () ->
+                StorageBackupHelper.readBackupFile(new ByteArrayInputStream(new byte[limit + 1])));
+    }
+
     @Test public void externalAuthenticationIsLocalOnly() {
         String store = "SpotifyPlusExternalLyricsAuth";
         assertFalse(StorageBackupHelper.isAllowedBackupPrefName(store, Set.of(store)));

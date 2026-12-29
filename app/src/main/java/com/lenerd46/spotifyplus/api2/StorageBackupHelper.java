@@ -50,7 +50,9 @@ public final class StorageBackupHelper {
     public static final int REQUEST_BACKUP_RESTORE_FILE = 0x5350424B;
 
     private static final String TAG = "SpotifyPlus:Backup";
-    private static final int MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+    // A 25,000-session history alone can exceed 10 MiB before JSON escaping.
+    private static final int MAX_BACKUP_MIB = 32;
+    static final int MAX_BACKUP_BYTES = MAX_BACKUP_MIB * 1024 * 1024;
 
     private static int resultSequence = 0;
     private static String lastResultJson = "{\"sequence\":0,\"ok\":true,\"action\":\"idle\",\"message\":\"Ready\"}";
@@ -85,7 +87,9 @@ public final class StorageBackupHelper {
             return false;
         }
         // Local lyric copies and external provider auth tokens stay outside exports.
-        if ("SpotifyPlusImportedLyrics".equals(name) || "SpotifyPlusExternalLyricsAuth".equals(name)) return false;
+        if ("SpotifyPlusImportedLyrics".equals(name)
+                || "SpotifyPlusExternalLyricsAuth".equals(name)
+                || "SpotifyPlusServiceAuth".equals(name)) return false;
         if ("SpotifyPlus".equals(name)
                 || "SpotifyPlusGlass".equals(name)
                 || "SpotifyPlusLayout".equals(name)
@@ -322,7 +326,7 @@ public final class StorageBackupHelper {
             String jsonText;
             try (InputStream in = resolver.openInputStream(uri)) {
                 if (in == null) throw new IllegalStateException("Could not open selected file.");
-                jsonText = readBoundedUtf8(in, MAX_IMPORT_BYTES);
+                jsonText = readBackupFile(in);
             }
             previewBackupJson(context, jsonText, "file", safeFileName(uri));
             recordResult(true, "preview-file", "Backup passed validation. Review the preview before restoring.", null);
@@ -552,7 +556,7 @@ public final class StorageBackupHelper {
 
     private static void saveBackupToDownloads(Context context) throws Exception {
         JSONObject backup = buildBackupObject(context);
-        byte[] bytes = backup.toString(2).getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = encodeBackupFile(backup.toString(2));
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         String fileName = "spotifyplus-backup-" + stamp + ".json";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -674,14 +678,27 @@ public final class StorageBackupHelper {
         recordResult(true, "pick-file-launched", "Opened Android file picker for backup JSON.", null);
     }
 
-    private static String readBoundedUtf8(InputStream in, int maxBytes) throws Exception {
+    private static void checkBackupSize(int bytes) {
+        if (bytes > MAX_BACKUP_BYTES) {
+            throw new IllegalArgumentException("Backup exceeds the " + MAX_BACKUP_MIB + " MiB file limit.");
+        }
+    }
+
+    static byte[] encodeBackupFile(String json) {
+        // Check before creating a Downloads entry so every saved file fits the restore limit.
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        checkBackupSize(bytes.length);
+        return bytes;
+    }
+
+    static String readBackupFile(InputStream in) throws java.io.IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int total = 0;
         int n;
         while ((n = in.read(buf)) != -1) {
             total += n;
-            if (total > maxBytes) throw new IllegalArgumentException("Selected file exceeds 8 MiB limit.");
+            checkBackupSize(total);
             out.write(buf, 0, n);
         }
         return out.toString(StandardCharsets.UTF_8);

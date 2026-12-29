@@ -3,7 +3,23 @@ import { View } from "spotifyplus/react";
 import { SpotifyPlus as S } from "spotifyplus";
 import { DataClient } from "../../shared/data.mjs";
 import { normalizeTrack, csv } from "../../shared/model.mjs";
-import { ListeningTracker, aggregate, playsCsv } from "../../shared/stats.mjs";
+import { ListeningTracker, SESSION_LIMIT_LABEL, aggregate, playsCsv } from "../../shared/stats.mjs";
+import {
+  AUDIO_FEATURES_CACHE_KEY,
+  buildLocalRecap,
+  exportRecapJson,
+  exportRecapCsv,
+  deleteLocalHistory,
+} from "../../shared/stats-recap.mjs";
+import {
+  ListenBrainzSync,
+  previewListenBrainzImport,
+  mergeImportedListens,
+} from "../../shared/service-sync.mjs";
+import {
+  RECCOBEATS_DISCLOSURE,
+  fetchAudioFeaturesBatch,
+} from "../../shared/audio-features.mjs";
 import { RatingsStore, StatsBridge } from "../../shared/suite-store.mjs";
 import { LOCAL_COLLECTION_LABELS, projectDiscoveryView } from "../../shared/local-discovery.mjs";
 import { Cache } from "../../shared/net.mjs";
@@ -32,6 +48,7 @@ const ratingsStore = new RatingsStore(S.Platform.Storage);
 const statsBridge = new StatsBridge(S.Platform.Storage);
 const watchlistStore = new WatchlistStore(S.Platform.Storage);
 const freshReleasesCache = new Cache(S.Platform.Storage, "release-watchlist-cache-v1", 2);
+const lbSync = new ListenBrainzSync({ storage: S.Platform.Storage });
 const tracker = new ListeningTracker(
   S.Platform.Storage.get("listening-history-v1") || {},
 );
@@ -47,6 +64,12 @@ try {
 function save() {
   S.Platform.Storage.set("listening-history-v1", tracker.snapshot());
   statsBridge.syncFromEvents(tracker.data.events);
+  try {
+    lbSync.enqueueQualifiedEvents(tracker.data.events);
+    void lbSync.maybeAutoFlush().catch(() => {});
+  } catch {
+    // Best-effort local enqueue and opt-in auto-flush.
+  }
   lastSave = Date.now();
 }
 function poll() {
@@ -113,6 +136,45 @@ function App() {
   const [freshReleases, setFreshReleases] = useState<any[] | null>(null);
   const [freshMeta, setFreshMeta] = useState<{ fromCache: boolean; fetchedAt: number } | null>(null);
   const watchlistTask = useTask();
+  const [recapWindow, setRecapWindow] = useState("month");
+  const [confirmDeleteHistory, setConfirmDeleteHistory] = useState(false);
+  const [recapStatus, setRecapStatus] = useState("");
+  const recapEnrichTask = useTask();
+  const [lbTick, setLbTick] = useState(0);
+  const [tokenInput, setTokenInput] = useState("");
+  const tokenDraftRef = useRef("");
+  const [showQueueInspector, setShowQueueInspector] = useState(false);
+  const [importInput, setImportInput] = useState("");
+  const importDraftRef = useRef("");
+  const [importPreview, setImportPreview] = useState<any | null>(null);
+  const lbTask = useTask();
+  const recap = useMemo(() => {
+    let cachedAudioFeatures: any = null;
+    try {
+      cachedAudioFeatures = S.Platform.Storage.get(AUDIO_FEATURES_CACHE_KEY);
+    } catch {
+      cachedAudioFeatures = null;
+    }
+    return buildLocalRecap(tracker.data.events, {
+      window: recapWindow,
+      nowMs: Date.now(),
+      audioFeatures: cachedAudioFeatures,
+      topLimit: 5,
+    });
+  }, [recapWindow, tick, active]);
+  const lbState = useMemo(() => lbSync.getQueueState(), [lbTick, tick, active]);
+  function exportRecap(asJson: boolean) {
+    try {
+      const text = asJson ? exportRecapJson(recap) : exportRecapCsv(recap);
+      if (text.length > 1000000) {
+        throw new Error("Recap export exceeds the safe clipboard limit.");
+      }
+      S.Platform.Clipboard.writeText(text);
+      setRecapStatus(asJson ? "Recap JSON copied to clipboard." : "Recap CSV copied to clipboard.");
+    } catch (e) {
+      setRecapStatus(e instanceof Error ? e.message : "Recap export failed.");
+    }
+  }
   const watchedArtists = useMemo(() => watchlistStore.list(), [watchTick, tick]);
   const matchedReleases = useMemo(
     () => (freshReleases ? matchWatchlistReleases(watchedArtists, freshReleases) : []),
@@ -247,8 +309,7 @@ function App() {
             {stats.plays} qualifying plays · {minutes(stats.listenedMs)}
           </Label>
           <Label muted>
-            {stats.events} sessions in this view. Retains at most 10,000
-            sessions. Artist totals use the primary artist label exposed by the
+            {stats.events} sessions in this view. Retains at most {SESSION_LIMIT_LABEL} sessions. Artist totals use the primary artist label exposed by the
             host.
           </Label>
           <Label large>Daily listening · last 31 active days in range</Label>
@@ -433,6 +494,432 @@ function App() {
         Exports use the Android clipboard. Local exports contain all retained
         sessions; remote exports contain the displayed top 50.
       </Label>
+      <Label large>Recaps &amp; Taste Summary</Label>
+      <Label muted>
+        Private on-device recap built from your retained local listening history
+        and optional cached audio features. No network requests are made.
+      </Label>
+      <Choices
+        value={recapWindow}
+        onChange={(v) => {
+          setRecapWindow(v);
+          setRecapStatus("");
+        }}
+        items={[
+          ["week", "7 days"],
+          ["month", "30 days"],
+          ["year", "1 year"],
+          ["all", "All time"],
+        ]}
+      />
+      <View
+        style={{
+          padding: 12,
+          marginBottom: 8,
+          backgroundColor: palette.card,
+          borderRadius: 10,
+        }}
+      >
+        <Label large>
+          {recap.totalPlays} plays · {minutes(recap.totalListenedMs)}
+        </Label>
+        <Label muted>
+          {recap.uniqueTracks} unique tracks · {recap.uniqueArtists} unique artists ·{" "}
+          {recap.activeDays} active days
+        </Label>
+        <Label muted>
+          Streak: {recap.streaks.currentDays}d current · {recap.streaks.longestDays}d longest
+          {recap.peakHour != null
+            ? ` · Peak hour: ${String(recap.peakHour.hour).padStart(2, "0")}:00`
+            : ""}
+        </Label>
+        {recap.tasteSummary ? (
+          <Label muted>
+            Taste summary ({recap.tasteSummary.moodLabel}):
+            {recap.tasteSummary.avgBpm != null ? ` ${recap.tasteSummary.avgBpm} BPM` : ""}
+            {recap.tasteSummary.avgEnergy != null
+              ? ` · Energy ${Math.round(recap.tasteSummary.avgEnergy * 100)}%`
+              : ""}
+            {recap.tasteSummary.avgValence != null
+              ? ` · Valence ${Math.round(recap.tasteSummary.avgValence * 100)}%`
+              : ""}
+            {` (${recap.tasteSummary.matchedTracks} ${recap.tasteSummary.matchedTracks === 1 ? "track" : "tracks"})`}
+          </Label>
+        ) : null}
+        {recap.topTracks.length ? (
+          <Label muted>
+            Top track: {recap.topTracks[0].title} — {recap.topTracks[0].artist} ({recap.topTracks[0].plays} plays)
+          </Label>
+        ) : null}
+        {recap.topArtists.length ? (
+          <Label muted>
+            Top artist: {recap.topArtists[0].artist} ({recap.topArtists[0].plays} plays)
+          </Label>
+        ) : null}
+        {recap.rediscoveries.length ? (
+          <Label muted>
+            Rediscovery: {recap.rediscoveries[0].title} — {recap.rediscoveries[0].artist} (back after{" "}
+            {recap.rediscoveries[0].gapDays}d)
+          </Label>
+        ) : null}
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Enrich Recap Tracks (ReccoBeats)"
+          disabled={recapEnrichTask.busy || recap.totalPlays === 0}
+          onPress={() => {
+            setRecapStatus("");
+            const recapTracks = tracker.data.events
+              .filter((e: any) => e?.play && /^spotify:track:/.test(String(e?.uri || "")))
+              .map((e: any) => ({ uri: e.uri }));
+            recapEnrichTask.run(
+              (job, progress) =>
+                fetchAudioFeaturesBatch(recapTracks, {
+                  request: client.request,
+                  storage: S.Platform.Storage,
+                  job,
+                  progress,
+                  maxUncached: 200,
+                }),
+              (res) => {
+                setTick((n) => n + 1);
+                const remNote = res.remainingUncached > 0 ? ` · ${res.remainingUncached} uncached remaining` : "";
+                if (res.cancelled) {
+                  setRecapStatus(`Cancelled. Saved ${res.fetchedCount} track(s) permanently${remNote}.`);
+                } else if (res.rateLimited) {
+                  const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+                  setRecapStatus(`ReccoBeats rate limit (retry in ${waitSec}s). Saved ${res.fetchedCount} new, ${res.cachedCount} cached${remNote}.`);
+                } else {
+                  setRecapStatus(`Saved audio features: ${res.fetchedCount} new, ${res.cachedCount} cached${remNote}.`);
+                }
+              },
+              { deliverCancelled: true },
+            );
+          }}
+        />
+        <Button title="Export Recap JSON" onPress={() => exportRecap(true)} />
+        <Button title="Export Recap CSV" onPress={() => exportRecap(false)} />
+        {!confirmDeleteHistory ? (
+          <Button
+            title="Delete Local History"
+            onPress={() => {
+              setConfirmDeleteHistory(true);
+              setRecapStatus("Confirm below to permanently delete local listening history and recap data.");
+            }}
+          />
+        ) : (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Button
+              title="Confirm Delete History"
+              onPress={() => {
+                try {
+                  const res = deleteLocalHistory(S.Platform.Storage, {
+                    confirmed: true,
+                    tracker,
+                    statsBridge,
+                  });
+                  setConfirmDeleteHistory(false);
+                  setImportPreview(null);
+                  setTick((n) => n + 1);
+                  setRecapStatus(`Deleted ${res.deletedEvents} local listening session(s).`);
+                } catch (e) {
+                  setRecapStatus(e instanceof Error ? e.message : "Could not delete local history.");
+                }
+              }}
+            />
+            <Button
+              title="Cancel"
+              onPress={() => {
+                setConfirmDeleteHistory(false);
+                setRecapStatus("Deletion cancelled.");
+              }}
+            />
+          </View>
+        )}
+      </View>
+      <Status task={recapEnrichTask} />
+      {recapStatus ? <Label muted>{recapStatus}</Label> : null}
+      <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
+      <Label large>ListenBrainz (Opt-in)</Label>
+      <Label muted>
+        External-request disclosure: Disabled by default. When enabled and you
+        press Flush Now (or enable Auto-flush below), qualified Spotify tracks
+        (title, artist, album, timestamp, duration, and Spotify track ID) are
+        sent to https://api.listenbrainz.org/1/submit-listens using your
+        encrypted user token. Spotify credentials are never sent. Zero automatic
+        network calls occur when disabled or unconfigured.
+      </Label>
+      <Toggle
+        label="Enable ListenBrainz scrobbling (opt-in)"
+        value={lbState.enabled}
+        onChange={(value) => {
+          lbSync.setEnabled(value, { existingEvents: value ? tracker.data.events : null });
+          setLbTick((n) => n + 1);
+          lbTask.setStatus(
+            value
+              ? "ListenBrainz scrobbling enabled for new plays. Press Flush Now (or Queue Existing Local History) to submit."
+              : "ListenBrainz scrobbling disabled.",
+          );
+        }}
+      />
+      <Toggle
+        label="Auto-flush queued listens (opt-in)"
+        value={lbState.autoFlush}
+        onChange={(value) => {
+          lbSync.setAutoFlush(value);
+          setLbTick((n) => n + 1);
+          lbTask.setStatus(
+            value
+              ? "Auto-flush enabled. New qualified plays will submit automatically while ListenBrainz is enabled and configured."
+              : "Auto-flush disabled. Use Flush Now to submit manually.",
+          );
+        }}
+      />
+      <Label muted>
+        Token status: {lbState.hasToken ? "Configured" : "Not set"}
+        {!lbState.available ? " (native bridge unavailable)" : ""}
+      </Label>
+      <Field
+        label="ListenBrainz User Token"
+        secret
+        value={tokenInput}
+        onChange={(text) => {
+          if (typeof text !== "string") return;
+          tokenDraftRef.current = text;
+          setTokenInput(text);
+        }}
+      />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Save Token"
+          onPress={() => {
+            const draft = tokenDraftRef.current;
+            tokenDraftRef.current = "";
+            setTokenInput("");
+            const res = lbSync.saveToken(draft);
+            setLbTick((n) => n + 1);
+            lbTask.setStatus(
+              res.ok
+                ? "ListenBrainz token saved securely."
+                : res.error || "Could not save ListenBrainz token.",
+            );
+          }}
+        />
+        <Button
+          title="Clear Token"
+          onPress={() => {
+            tokenDraftRef.current = "";
+            setTokenInput("");
+            lbSync.clearToken();
+            setLbTick((n) => n + 1);
+            lbTask.setStatus("ListenBrainz token cleared.");
+          }}
+        />
+      </View>
+      <Label muted>
+        Queue: {lbState.counts.pending} pending · {lbState.counts.sent} sent ·{" "}
+        {lbState.counts.failed} failed · {lbState.counts.unknown} unknown
+        {lbState.counts.dropped > 0 ? ` · ${lbState.counts.dropped} dropped (500 max)` : ""}
+      </Label>
+      {lbState.authHalted ? (
+        <Label muted>
+          Retries halted: {lbState.authHaltedReason || "Token rejected (401/403). Save a new token to resume."}
+        </Label>
+      ) : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Flush Now"
+          disabled={lbTask.busy || !lbState.enabled || !lbState.hasToken || lbState.authHalted}
+          onPress={() =>
+            lbTask.run(
+              async (job, progress) => {
+                lbSync.enqueueQualifiedEvents(tracker.data.events);
+                return lbSync.flushListens(job, progress);
+              },
+              (res) => {
+                setLbTick((n) => n + 1);
+                const partialPrefix = res.sent > 0 ? `Flushed ${res.sent} listen(s); ` : "";
+                if (res.ok) {
+                  lbTask.setStatus(
+                    res.sent > 0
+                      ? `Flushed ${res.sent} listen(s) to ListenBrainz.`
+                      : "No pending listens to flush.",
+                  );
+                } else if (res.reason === "unauthorized") {
+                  lbTask.setStatus(`${partialPrefix}ListenBrainz rejected the token (401/403). Retries halted until token is updated.`);
+                } else if (res.reason === "rate_limited" || res.reason === "cooldown") {
+                  lbTask.setStatus(
+                    `${partialPrefix}Rate limited. Retry available in ${Math.max(1, Math.ceil((res.retryAfterMs || 0) / 1000))}s.`,
+                  );
+                } else if (res.reason === "unknown") {
+                  lbTask.setStatus(`${partialPrefix}Submission timed out. Affected listens were marked unknown and will not auto-retry.`);
+                } else if (res.reason === "bad_request") {
+                  lbTask.setStatus(`${partialPrefix}ListenBrainz rejected ${res.failed || 0} listen(s) (HTTP 400; marked failed).`);
+                } else {
+                  lbTask.setStatus(`${partialPrefix}Flush paused (${res.reason || "error"}).`);
+                }
+              },
+            )
+          }
+        />
+        <Button
+          title="Queue Existing Local History"
+          disabled={lbTask.busy || !lbState.enabled}
+          onPress={() => {
+            const res = lbSync.queueExistingLocalHistory(tracker.data.events);
+            setLbTick((n) => n + 1);
+            if (res.enqueued > 0) {
+              const dropNote = res.dropped > 0 ? ` (${res.dropped} oldest dropped at 500-listen queue cap)` : "";
+              lbTask.setStatus(
+                `Queued ${res.enqueued} existing local play(s)${dropNote}. Press Flush Now to send to ListenBrainz.`,
+              );
+            } else {
+              lbTask.setStatus("No additional qualified local plays to queue.");
+            }
+          }}
+        />
+        <Button
+          title={showQueueInspector ? "Hide Queue" : "Inspect Queue"}
+          onPress={() => setShowQueueInspector((v) => !v)}
+        />
+        <Button
+          title="Export Queue JSON"
+          onPress={() => {
+            try {
+              const json = lbSync.exportQueueJson();
+              if (json.length > 1000000) throw new Error("Queue export exceeds clipboard limit.");
+              S.Platform.Clipboard.writeText(json);
+              lbTask.setStatus("Redacted ListenBrainz queue JSON copied to clipboard.");
+            } catch (e) {
+              lbTask.setStatus(e instanceof Error ? e.message : "Could not export queue.");
+            }
+          }}
+        />
+        <Button
+          title="Clear Queue"
+          onPress={() => {
+            lbSync.clearQueue();
+            setLbTick((n) => n + 1);
+            lbTask.setStatus("ListenBrainz queue cleared.");
+          }}
+        />
+        <Button
+          title="Opt Out & Delete Sync Data"
+          onPress={() => {
+            tokenDraftRef.current = "";
+            setTokenInput("");
+            lbSync.optOutAndDelete();
+            setShowQueueInspector(false);
+            setLbTick((n) => n + 1);
+            lbTask.setStatus("Opted out of ListenBrainz; token and local sync queue deleted.");
+          }}
+        />
+      </View>
+      <Status task={lbTask} />
+      {showQueueInspector ? (
+        <View
+          style={{
+            padding: 10,
+            marginBottom: 8,
+            backgroundColor: palette.card,
+            borderRadius: 10,
+          }}
+        >
+          <Label muted>Queue items ({lbState.items.length}, newest 20 shown):</Label>
+          {lbState.items.length ? (
+            lbState.items.slice(-20).reverse().map((item: any, i: number) => (
+              <Label key={`${item.eventId}:${i}`} muted>
+                [{item.status}] {item.title} — {item.artist}
+                {item.httpStatus ? ` (HTTP ${item.httpStatus})` : ""}
+              </Label>
+            ))
+          ) : (
+            <Label muted>Queue is empty.</Label>
+          )}
+        </View>
+      ) : null}
+      <Label muted>
+        Import History Preview (Dedup): Paste a ListenBrainz JSON export (&lt;= 2 MB).
+        Matches within ±120s and identical normalized title/artist are deduplicated;
+        imported rows are tagged listenbrainz-import and will not be re-scrobbled.
+      </Label>
+      <Field
+        label="ListenBrainz JSON export"
+        value={importInput}
+        onChange={(text) => {
+          if (typeof text !== "string") return;
+          importDraftRef.current = text;
+          setImportInput(text);
+        }}
+      />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+        <Button
+          title="Preview Import"
+          onPress={() => {
+            try {
+              const preview = previewListenBrainzImport(importDraftRef.current, tracker.data.events);
+              setImportPreview(preview);
+              lbTask.setStatus(
+                `Preview ready: ${preview.toImportCount} new, ${preview.duplicateCount} duplicate(s), ${preview.invalidCount} skipped.`,
+              );
+            } catch (e) {
+              setImportPreview(null);
+              lbTask.setStatus(e instanceof Error ? e.message : "Could not parse ListenBrainz import.");
+            }
+          }}
+        />
+        {importPreview ? (
+          <Button
+            title={`Confirm Import (${importPreview.toImportCount})`}
+            onPress={() => {
+              try {
+                const merged = mergeImportedListens(tracker.data.events, importPreview.rowsToImport);
+                (tracker.data as any).events = merged.events;
+                S.Platform.Storage.set("listening-history-v1", tracker.snapshot());
+                statsBridge.syncFromEvents(tracker.data.events);
+                importDraftRef.current = "";
+                setImportInput("");
+                setImportPreview(null);
+                setTick((n) => n + 1);
+                lbTask.setStatus(`Imported ${merged.added} ListenBrainz listen(s) into local history.`);
+              } catch (e) {
+                lbTask.setStatus(e instanceof Error ? e.message : "Import failed.");
+              }
+            }}
+          />
+        ) : null}
+        {importPreview ? (
+          <Button
+            title="Cancel Import"
+            onPress={() => {
+              importDraftRef.current = "";
+              setImportInput("");
+              setImportPreview(null);
+              lbTask.setStatus("Import preview cancelled.");
+            }}
+          />
+        ) : null}
+      </View>
+      {importPreview ? (
+        <View
+          style={{
+            padding: 10,
+            marginBottom: 8,
+            backgroundColor: palette.card,
+            borderRadius: 10,
+          }}
+        >
+          <Label muted>
+            Parsed {importPreview.totalParsed} · New {importPreview.toImportCount} · Duplicates{" "}
+            {importPreview.duplicateCount} · Invalid {importPreview.invalidCount}
+          </Label>
+          {importPreview.sample.slice(0, 5).map((row: any, i: number) => (
+            <Label key={`${row.id}:${i}`} muted>
+              + {row.title} — {row.artist}
+            </Label>
+          ))}
+        </View>
+      ) : null}
       <Label large>Release Watchlist</Label>
       <Label muted>
         Queries ListenBrainz (api.listenbrainz.org) only when you press Refresh

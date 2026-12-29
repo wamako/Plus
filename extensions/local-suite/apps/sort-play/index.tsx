@@ -15,6 +15,7 @@ import {
   AudioFeaturesCache,
   RECCOBEATS_DISCLOSURE,
   audioFeatureValue,
+  countAudioFeatureCoverage,
   extractSpotifyTrackId,
   fetchAudioFeaturesBatch,
   formatAudioFeatureSummary,
@@ -97,6 +98,36 @@ function App() {
     () => (showDupes && dedupe ? findDuplicates(hydratedTracks, dedupe) : []),
     [hydratedTracks, showDupes, dedupe],
   );
+  const audioCoverage = useMemo(
+    () => (hydratedTracks.length ? countAudioFeatureCoverage(hydratedTracks, S.Platform.Storage) : null),
+    [hydratedTracks, audioFeatureTick],
+  );
+  function runAudioEnrich(maxUncached: number) {
+    setAudioStatus("");
+    audioTask.run(
+      (job, progress) =>
+        fetchAudioFeaturesBatch(hydratedTracks, {
+          request: client.request,
+          storage: S.Platform.Storage,
+          job,
+          progress,
+          maxUncached,
+        }),
+      (res) => {
+        setAudioFeatureTick((n) => n + 1);
+        const remNote = res.remainingUncached > 0 ? ` · ${res.remainingUncached} uncached remaining` : "";
+        if (res.cancelled) {
+          setAudioStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s) permanently${remNote}.`);
+        } else if (res.rateLimited) {
+          const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+          setAudioStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Saved ${res.fetchedCount} new, ${res.cachedCount} already cached${remNote}.`);
+        } else {
+          setAudioStatus(`ReccoBeats saved: ${res.fetchedCount} new, ${res.cachedCount} already cached, ${res.missingCount + res.cachedMissCount} unavailable (${res.chunksRequested} batch request(s))${remNote}.`);
+        }
+      },
+      { deliverCancelled: true },
+    );
+  }
   const tracks = shuffled || preview;
   function change(fn: () => void) {
     setShuffled(null);
@@ -191,34 +222,24 @@ function App() {
               ["valence", "Valence (ReccoBeats)"],
             ]}
           />
-          <Button
-            title="Load BPM / Key / Energy (ReccoBeats)"
-            disabled={task.busy || audioTask.busy || !hydratedTracks.length}
-            onPress={() => {
-              setAudioStatus("");
-              audioTask.run(
-                (job, progress) =>
-                  fetchAudioFeaturesBatch(hydratedTracks, {
-                    request: client.request,
-                    storage: S.Platform.Storage,
-                    job,
-                    progress,
-                  }),
-                (res) => {
-                  setAudioFeatureTick((n) => n + 1);
-                  if (res.cancelled) {
-                    setAudioStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s).`);
-                  } else if (res.rateLimited) {
-                    const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
-                    setAudioStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Fetched ${res.fetchedCount}, cached ${res.cachedCount}.`);
-                  } else {
-                    setAudioStatus(`ReccoBeats: ${res.fetchedCount} fetched, ${res.cachedCount} cached, ${res.missingCount + res.cachedMissCount} missing (${res.chunksRequested} request(s)).`);
-                  }
-                },
-                { deliverCancelled: true },
-              );
-            }}
-          />
+          {audioCoverage ? (
+            <Label muted>
+              Saved audio features: {audioCoverage.cached}/{audioCoverage.total} tracks
+              {audioCoverage.uncached > 0 ? ` · ${audioCoverage.uncached} uncached` : " · All checked"}
+            </Label>
+          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+            <Button
+              title="Enrich Next 400 Uncached (ReccoBeats)"
+              disabled={task.busy || audioTask.busy || !hydratedTracks.length || audioCoverage?.uncached === 0}
+              onPress={() => runAudioEnrich(400)}
+            />
+            <Button
+              title="Enrich All Missing (ReccoBeats)"
+              disabled={task.busy || audioTask.busy || !hydratedTracks.length || audioCoverage?.uncached === 0}
+              onPress={() => runAudioEnrich(Infinity)}
+            />
+          </View>
           <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
           <Status task={audioTask} />
           {audioStatus ? <Label muted>{audioStatus}</Label> : null}

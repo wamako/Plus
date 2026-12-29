@@ -12,6 +12,8 @@ import {
   areCamelotCompatible,
   audioFeatureValue,
   bpmCompatibilityDetail,
+  chainHarmonicTracks,
+  countAudioFeatureCoverage,
   extractSpotifyTrackId,
   fetchAudioFeaturesBatch,
   formatAudioFeatureSummary,
@@ -259,7 +261,7 @@ test("fetchAudioFeaturesBatch chunks at <=40, dedupes IDs, parses href/array/sin
     };
   };
 
-  const first = await fetchAudioFeaturesBatch(tracks, { request, storage, clock });
+  const first = await fetchAudioFeaturesBatch(tracks, { request, storage, clock, concurrency: 1 });
   assert.deepEqual(calls.map((c) => c.length), [40, 40, 5]);
   assert.equal(first.chunksRequested, 3);
   assert.equal(first.fetchedCount, 84);
@@ -271,9 +273,9 @@ test("fetchAudioFeaturesBatch chunks at <=40, dedupes IDs, parses href/array/sin
   assert.equal(first.features[makeTrackId(40)], undefined);
   assert.equal(first.features[makeTrackId(41)].camelot, "8B");
   assert.equal(first.features[makeTrackId(85)].camelot, "1A");
-  assert.equal(storage.writes.length, 1);
-  assert.equal(storage.writes[0].key, AUDIO_FEATURES_CACHE_KEY);
-  assert.equal(storage.writes[0].count, 85);
+  assert.equal(storage.writes.length, 3); // Checkpointed after every completed wave
+  assert.equal(storage.writes[2].key, AUDIO_FEATURES_CACHE_KEY);
+  assert.equal(storage.writes[2].count, 85);
 
   // Re-querying immediately uses cache (hits + miss) with zero network requests.
   const second = await fetchAudioFeaturesBatch(tracks, { request, storage, clock });
@@ -283,7 +285,7 @@ test("fetchAudioFeaturesBatch chunks at <=40, dedupes IDs, parses href/array/sin
   assert.equal(second.cachedMissCount, 1);
   assert.equal(second.fetchedCount, 0);
 
-  // Advance past 24h miss TTL (< 14d hit TTL): only the single missing ID is re-fetched.
+  // Advance past 24h miss TTL: only the single missing ID is re-fetched; hits remain permanently saved.
   now += AUDIO_FEATURES_MISS_TTL_MS + 1000;
   let singleCallCount = 0;
   const third = await fetchAudioFeaturesBatch(tracks, {
@@ -301,18 +303,30 @@ test("fetchAudioFeaturesBatch chunks at <=40, dedupes IDs, parses href/array/sin
   assert.equal(third.cachedCount, 84);
   assert.equal(third.features[makeTrackId(40)].tempo, 118);
 
-  // Advance past 14d hit TTL: hits expire too.
-  now += AUDIO_FEATURES_HIT_TTL_MS + 1000;
-  const freshCache = new AudioFeaturesCache(storage, { clock });
-  assert.equal(freshCache.get(makeTrackId(1)), null);
+  // Even 365 days later, confirmed hits remain permanently saved (AUDIO_FEATURES_HIT_TTL_MS === null).
+  assert.equal(AUDIO_FEATURES_HIT_TTL_MS, null);
+  now += 365 * 24 * 60 * 60 * 1000;
+  const persistentCache = new AudioFeaturesCache(storage, { clock });
+  assert.equal(persistentCache.get(makeTrackId(1)).camelot, "8A");
+  assert.equal(persistentCache.get(makeTrackId(40)).tempo, 118);
+
+  // Optional finite hitTtlMs override still expires when explicitly configured.
+  const expiringStorage = makeMemoryStorage();
+  let expNow = 1_700_000_000_000;
+  const expCache = new AudioFeaturesCache(expiringStorage, { hitTtlMs: 1000, clock: () => expNow });
+  expCache.setHit(makeTrackId(1), { tempo: 120, key: 9, mode: 0 });
+  expNow += 2000;
+  assert.equal(expCache.get(makeTrackId(1)), null);
 });
 
-test("AudioFeaturesCache enforces max 500 LRU eviction order", () => {
+test("AudioFeaturesCache defaults to 5000 cap and enforces LRU eviction order", () => {
   const storage = makeMemoryStorage();
   const clock = () => 1_700_000_000_000;
-  const cache = new AudioFeaturesCache(storage, { clock });
-  assert.equal(cache.maxEntries, AUDIO_FEATURES_CACHE_MAX);
+  const defaultCache = new AudioFeaturesCache(storage, { clock });
+  assert.equal(AUDIO_FEATURES_CACHE_MAX, 5000);
+  assert.equal(defaultCache.maxEntries, 5000);
 
+  const cache = new AudioFeaturesCache(storage, { maxEntries: 500, clock });
   for (let i = 1; i <= 500; i += 1) {
     cache.setHit(makeTrackId(i), { tempo: 100 + (i % 40), key: 0, mode: 1 });
   }
@@ -326,6 +340,70 @@ test("AudioFeaturesCache enforces max 500 LRU eviction order", () => {
   assert.ok(cache.get(makeTrackId(501)));
   cache.save();
   assert.equal(Object.keys(storage.get(AUDIO_FEATURES_CACHE_KEY)).length, 500);
+});
+
+test("fetchAudioFeaturesBatch supports parallel concurrency waves, maxUncached scoping, coverage & chaining", async () => {
+  const storage = makeMemoryStorage();
+  const tracks = Array.from({ length: 140 }, (_, i) => ({
+    uri: `spotify:track:${makeTrackId(i + 1)}`,
+    title: `Track ${i + 1}`,
+  }));
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const reqParallel = async (url) => {
+    inFlight += 1;
+    if (inFlight > peakInFlight) peakInFlight = inFlight;
+    await new Promise((r) => setTimeout(r, 10));
+    const ids = new URL(url).searchParams.get("ids").split(",");
+    inFlight -= 1;
+    return {
+      content: ids.map((id) => ({
+        href: `https://open.spotify.com/track/${id}`,
+        tempo: 120,
+        key: 9,
+        mode: 0,
+      })),
+    };
+  };
+
+  // Fetch scoped batch of maxUncached = 120 with concurrency = 3 (1 parallel wave of 3 x 40!)
+  const batch1 = await fetchAudioFeaturesBatch(tracks, {
+    request: reqParallel,
+    storage,
+    concurrency: 3,
+    maxUncached: 120,
+  });
+  assert.equal(peakInFlight, 3);
+  assert.equal(batch1.fetchedCount, 120);
+  assert.equal(batch1.remainingUncached, 20);
+  assert.equal(batch1.chunksRequested, 3);
+  assert.deepEqual(countAudioFeatureCoverage(tracks, storage), {
+    total: 140,
+    cached: 120,
+    missing: 0,
+    uncached: 20,
+  });
+
+  // Second run fetches only the remaining 20 tracks.
+  const batch2 = await fetchAudioFeaturesBatch(tracks, {
+    request: reqParallel,
+    storage,
+    concurrency: 3,
+  });
+  assert.equal(batch2.fetchedCount, 20);
+  assert.equal(batch2.cachedCount, 120);
+  assert.equal(batch2.remainingUncached, 0);
+
+  // Harmonic chain steps smoothly across Camelot keys (8A -> 9A -> 10A)
+  const chain = chainHarmonicTracks(
+    { uri: `spotify:track:${makeTrackId(1)}`, features: { tempo: 120, key: 9, mode: 0, camelot: "8A" } },
+    [
+      { track: { uri: `spotify:track:${makeTrackId(2)}`, title: "Step 9A" }, features: { tempo: 122, key: 4, mode: 0, camelot: "9A" } },
+      { track: { uri: `spotify:track:${makeTrackId(3)}`, title: "Step 10A" }, features: { tempo: 124, key: 11, mode: 0, camelot: "10A" } },
+    ],
+    { bpmTolerancePct: 4, limit: 10 },
+  );
+  assert.deepEqual(chain.map((c) => c.track.title), ["Step 9A", "Step 10A"]);
 });
 
 test("fetchAudioFeaturesBatch honors HTTP 429 cooldown and cancellation while saving partial results", async () => {
@@ -360,6 +438,7 @@ test("fetchAudioFeaturesBatch honors HTTP 429 cooldown and cancellation while sa
     storage,
     clock,
     cooldownState,
+    concurrency: 1,
   });
   assert.equal(res429.rateLimited, true);
   assert.equal(res429.retryAfterMs, 45000);
@@ -373,6 +452,7 @@ test("fetchAudioFeaturesBatch honors HTTP 429 cooldown and cancellation while sa
     storage,
     clock,
     cooldownState,
+    concurrency: 1,
   });
   assert.equal(duringCooldown.rateLimited, true);
   assert.equal(calls, 2);
@@ -400,6 +480,7 @@ test("fetchAudioFeaturesBatch honors HTTP 429 cooldown and cancellation while sa
     storage: cancelStorage,
     clock,
     job,
+    concurrency: 1,
   });
   assert.equal(resCancel.cancelled, true);
   assert.equal(cancelCalls, 1);

@@ -1,4 +1,6 @@
 import { clean, csv } from "./model.mjs";
+export const MAX_LISTENING_SESSIONS = 25_000;
+export const SESSION_LIMIT_LABEL = String(MAX_LISTENING_SESSIONS).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const trackable = (uri) => /^spotify:(track|local):/.test(String(uri || ""));
 const MAX_SNAPSHOT_UIDLESS_RESUME_MS = 15 * 60 * 1000;
 const MAX_INMEMORY_UIDLESS_RESUME_MS = 30 * 60 * 1000;
@@ -10,6 +12,8 @@ export class ListeningTracker {
     const { pausedSession: rawPaused = null, ...restSaved } = saved || {};
     this.data = { version: 1, startedAt: Date.now(), events: [], ...restSaved };
     if (!Array.isArray(this.data.events)) this.data.events = [];
+    if (this.data.events.length > MAX_LISTENING_SESSIONS)
+      this.data.events = this.data.events.slice(-MAX_LISTENING_SESSIONS);
     this.threshold = thresholdMs;
     this.previous = null;
     this.active = null;
@@ -140,8 +144,8 @@ export class ListeningTracker {
           play: false,
         };
         this.data.events.push(this.active);
-        if (this.data.events.length > 10000)
-          this.data.events.splice(0, this.data.events.length - 10000);
+        if (this.data.events.length > MAX_LISTENING_SESSIONS)
+          this.data.events.splice(0, this.data.events.length - MAX_LISTENING_SESSIONS);
       }
       this.paused = null;
     } else if (previous.uri !== uri || uidChanged || loop) {
@@ -164,8 +168,8 @@ export class ListeningTracker {
         play: false,
       };
       this.data.events.push(this.active);
-      if (this.data.events.length > 10000)
-        this.data.events.splice(0, this.data.events.length - 10000);
+      if (this.data.events.length > MAX_LISTENING_SESSIONS)
+        this.data.events.splice(0, this.data.events.length - MAX_LISTENING_SESSIONS);
       this.paused = null;
     } else if (this.active && this.seek) {
       this.active.seeked = true;
@@ -296,7 +300,7 @@ export function aggregate(events, { after = 0, before = Infinity } = {}) {
     plays,
     listenedMs,
     events: selected.length,
-    retention: "Most recent 10,000 local sessions",
+    retention: `Most recent ${SESSION_LIMIT_LABEL} sessions`,
     days,
     hours,
     weekdays,

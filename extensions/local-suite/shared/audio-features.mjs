@@ -1,10 +1,11 @@
 export const AUDIO_FEATURES_CACHE_KEY = "@suite/audio-features-v1";
-export const AUDIO_FEATURES_CACHE_MAX = 500;
-export const AUDIO_FEATURES_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const AUDIO_FEATURES_CACHE_MAX = 5000;
+export const AUDIO_FEATURES_HIT_TTL_MS = null;
 export const AUDIO_FEATURES_MISS_TTL_MS = 24 * 60 * 60 * 1000;
 export const RECCOBEATS_MAX_BATCH_SIZE = 40;
+export const RECCOBEATS_DEFAULT_CONCURRENCY = 3;
 export const RECCOBEATS_DISCLOSURE =
-  "Opt-in: Sends Spotify track IDs to ReccoBeats (api.reccobeats.com) only when you press Fetch / Load.";
+  "Opt-in: Sends Spotify track IDs to ReccoBeats (api.reccobeats.com) in batches of 40 only when you press Enrich / Load. Confirmed results are saved locally so you don't need to re-fetch them.";
 
 const SPOTIFY_TRACK_ID_RE = /^[A-Za-z0-9]{22}$/;
 const SPOTIFY_TRACK_URI_RE = /^spotify:track:([A-Za-z0-9]{22})$/;
@@ -193,6 +194,15 @@ export function normalizeAudioFeatures(raw) {
   return normalized;
 }
 
+function compactFeaturesForStorage(features) {
+  if (!features || typeof features !== "object") return null;
+  const out = {};
+  for (const [k, v] of Object.entries(features)) {
+    if (v !== null && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 export class AudioFeaturesCache {
   constructor(
     storage,
@@ -207,7 +217,10 @@ export class AudioFeaturesCache {
     this.storage = storage;
     this.key = key;
     this.maxEntries = Math.max(1, Math.floor(Number(maxEntries) || AUDIO_FEATURES_CACHE_MAX));
-    this.hitTtlMs = hitTtlMs;
+    this.hitTtlMs =
+      hitTtlMs !== null && hitTtlMs !== undefined && Number.isFinite(Number(hitTtlMs)) && Number(hitTtlMs) > 0
+        ? Number(hitTtlMs)
+        : null;
     this.missTtlMs = missTtlMs;
     this.clock = clock;
     this.entries = new Map();
@@ -222,15 +235,21 @@ export class AudioFeaturesCache {
       for (const [id, entry] of Object.entries(raw)) {
         if (!SPOTIFY_TRACK_ID_RE.test(id)) continue;
         if (!entry || typeof entry !== "object") continue;
-        const until = Number(entry.until);
-        if (!Number.isFinite(until)) continue;
         if (entry.miss === true) {
+          const until = Number(entry.until);
+          if (!Number.isFinite(until)) continue;
           this.entries.set(id, { value: null, miss: true, until });
         } else {
-          const norm = normalizeAudioFeatures(entry.value);
-          if (norm) {
-            this.entries.set(id, { value: norm, miss: false, until });
-          }
+          const norm = normalizeAudioFeatures(entry.value ?? entry);
+          if (!norm) continue;
+          const rawUntil =
+            entry.until !== null && entry.until !== undefined && Number.isFinite(Number(entry.until))
+              ? Number(entry.until)
+              : null;
+          // Confirmed audio features (BPM/key/energy) are immutable; when permanent mode is active
+          // (hitTtlMs == null), retain saved hits permanently without re-fetching.
+          const effectiveUntil = this.hitTtlMs === null ? null : rawUntil;
+          this.entries.set(id, { value: norm, miss: false, until: effectiveUntil });
         }
       }
     }
@@ -253,7 +272,7 @@ export class AudioFeaturesCache {
     const entry = this.entries.get(id);
     if (!entry) return null;
     const now = this.clock();
-    if (!(entry.until > now)) {
+    if (entry.until !== null && entry.until !== undefined && !(entry.until > now)) {
       this.entries.delete(id);
       return null;
     }
@@ -280,7 +299,7 @@ export class AudioFeaturesCache {
     this.entries.set(id, {
       value: norm,
       miss: false,
-      until: this.clock() + this.hitTtlMs,
+      until: this.hitTtlMs === null ? null : this.clock() + this.hitTtlMs,
     });
     this._evict();
   }
@@ -299,7 +318,17 @@ export class AudioFeaturesCache {
   save() {
     if (!this.storage || typeof this.storage.set !== "function") return;
     try {
-      this.storage.set(this.key, Object.fromEntries(this.entries));
+      const serialized = {};
+      for (const [id, entry] of this.entries.entries()) {
+        if (entry.miss) {
+          serialized[id] = { value: null, miss: true, until: entry.until };
+        } else if (entry.until === null || entry.until === undefined) {
+          serialized[id] = { value: compactFeaturesForStorage(entry.value), miss: false };
+        } else {
+          serialized[id] = { value: compactFeaturesForStorage(entry.value), miss: false, until: entry.until };
+        }
+      }
+      this.storage.set(this.key, serialized);
     } catch {
       // Storage errors must never crash callers.
     }
@@ -363,6 +392,9 @@ function resolveItemSpotifyId(item, chunkSet, singleChunkFallback) {
  *   progress?: ((text: string) => void) | null;
  *   forceRefresh?: boolean;
  *   cooldownState?: { until: number } | null;
+ *   concurrency?: number;
+ *   maxUncached?: number;
+ *   checkpointWaves?: boolean;
  * }} [options]
  */
 export async function fetchAudioFeaturesBatch(
@@ -376,6 +408,9 @@ export async function fetchAudioFeaturesBatch(
     progress = null,
     forceRefresh = false,
     cooldownState = null,
+    concurrency = RECCOBEATS_DEFAULT_CONCURRENCY,
+    maxUncached = Infinity,
+    checkpointWaves = true,
   } = /** @type {any} */ ({}),
 ) {
   const store = cache || new AudioFeaturesCache(storage, { clock });
@@ -392,7 +427,7 @@ export async function fetchAudioFeaturesBatch(
     uniqueIds.push(id);
   }
 
-  const uncachedIds = [];
+  const allUncachedIds = [];
   let cachedCount = 0;
   let cachedMissCount = 0;
 
@@ -409,8 +444,15 @@ export async function fetchAudioFeaturesBatch(
         continue;
       }
     }
-    uncachedIds.push(id);
+    allUncachedIds.push(id);
   }
+
+  const maxToFetch =
+    Number.isFinite(Number(maxUncached)) && Number(maxUncached) > 0
+      ? Math.floor(Number(maxUncached))
+      : allUncachedIds.length;
+  const uncachedIds = allUncachedIds.slice(0, maxToFetch);
+  let remainingUncached = Math.max(0, allUncachedIds.length - uncachedIds.length);
 
   let fetchedCount = 0;
   let missingCount = 0;
@@ -423,6 +465,7 @@ export async function fetchAudioFeaturesBatch(
     cachedCount,
     cachedMissCount,
     missingCount,
+    remainingUncached,
     chunksRequested,
     cancelled: false,
     rateLimited: false,
@@ -438,78 +481,150 @@ export async function fetchAudioFeaturesBatch(
     throw new Error("Audio features request client is unavailable.");
   }
 
-  const totalChunks = Math.ceil(uncachedIds.length / RECCOBEATS_MAX_BATCH_SIZE);
+  const chunks = [];
+  for (let offset = 0; offset < uncachedIds.length; offset += RECCOBEATS_MAX_BATCH_SIZE) {
+    chunks.push(uncachedIds.slice(offset, offset + RECCOBEATS_MAX_BATCH_SIZE));
+  }
+  const safeConcurrency = Math.max(1, Math.min(4, Math.floor(Number(concurrency) || RECCOBEATS_DEFAULT_CONCURRENCY)));
+  const totalChunks = chunks.length;
 
-  for (let offset = 0, chunkIndex = 0; offset < uncachedIds.length; offset += RECCOBEATS_MAX_BATCH_SIZE, chunkIndex += 1) {
+  for (let waveStart = 0; waveStart < totalChunks; waveStart += safeConcurrency) {
     if (job?.cancelled) {
-      if (dirty) store.save();
+      if (dirty) {
+        store.save();
+        dirty = false;
+      }
+      remainingUncached = Math.max(0, allUncachedIds.length - (fetchedCount + missingCount));
       return baseResult({ cancelled: true });
     }
     const now = clock();
     if (now < (cooldown.until || 0)) {
-      if (dirty) store.save();
+      if (dirty) {
+        store.save();
+        dirty = false;
+      }
+      remainingUncached = Math.max(0, allUncachedIds.length - (fetchedCount + missingCount));
       return baseResult({
         rateLimited: true,
         retryAfterMs: Math.max(0, cooldown.until - now),
       });
     }
 
-    const chunk = uncachedIds.slice(offset, offset + RECCOBEATS_MAX_BATCH_SIZE);
-    const chunkSet = new Set(chunk);
-    const singleChunkFallback = chunk.length === 1 ? chunk[0] : null;
+    const wave = chunks.slice(waveStart, waveStart + safeConcurrency);
     if (typeof progress === "function") {
       try {
-        progress(`Fetching ReccoBeats audio features (${chunkIndex + 1}/${totalChunks})…`);
+        const waveEnd = Math.min(totalChunks, waveStart + wave.length);
+        progress(
+          `Fetching ReccoBeats audio features (batches ${waveStart + 1}–${waveEnd}/${totalChunks}, ${fetchedCount + cachedCount} saved)…`,
+        );
       } catch {
         // Progress callback errors must not abort fetching.
       }
     }
 
-    const url = `https://api.reccobeats.com/v1/audio-features?ids=${chunk.join(",")}`;
-    chunksRequested += 1;
-    let payload;
-    try {
-      payload = await request(url);
-    } catch (error) {
-      if (error?.status === 429) {
-        const seconds = parseRetryAfterSeconds(error);
-        cooldown.until = clock() + seconds * 1000;
-        if (dirty) store.save();
-        return baseResult({
-          rateLimited: true,
-          retryAfterMs: seconds * 1000,
-        });
+    const outcomes = await Promise.allSettled(
+      wave.map(async (chunk) => {
+        const url = `https://api.reccobeats.com/v1/audio-features?ids=${chunk.join(",")}`;
+        chunksRequested += 1;
+        const payload = await request(url);
+        return { chunk, payload };
+      }),
+    );
+
+    let waveRateLimitedError = null;
+    let waveFirstError = null;
+    let waveDirty = false;
+
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected") {
+        const err = outcome.reason;
+        if (err?.status === 429) {
+          if (!waveRateLimitedError) waveRateLimitedError = err;
+        } else if (!waveFirstError) {
+          waveFirstError = err;
+        }
+        continue;
       }
-      if (dirty) store.save();
-      throw error;
+      const { chunk, payload } = outcome.value;
+      const chunkSet = new Set(chunk);
+      const singleChunkFallback = chunk.length === 1 ? chunk[0] : null;
+      const items = extractResponseItems(payload, chunk);
+      const matched = new Map();
+      const allowSingleFallback = items.length === 1 ? singleChunkFallback : null;
+      for (const item of items) {
+        const id = resolveItemSpotifyId(item, chunkSet, allowSingleFallback);
+        if (!id || matched.has(id)) continue;
+        const norm = normalizeAudioFeatures(item);
+        if (norm) matched.set(id, norm);
+      }
+
+      for (const id of chunk) {
+        const norm = matched.get(id);
+        if (norm) {
+          store.setHit(id, norm);
+          featuresById[id] = norm;
+          fetchedCount += 1;
+        } else {
+          store.setMiss(id);
+          missingCount += 1;
+        }
+        dirty = true;
+        waveDirty = true;
+      }
     }
 
-    const items = extractResponseItems(payload, chunk);
-    const matched = new Map();
-    const allowSingleFallback = items.length === 1 ? singleChunkFallback : null;
-    for (const item of items) {
-      const id = resolveItemSpotifyId(item, chunkSet, allowSingleFallback);
-      if (!id || matched.has(id)) continue;
-      const norm = normalizeAudioFeatures(item);
-      if (norm) matched.set(id, norm);
+    if (checkpointWaves && waveDirty) {
+      store.save();
+      dirty = false;
     }
 
-    for (const id of chunk) {
-      const norm = matched.get(id);
-      if (norm) {
-        store.setHit(id, norm);
-        featuresById[id] = norm;
-        fetchedCount += 1;
-      } else {
-        store.setMiss(id);
-        missingCount += 1;
+    if (waveRateLimitedError) {
+      const seconds = parseRetryAfterSeconds(waveRateLimitedError);
+      cooldown.until = clock() + seconds * 1000;
+      if (dirty) {
+        store.save();
+        dirty = false;
       }
-      dirty = true;
+      remainingUncached = Math.max(0, allUncachedIds.length - (fetchedCount + missingCount));
+      return baseResult({
+        rateLimited: true,
+        retryAfterMs: seconds * 1000,
+      });
+    }
+
+    if (waveFirstError) {
+      if (dirty) {
+        store.save();
+        dirty = false;
+      }
+      throw waveFirstError;
     }
   }
 
-  if (dirty) store.save();
+  if (dirty) {
+    store.save();
+    dirty = false;
+  }
+  remainingUncached = Math.max(0, allUncachedIds.length - (fetchedCount + missingCount));
   return baseResult();
+}
+
+export function countAudioFeatureCoverage(tracks, storage, clock = () => Date.now()) {
+  const cache = new AudioFeaturesCache(storage, { clock });
+  const seen = new Set();
+  let total = 0;
+  let cached = 0;
+  let missing = 0;
+  for (const track of Array.isArray(tracks) ? tracks : []) {
+    const id = extractSpotifyTrackId(track);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    total += 1;
+    const entry = cache.getEntry(id);
+    if (entry && !entry.miss) cached += 1;
+    else if (entry && entry.miss) missing += 1;
+  }
+  return { total, cached, missing, uncached: Math.max(0, total - cached - missing) };
 }
 
 function extractFeatureObject(input) {
@@ -652,6 +767,62 @@ export function matchHarmonicTracks(
   });
 
   return matches.slice(0, safeLimit);
+}
+
+/**
+ * Builds a DJ-style harmonic progression by greedily chaining each track to its
+ * highest-scoring Camelot/BPM compatible neighbor among unused candidates.
+ */
+export function chainHarmonicTracks(
+  seedFeatures,
+  candidatesWithFeatures,
+  { bpmTolerancePct = 4, limit = 250 } = {},
+) {
+  const seedRaw = extractFeatureObject(seedFeatures);
+  if (!seedRaw) return [];
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 250;
+
+  const pool = [];
+  const seenKeys = new Set();
+  const seedUri = typeof seedFeatures?.uri === "string"
+    ? seedFeatures.uri
+    : (typeof seedFeatures?.track?.uri === "string" ? seedFeatures.track.uri : "");
+  const seedId = extractSpotifyTrackId(seedFeatures?.track || seedFeatures) || "";
+  if (seedUri) seenKeys.add(seedUri);
+  if (seedId) seenKeys.add(seedId);
+
+  for (const item of Array.isArray(candidatesWithFeatures) ? candidatesWithFeatures : []) {
+    if (!item || typeof item !== "object") continue;
+    const track = item.track && typeof item.track === "object" ? item.track : item;
+    const features = extractFeatureObject(item) || extractFeatureObject(track);
+    if (!features) continue;
+    const uri = typeof track.uri === "string" ? track.uri : (typeof item.uri === "string" ? item.uri : "");
+    const id = extractSpotifyTrackId(track) || extractSpotifyTrackId(item) || "";
+    const key = uri || id;
+    if (!key || seenKeys.has(key) || (id && seenKeys.has(id))) continue;
+    seenKeys.add(key);
+    if (id) seenKeys.add(id);
+    pool.push({ track, uri, id, features });
+  }
+
+  const remaining = new Map(pool.map((entry, idx) => [entry.uri || entry.id || String(idx), entry]));
+  const chain = [];
+  let current = { uri: seedUri, id: seedId, features: seedRaw };
+
+  while (chain.length < safeLimit && remaining.size > 0) {
+    const stepMatches = matchHarmonicTracks(current, [...remaining.values()], {
+      bpmTolerancePct,
+      limit: 1,
+    });
+    if (!stepMatches.length) break;
+    const next = stepMatches[0];
+    const nextKey = next.uri || next.id;
+    remaining.delete(nextKey);
+    chain.push(next);
+    current = { uri: next.uri, id: next.id, features: next.features };
+  }
+
+  return chain;
 }
 
 export function audioFeatureValue(row, field) {

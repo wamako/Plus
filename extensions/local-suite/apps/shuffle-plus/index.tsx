@@ -10,6 +10,8 @@ import { DiscoveryPrefsStore, projectDiscoveryView, subscribeDiscoveryPrefs } fr
 import {
   AudioFeaturesCache,
   RECCOBEATS_DISCLOSURE,
+  chainHarmonicTracks,
+  countAudioFeatureCoverage,
   extractSpotifyTrackId,
   fetchAudioFeaturesBatch,
   matchHarmonicTracks,
@@ -46,11 +48,17 @@ function orderHarmonicTracks(list: any[]) {
   }
   const seedUri = seedTrack?.uri || currentUri || "";
   const seedId = extractSpotifyTrackId(seedTrack || currentUri) || "";
-  const matches = matchHarmonicTracks(
+  const chained = chainHarmonicTracks(
     { uri: seedUri, id: seedId, features: seedFeatures },
     withFeatures,
     { bpmTolerancePct: 4, limit: Math.max(1, withFeatures.length) },
   );
+  const direct = matchHarmonicTracks(
+    { uri: seedUri, id: seedId, features: seedFeatures },
+    withFeatures,
+    { bpmTolerancePct: 4, limit: Math.max(1, withFeatures.length) },
+  );
+  const matches = chained.length >= direct.length ? chained : direct;
   const ordered: any[] = [];
   const usedUris = new Set<string>();
   if (seedTrack) {
@@ -101,6 +109,7 @@ function App() {
     [reviewed, setReviewed] = useState(0), [outcome, setOutcome] = useState(""), [runtime, setRuntime] = useState(""),
     [metadataBatchSize, setMetadataBatchSize] = useState("50"), batchRef = useRef("50"), [metadataRecovery, setMetadataRecovery] = useState<any>(null),
     [harmonicStatus, setHarmonicStatus] = useState(""),
+    [audioFeatureTick, setAudioFeatureTick] = useState(0),
     task = useTask(), audioTask = useTask(), liked = useLikedSource();
   const [previewVersion, setPreviewVersion] = useState(0);
   const artistCapRef = useRef(artistCap);
@@ -135,7 +144,42 @@ function App() {
     canUndoQueue = Boolean(lastHistory?.mode === "queue" && !lastHistory?.undone && !needsReview),
     collectionReady = plan?.mode === "collection" && confirmation;
   const missingCount = React.useMemo(() => data?.tracks?.filter((t: any) => t.metadataUnavailable || !(Number.isSafeInteger(t.durationMs) && t.durationMs > 0)).length || 0, [data]);
+  const harmonicCoverage = React.useMemo(
+    () => (shuffleMode === "harmonic" && data?.tracks?.length ? countAudioFeatureCoverage(data.tracks, S.Platform.Storage) : null),
+    [shuffleMode, data, audioFeatureTick],
+  );
   const recoverDisabled = task.busy || Boolean(data?.cacheSnapshot) || !missingCount;
+  function enrichAudio(targetTracks: any[], maxUncached: number) {
+    setHarmonicStatus("");
+    audioTask.run(
+      (job, progress) =>
+        fetchAudioFeaturesBatch(targetTracks, {
+          request: dataClient.request,
+          storage: S.Platform.Storage,
+          job,
+          progress,
+          maxUncached,
+        }),
+      (res) => {
+        setAudioFeatureTick((n) => n + 1);
+        const remNote = res.remainingUncached > 0 ? ` · ${res.remainingUncached} uncached remaining` : "";
+        if (res.cancelled) {
+          setHarmonicStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s) permanently${remNote}.`);
+        } else if (res.rateLimited) {
+          const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
+          setHarmonicStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Saved ${res.fetchedCount} new, ${res.cachedCount} already saved${remNote}.`);
+        } else {
+          setHarmonicStatus(`ReccoBeats saved: ${res.fetchedCount} new, ${res.cachedCount} already cached, ${res.missingCount + res.cachedMissCount} unavailable (${res.chunksRequested} batch request(s))${remNote}.`);
+        }
+        if (data?.mode === "collection" && data.tracks?.length) {
+          clear();
+          setTracks(orderTracks(data.tracks, "harmonic", radioSeedRef.current, Number(artistCapRef.current)));
+          setPart(0);
+        }
+      },
+      { deliverCancelled: true },
+    );
+  }
   function recover(maxTracks: number, scope?: any[]) {
     setMetadataRecovery(null);
     clear();
@@ -224,38 +268,29 @@ function App() {
     <Choices value={shuffleMode} onChange={(mode) => { shuffleModeRef.current = mode; setShuffleMode(mode); if (data?.mode === "collection" && (data.tracks?.length || tracks.length)) { clear(); setTracks(orderTracks(data.tracks?.length ? data.tracks : tracks, mode, radioSeedRef.current, Number(artistCapRef.current))); setPart(0); } }} items={[["fisher", "Pure Fisher-Yates (Default)"], ["artist", "Artist-Separated"], ["forgotten", "Forgotten Favorites Weighted"], ["radio", "Local Taste Radio"], ["harmonic", "Harmonic Mix (Camelot/BPM)"]]} />
     {shuffleMode === "harmonic" ? <View>
       <Label muted>{RECCOBEATS_DISCLOSURE}</Label>
-      <Button
-        title="Enrich BPM & Key (ReccoBeats)"
-        disabled={task.busy || audioTask.busy || !data?.tracks?.length}
-        onPress={() => {
-          setHarmonicStatus("");
-          audioTask.run(
-            (job, progress) =>
-              fetchAudioFeaturesBatch(data.tracks, {
-                request: dataClient.request,
-                storage: S.Platform.Storage,
-                job,
-                progress,
-              }),
-            (res) => {
-              if (res.cancelled) {
-                setHarmonicStatus(`Cancelled. Saved ${res.fetchedCount} newly fetched track(s).`);
-              } else if (res.rateLimited) {
-                const waitSec = Math.max(1, Math.ceil((res.retryAfterMs || 30000) / 1000));
-                setHarmonicStatus(`ReccoBeats rate limit reached (retry in ${waitSec}s). Fetched ${res.fetchedCount}, cached ${res.cachedCount}.`);
-              } else {
-                setHarmonicStatus(`ReccoBeats: ${res.fetchedCount} fetched, ${res.cachedCount} cached, ${res.missingCount + res.cachedMissCount} missing (${res.chunksRequested} request(s)).`);
-              }
-              if (data?.mode === "collection" && data.tracks?.length) {
-                clear();
-                setTracks(orderTracks(data.tracks, "harmonic", radioSeedRef.current, Number(artistCapRef.current)));
-                setPart(0);
-              }
-            },
-            { deliverCancelled: true },
-          );
-        }}
-      />
+      {harmonicCoverage ? (
+        <Label muted>
+          Saved audio features: {harmonicCoverage.cached}/{harmonicCoverage.total} tracks
+          {harmonicCoverage.uncached > 0 ? ` · ${harmonicCoverage.uncached} uncached` : " · All checked"}
+        </Label>
+      ) : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+        <Button
+          title={`Enrich Selected Range (${selected.length})`}
+          disabled={task.busy || audioTask.busy || !selected.length}
+          onPress={() => enrichAudio(selected, Infinity)}
+        />
+        <Button
+          title="Enrich Next 400 Uncached"
+          disabled={task.busy || audioTask.busy || !data?.tracks?.length || harmonicCoverage?.uncached === 0}
+          onPress={() => enrichAudio(data.tracks, 400)}
+        />
+        <Button
+          title="Enrich All Missing"
+          disabled={task.busy || audioTask.busy || !data?.tracks?.length || harmonicCoverage?.uncached === 0}
+          onPress={() => enrichAudio(data.tracks, Infinity)}
+        />
+      </View>
       <Status task={audioTask} />
       {harmonicStatus ? <Label muted>{harmonicStatus}</Label> : null}
     </View> : null}

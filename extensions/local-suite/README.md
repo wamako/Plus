@@ -286,7 +286,7 @@ Do not select a parent that also contains an older copy with the same extension 
 - Local listening runs a two-second sampler only when recording is enabled.
   Writes flush at most every ten seconds plus explicit setting/export actions;
   sudden termination can lose that last interval. History holds the most recent
-  10,000 sessions. Seeking, buffering, pauses and long sampling gaps are not
+  25,000 sessions, including ListenBrainz imports. Seeking, buffering, pauses and long sampling gaps are not
   credited. Sampling conservatively misses time between track changes, especially
   very short tracks. Activity dates/hours use the session's start time in the
   phone's timezone; sessions crossing midnight are assigned to their start day.

@@ -13,6 +13,7 @@ final class SharedGlassBackdrop {
     private final Rect area = new Rect();
     private final Rect next = new Rect();
     private final Rect bounds = new Rect();
+    private final Rect probe = new Rect();
     private final int[] location = new int[2];
     private View source;
     private long epoch, recordedAt, revision;
@@ -22,6 +23,25 @@ final class SharedGlassBackdrop {
     private void locate(View view, Rect out) {
         view.getLocationInWindow(location);
         out.set(location[0], location[1], location[0]+view.getWidth(), location[1]+view.getHeight());
+    }
+
+    static boolean isContentCandidate(boolean isViewGroup, boolean willNotDraw,
+                                      boolean hasDrawable, boolean hasVisibleIntersectingChild) {
+        return !isViewGroup || !willNotDraw || hasDrawable || hasVisibleIntersectingChild;
+    }
+
+    private boolean hasVisibleContent(View view, Rect targetRect, int depth) {
+        if (!view.isShown() || view.getAlpha() == 0f || view.getWidth() <= 0 || view.getHeight() <= 0) return false;
+        locate(view, probe);
+        if (!Rect.intersects(probe, targetRect)) return false;
+        if (!(view instanceof ViewGroup group)) return true;
+        boolean hasDrawable = view.getBackground() != null || view.getForeground() != null;
+        if (isContentCandidate(true, view.willNotDraw(), hasDrawable, false)) return true;
+        if (depth >= 8) return true;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (hasVisibleContent(group.getChildAt(i), targetRect, depth + 1)) return true;
+        }
+        return false;
     }
 
     // Walk outward from the first control. A candidate must sit behind every
@@ -45,7 +65,7 @@ final class SharedGlassBackdrop {
                     if (!candidate.isShown() || candidate.getAlpha()!=1f || candidate.getZ()>z
                             || !candidate.getMatrix().isIdentity() || candidate instanceof android.view.SurfaceView) continue;
                     locate(candidate, bounds);
-                    if (bounds.contains(next)) return candidate;
+                    if (bounds.contains(next) && hasVisibleContent(candidate, next, 0)) return candidate;
                 }
             }
             branch=group;

@@ -96,4 +96,16 @@ public class MulticolorArtworkTest {
             }
         }
     }
+
+    @Test public void achromaticDominantStillKeepsVividAccentChromatic() {
+        var colors = new Swatches(0xff808080, 0xff808080, PINK);
+        for (Style style : Style.values()) {
+            var p = ThemePaletteGenerator.generate(colors, style);
+            assertNotEquals("Accent should not fall back to neutral gray", 0xFFEFF3F6, (int) p.get("accent"));
+            assertHue(PINK, p.get("accent"));
+            assertTrue(ThemeContrast.ratio(p.get("accent"), p.get("onAccent")) >= 4.5);
+            assertTrue(ThemeContrast.ratio(p.get("accentText"), p.get("background")) >= 4.5);
+            assertTrue(ThemeContrast.ratio(p.get("accentText"), p.get("surface")) >= 4.5);
+        }
+    }
 }

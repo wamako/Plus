@@ -17,6 +17,8 @@ final class GlassChip extends GradientDrawable {
     private int generation = Integer.MIN_VALUE;
     private boolean high;
 
+    static boolean hasAppliedViews() { return !chips.isEmpty(); }
+
     static void apply(View view, AppearanceProfiles.ResolvedAppearanceConfig config) {
         if (config.classic() || !config.wantsGlass("headers",false)) {
             restore(view);

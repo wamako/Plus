@@ -25,6 +25,14 @@ public class UnifiedSettingsBridgeTest {
         assertFalse(UnifiedSettingsBridge.validAppearanceValue("enabled","true"));
         assertFalse(UnifiedSettingsBridge.validAppearanceValue("preset","unrecognized"));
         assertFalse(UnifiedSettingsBridge.validAppearanceValue("foreign_setting",null));
+        for (Integer ms : new Integer[]{null, 0, 100, 120, 150, 250, 500, 1000, 2000}) {
+            assertTrue("Expected valid cadence: " + ms,
+                    UnifiedSettingsBridge.validAppearanceValue("override_capture_interval_ms", ms));
+        }
+        for (Object invalid : new Object[]{-1, 1, 99, 2001, "250"}) {
+            assertFalse("Expected invalid cadence: " + invalid,
+                    UnifiedSettingsBridge.validAppearanceValue("override_capture_interval_ms", invalid));
+        }
     }
 
     @Test public void nativeChildRoutesDoNotExposeASecondSettingsHome() {

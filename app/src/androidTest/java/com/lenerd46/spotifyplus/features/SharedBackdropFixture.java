@@ -38,10 +38,19 @@ final class SharedBackdropFixture {
     static void verify(Context context) {
         FrameLayout root=new FrameLayout(context);
         Tile feed=new Tile(context), player=new Tile(context), nav=new Tile(context);
+        FrameLayout emptyOverlay=new FrameLayout(context) {
+            @Override public boolean isShown() { return true; }
+            @Override public void getLocationInWindow(int[] xy) {
+                xy[0]=getLeft()+12;
+                xy[1]=getTop()+24;
+            }
+        };
         root.addView(feed);
+        root.addView(emptyOverlay);
         root.addView(player);
         root.addView(nav);
         feed.layout(0,0,480,640);
+        emptyOverlay.layout(0,0,480,640);
         player.layout(40,240,440,400);
         nav.layout(20,400,460,560);
         List<View> targets=Arrays.asList(nav,player);

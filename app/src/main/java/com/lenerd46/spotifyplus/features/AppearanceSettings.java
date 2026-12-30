@@ -31,6 +31,14 @@ public final class AppearanceSettings {
         if (body != null && body.getTag() instanceof Editor editor) AppearanceController.cancelPreview(editor.session);
     }
 
+    static String inheritedOverrideSummary(ResolvedAppearanceConfig config, String key) {
+        String preset = config.preset().name().toLowerCase(java.util.Locale.ROOT);
+        if ("override_blur_level".equals(key) || "override_scrim_opacity".equals(key)) {
+            return config.style().label + " · " + preset;
+        }
+        return preset;
+    }
+
     private static final class Editor {
         private final LinearLayout body, footer;
         private final Context context;
@@ -96,13 +104,15 @@ public final class AppearanceSettings {
         }
 
         private Map<String, Object> values() { return AppearanceController.previewValues(session); }
-        private void set(String key, Object value) {
-            if (populating) return;
-            if (AppearanceController.updatePreview(session,key,value)) refreshStatus();
-            else {
+        private boolean set(String key, Object value) {
+            if (populating) return false;
+            if (AppearanceController.updatePreview(session,key,value)) {
                 refreshStatus();
-                rebuild();
+                return true;
             }
+            refreshStatus();
+            rebuild();
+            return false;
         }
 
         private void refreshStatus() {
@@ -161,12 +171,12 @@ public final class AppearanceSettings {
                 RadioButton choice = new RadioButton(context);
                 choice.setId(View.generateViewId());
                 choice.setText(style.label+"\n"+style.description);
+                choice.setTextColor(Color.WHITE);
                 choice.setMinHeight(FeatureSheets.dp(context,60));
                 choice.setChecked(style==selected);
                 styles.addView(choice);
                 choice.setOnClickListener(v -> {
-                    if (AppearanceController.getActiveConfig().style()!=style) {
-                        set("glass_style",style.key());
+                    if (AppearanceController.getActiveConfig().style()!=style && set("glass_style",style.key())) {
                         rebuild();
                     }
                 });
@@ -187,7 +197,7 @@ public final class AppearanceSettings {
                 String name = names[i];
                 choice.setChecked(resolve(values,SystemAccessibilityState.DEFAULT).preset().name().equalsIgnoreCase(name));
                 presets.addView(choice);
-                choice.setOnClickListener(v -> { set("preset", name); rebuild(); });
+                choice.setOnClickListener(v -> { if (set("preset", name)) rebuild(); });
             }
             body.addView(presets);
             heading("Surfaces");
@@ -239,7 +249,7 @@ public final class AppearanceSettings {
             control.setContentDescription(label);
             control.setMinHeight(FeatureSheets.dp(context,48));
             control.setChecked(bool(values(),key,fallback));
-            control.setOnCheckedChangeListener((v, checked) -> { set(key, checked); if ("amoled_enabled".equals(key)) rebuild(); });
+            control.setOnCheckedChangeListener((v, checked) -> { if (set(key, checked) && "amoled_enabled".equals(key)) rebuild(); });
             body.addView(control);
         }
 
@@ -253,9 +263,8 @@ public final class AppearanceSettings {
                 if (!canShowDialog()) return;
                 new android.app.AlertDialog.Builder(References.currentActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(label)
                         .setSingleChoiceItems(labels,selected,(dialog,which)->{
-                            set(key,choices[which]);
                             dialog.dismiss();
-                            rebuild();
+                            if (set(key,choices[which])) rebuild();
                         }).setNegativeButton("Cancel", null).show();
             });
             Object current = values().get(key);
@@ -266,7 +275,7 @@ public final class AppearanceSettings {
                 if (selected!=0) description+=" · Customized";
                 else if ("override_capture_interval_ms".equals(key) && current instanceof Integer cadence && cadence>0)
                     description=Math.max(100,Math.min(2000,cadence))+" ms · Customized";
-                else description+=" · "+AppearanceController.getActiveConfig().preset().name().toLowerCase(java.util.Locale.ROOT);
+                else description+=" · "+inheritedOverrideSummary(AppearanceController.getActiveConfig(), key);
             }
             selection.setText(description);
             selection.setContentDescription(label+", "+description);
@@ -274,7 +283,7 @@ public final class AppearanceSettings {
             body.addView(selection);
             if (key.startsWith("override_")) {
                 body.addView(button("Reset "+label.toLowerCase(java.util.Locale.ROOT),()->{
-                    set(key,null); rebuild();
+                    if (set(key,null)) rebuild();
                 }));
             }
         }
@@ -283,31 +292,31 @@ public final class AppearanceSettings {
             Map<String,Object> raw = values();
             int stored = integer(raw,key,-1);
             if (stored>max) stored=max;
-            String inherited=" · Inherited · "+AppearanceController.getActiveConfig().preset().name().toLowerCase(java.util.Locale.ROOT);
+            ResolvedAppearanceConfig config=AppearanceController.getActiveConfig();
+            String inherited=" · Inherited · "+inheritedOverrideSummary(config, key);
             boolean scrim=key.contains("scrim");
             TextView title = FeatureSheets.text(context,label+(stored<0?inherited:" · Customized: "+(scrim?Math.round(stored*100f/255)+"%":stored)),15);
             body.addView(title);
             SeekBar bar = new SeekBar(context);
             bar.setMax(max); bar.setMinHeight(FeatureSheets.dp(context,48));
-            ResolvedAppearanceConfig config=AppearanceController.getActiveConfig();
             bar.setProgress(stored < 0 ? (key.contains("intensity") ? config.intensity() : config.scrimAlpha()) : stored);
             bar.setContentDescription(label);
             if (Build.VERSION.SDK_INT>=30) bar.setStateDescription((stored<0?"Inherited, ":"Customized, ")
                     +(scrim?Math.round(bar.getProgress()*100f/255)+"%":String.valueOf(bar.getProgress())));
-            if (AppearanceController.getActiveConfig().reducedTransparency()) {
+            if (config.reducedTransparency()) {
                 bar.setEnabled(false);
                 title.append(" · Opaque surfaces active");
             }
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 public void onProgressChanged(SeekBar view,int progress,boolean user) {
-                    if (user) { set(key,progress); title.setText(label+" · Customized: "+(scrim?Math.round(progress*100f/255)+"%":progress));
+                    if (user && set(key,progress)) { title.setText(label+" · Customized: "+(scrim?Math.round(progress*100f/255)+"%":progress));
                         if (Build.VERSION.SDK_INT>=30) view.setStateDescription("Customized, "+(scrim?Math.round(progress*100f/255)+"%":String.valueOf(progress))); }
                 }
                 public void onStartTrackingTouch(SeekBar view) {}
                 public void onStopTrackingTouch(SeekBar view) {}
             });
             body.addView(bar);
-            body.addView(button("Reset "+label.toLowerCase(java.util.Locale.ROOT),()->{set(key,null); rebuild();}));
+            body.addView(button("Reset "+label.toLowerCase(java.util.Locale.ROOT),()->{ if (set(key,null)) rebuild(); }));
         }
 
         private void recolorLabels(View view, int background, int foreground, double ratio) {

@@ -33,7 +33,8 @@ public final class GlassStyle {
     public static boolean shouldHandleViewEvents() {
         return AppearanceController.getActiveConfig().glassEnabled()
                 || com.lenerd46.spotifyplus.hooks.ThemeHook.usesAnimatedBackground()
-                || !changed.isEmpty();
+                || !changed.isEmpty()
+                || GlassChip.hasAppliedViews();
     }
     public static void bumpBackdropEpoch() { backdropEpoch++; }
     public static void initialize(Context context){
@@ -70,9 +71,9 @@ public final class GlassStyle {
     public static void apply(View view){
         AppearanceProfiles.ResolvedAppearanceConfig config = AppearanceController.getActiveConfig();
         boolean animatedBg=com.lenerd46.spotifyplus.hooks.ThemeHook.usesAnimatedBackground();
-        if(!config.glassEnabled()&&!animatedBg&&changed.isEmpty())return;
+        if(!config.glassEnabled()&&!animatedBg&&changed.isEmpty()&&!GlassChip.hasAppliedViews())return;
         String resource = resourceName(view);
-        if (GlassTargets.filterChip(view.getClass().getName(),resource)) {
+        if (GlassTargets.taggedChip(view.getTag()) || GlassTargets.filterChip(view.getClass().getName(),resource)) {
             GlassChip.apply(view,config);
             return;
         }
@@ -86,7 +87,7 @@ public final class GlassStyle {
             if (old!=null) restore(view);
             old=new Saved(view);changed.put(view,old);
         }
-        if (isNavigation(resource) && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams m) {
+        if (GlassTargets.navigation(resource) && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams m) {
             int leftMargin=old.marginLeft+FeatureSheets.dp(view.getContext(),12);
             int rightMargin=old.marginRight+FeatureSheets.dp(view.getContext(),12);
             android.view.WindowInsets insets=view.getRootWindowInsets();
@@ -109,7 +110,8 @@ public final class GlassStyle {
         if (old.decoration!=null) old.decoration.release();
         else if (view.getBackground() instanceof Surface previous) previous.release();
         old.decoration=new Surface(view,radius,config,cardSurface,playerSurface);
-        if (playerSurface) players.put(view,old.decoration);
+        if (old.decoration.playerSurface) players.put(view,old.decoration);
+        else players.remove(view);
         view.setBackground(old.decoration);
         view.setPadding(left,top,right,bottom);
     }
@@ -123,14 +125,24 @@ public final class GlassStyle {
         HeaderLayers.refreshSavedPalette(view,refresh,old,next);
     }
 
+    private static boolean isSharedInUse(SharedGlassBackdrop candidate) {
+        for (Surface other : players.values()) {
+            if (other != null && other.shared == candidate) return true;
+        }
+        return false;
+    }
+
     /** Release a glass-owned background before another renderer takes ownership. */
     public static void restore(View view) {
         GlassChip.restore(view);
         Surface player = players.remove(view);
-        if (player != null && player.shared != null) {
-            player.shared.clear();
-            player.shared=null;
-            player.lens=null;
+        if (player != null) {
+            SharedGlassBackdrop shared = player.shared;
+            player.shared = null;
+            player.releaseLens();
+            if (shared != null && !isSharedInUse(shared)) {
+                shared.clear();
+            }
         }
         Saved old = changed.remove(view);
         if (old == null) return;
@@ -153,19 +165,30 @@ public final class GlassStyle {
         return view.getBackground() instanceof Surface surface && surface.playerSurface;
     }
 
-    private static boolean isNavigation(String resource){
-        return resource.contains("bottom_navigation")||resource.equals("navigation_bar")||resource.equals("navigation_bar_container")||resource.equals("bottom_nav");
-    }
     private static final class Observer implements Runnable, ViewTreeObserver.OnWindowFocusChangeListener,
             ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnScrollChangedListener, ViewTreeObserver.OnPreDrawListener {
         private SharedGlassBackdrop shared;
         private final ArrayList<View> targets=new ArrayList<>();
+        private final BackdropRefreshClock refreshClock=new BackdropRefreshClock();
         private boolean gpuFailed, wakeScheduled;
         private final int[] cropLocation=new int[2];
         private final Runnable wake=()-> {
             wakeScheduled=false;
-            if (this.running) requestFrame();
+            if (this.running) {
+                refreshClock.markSelfInvalidated();
+                requestFrame();
+            }
         };
+        private final Runnable scrollTrailing = this::runScrollTrailing;
+        private void runScrollTrailing() {
+            long now = android.os.SystemClock.uptimeMillis();
+            refreshClock.onTrailingFired(now);
+            if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
+            gpuGeneration++;
+            bumpBackdropEpoch();
+            refreshClock.markSelfInvalidated();
+            invalidateCapturedSurfaces();
+        }
         private void requestFrame() { root.invalidate(); }
 
         private void releaseShared() {
@@ -176,7 +199,8 @@ public final class GlassStyle {
             for (Surface player : players.values()) {
                 if (player.shared==shared) {
                     player.shared=null;
-                    player.lens=null;
+                    player.releaseLens();
+                    refreshClock.markSelfInvalidated();
                     player.invalidateSelf();
                 }
             }
@@ -190,17 +214,23 @@ public final class GlassStyle {
                 if (shared!=null) releaseShared();
                 return true;
             }
+            boolean anyControlInvalidated=false;
             try {
                 for (View view : players.keySet()) {
                     Surface player = players.get(view);
                     if (view.getRootView()!=root || player==null || view.getBackground()!=player
                             || !view.isShown() || view.getWidth()<=0 || view.getHeight()<=0) continue;
+                    if (player.controlInvalidated) {
+                        player.controlInvalidated=false;
+                        anyControlInvalidated=true;
+                    }
                     if (player.controls!=null) {
                         try {
                             player.controls.update(view);
                         } catch (RuntimeException failure) {
                             player.controls.reset();
                             player.controls=null;
+                            refreshClock.markSelfInvalidated();
                             player.invalidateSelf();
                             android.util.Log.w("SpotifyPlusAppearance","Control feedback unavailable",failure);
                         }
@@ -212,6 +242,8 @@ public final class GlassStyle {
                     if (shared!=null) releaseShared();
                     return true;
                 }
+                boolean externalFrame=refreshClock.consumeExternalPreDraw() && !anyControlInvalidated;
+                if (shared!=null && externalFrame) gpuGeneration++;
                 if (shared==null) shared=new SharedGlassBackdrop();
                 long now=android.os.SystemClock.uptimeMillis();
                 boolean updated=shared.prepare(targets,config,backdropEpoch+gpuGeneration,now);
@@ -228,17 +260,21 @@ public final class GlassStyle {
                     if (active!=null && player.shared==null) player.releaseBackdrop();
                     // A child can translate inside a stationary outer container.
                     // Refresh its crop even when the union of the controls is unchanged.
+                    boolean needsInvalidate=updated || player.shared!=active;
                     if (active!=null) {
                         targets.get(i).getLocationInWindow(cropLocation);
                         if (player.cropX!=cropLocation[0] || player.cropY!=cropLocation[1]) {
                             player.cropX=cropLocation[0];
                             player.cropY=cropLocation[1];
-                            player.invalidateSelf();
+                            needsInvalidate=true;
                         }
                     }
-                    if (updated || player.shared!=active) player.invalidateSelf();
-                    if (active==null) player.lens=null;
+                    if (active==null) player.releaseLens();
                     player.shared=active;
+                    if (needsInvalidate) {
+                        refreshClock.markSelfInvalidated();
+                        player.invalidateSelf();
+                    }
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
                 gpuFailed=true;
@@ -255,7 +291,7 @@ public final class GlassStyle {
         boolean scheduled;
         long lastLayoutSignature = Long.MIN_VALUE;
         long lastVisitAt;
-        long lastScrollEpochAt, gpuGeneration;
+        long gpuGeneration;
         Observer(View root) { this.root = root; }
         void start() {
             if (!AppearanceController.getActiveConfig().glassEnabled() || !root.hasWindowFocus()) return;
@@ -293,11 +329,14 @@ public final class GlassStyle {
             if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
             long now = android.os.SystemClock.uptimeMillis();
             gpuGeneration++;
-            long interval = Math.max(120L, AppearanceController.getActiveConfig().captureIntervalMs());
-            if (now - lastScrollEpochAt >= interval) {
-                lastScrollEpochAt = now;
+            long delay = refreshClock.onScroll(now, AppearanceController.getActiveConfig().captureIntervalMs());
+            if (delay == 0L) {
+                root.removeCallbacks(scrollTrailing);
                 bumpBackdropEpoch();
+                refreshClock.markSelfInvalidated();
                 invalidateCapturedSurfaces();
+            } else if (delay > 0L) {
+                root.postDelayed(scrollTrailing, delay);
             }
         }
         @Override public void run() {
@@ -316,6 +355,8 @@ public final class GlassStyle {
             running = false;
             scheduled = false;
             root.removeCallbacks(this);
+            root.removeCallbacks(scrollTrailing);
+            refreshClock.reset();
             for (Surface player : players.values()) {
                 View view = player.owner.get();
                 if (view!=null && view.getRootView()==root && player.controls!=null) {
@@ -453,6 +494,7 @@ public final class GlassStyle {
         private SharedGlassBackdrop shared;
         private PlayerGlassTint playerTint;
         private GlassControls controls;
+        private volatile boolean controlInvalidated;
         private GlassLens lens;
         private boolean lensFailed;
         private int cropX, cropY;
@@ -482,7 +524,10 @@ public final class GlassStyle {
                     : "menus".equals(role) ? BackdropBlur.Profile.SHEET : BackdropBlur.Profile.UNIFORM;
             if (this.playerSurface && (view instanceof ViewGroup || view.isClickable())) {
                 controls = new GlassControls(GlassTargets.navigation(resourceName(view)),
-                        view.getResources().getDisplayMetrics().density,config,this::invalidateSelf);
+                        view.getResources().getDisplayMetrics().density,config,() -> {
+                            controlInvalidated = true;
+                            invalidateSelf();
+                        });
             }
             updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
         }
@@ -520,6 +565,12 @@ public final class GlassStyle {
             strokeShader = null;
             invalidateSelf();
         }
+        void releaseLens() {
+            if (lens != null) {
+                lens.release();
+                lens = null;
+            }
+        }
         void release() {
             if (controls!=null) controls.reset();
             releaseBackdrop();
@@ -527,7 +578,7 @@ public final class GlassStyle {
         void releaseBackdrop() {
             View view = owner.get();
             if (view != null && captureTask != null) view.removeCallbacks(captureTask);
-            lens = null;
+            releaseLens();
             pending = false; captureTask = null;
             if (backdrop != null) {
                 Bitmap retired=backdrop;
@@ -552,7 +603,7 @@ public final class GlassStyle {
                 } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
                     // A shader failure must not disable the shared Android 12 blur.
                     lensFailed = true;
-                    lens = null;
+                    releaseLens();
                     android.util.Log.w("SpotifyPlusAppearance", "Glass lens unavailable", failure);
                 }
             }

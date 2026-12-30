@@ -48,15 +48,35 @@ final class GlassLens {
     private final RenderNode crop = new RenderNode("Plus glass lens");
     private final RuntimeShader shader = new RuntimeShader(SOURCE);
     private int width, height;
+    private int intensity = -1;
     private final int[] position = new int[2];
     private int cropX, cropY;
     private SharedGlassBackdrop recorded;
     private long revision;
     private float radius, density;
 
-    // The owning Surface is replaced whenever the appearance config changes.
     GlassLens(int intensity) {
+        setIntensity(intensity);
+    }
+
+    void setIntensity(int intensity) {
+        if (this.intensity == intensity) return;
+        this.intensity = intensity;
         shader.setFloatUniform("strength", intensity / 100f);
+        recorded = null;
+        if (width > 0 && height > 0) {
+            crop.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "backdrop"));
+        }
+    }
+
+    void release() {
+        crop.setRenderEffect(null);
+        if (crop.hasDisplayList()) crop.discardDisplayList();
+        recorded = null;
+        width = 0;
+        height = 0;
+        radius = 0f;
+        density = 0f;
     }
 
     boolean draw(Canvas canvas, SharedGlassBackdrop shared, View view, float cornerRadius) {

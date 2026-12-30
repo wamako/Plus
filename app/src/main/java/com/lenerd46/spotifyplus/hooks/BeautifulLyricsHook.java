@@ -95,6 +95,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
     private LyricsSyncEditor syncEditor;
     private ImageView syncButton;
     private TextView syncOffsetChip;
+    private GradientDrawable syncOffsetChipBg;
     private ImageView reportButton;
     private SpotifyTrack activeLyricsTrack;
     private Bitmap activeLyricsAlbumArt;
@@ -1197,6 +1198,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
         overlayActivity = null;
         LyricsPhase3Settings.applyKeepScreenOn(activity, false);
         syncOffsetChip = null;
+        syncOffsetChipBg = null;
         activeLyricsTrack = null;
         activeLyricsAlbumArt = null;
         activeLyricsAccentColor = LyricsPhase3Settings.COLOR_CHARCOAL_FLOOR;
@@ -2250,8 +2252,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
         chipBg.setCornerRadius(dpToPx(16, activity));
         chipBg.setColor(0x28FFFFFF);
         chipBg.setStroke(dpToPx(1, activity), 0x44FFFFFF);
+        syncOffsetChipBg = chipBg;
         syncOffsetChip.setBackground(chipBg);
-        syncOffsetChip.setTag("plus:action");
+        syncOffsetChip.setTag("plus:chip");
         syncOffsetChip.setOnClickListener(v -> showOffsetAdjustmentDialog(activity));
         rightContainer.addView(syncOffsetChip, 0);
         updateSyncOffsetChip();
@@ -2267,8 +2270,11 @@ public class BeautifulLyricsHook extends SpotifyHook {
         Runnable apply = () -> {
             if (syncOffsetChip == null) return;
             syncOffsetChip.setText(label);
-            if (syncOffsetChip.getBackground() instanceof GradientDrawable) {
-                GradientDrawable bg = (GradientDrawable) syncOffsetChip.getBackground();
+            syncOffsetChip.setActivated(offsetMs != 0);
+            GradientDrawable bg = syncOffsetChipBg != null
+                    ? syncOffsetChipBg
+                    : (syncOffsetChip.getBackground() instanceof GradientDrawable g ? g : null);
+            if (bg != null) {
                 bg.setColor(offsetMs == 0 ? 0x26FFFFFF : 0x4D1DB954);
                 bg.setStroke(dpToPx(1, activity), offsetMs == 0 ? 0x44FFFFFF : 0xCC1ED760);
             }

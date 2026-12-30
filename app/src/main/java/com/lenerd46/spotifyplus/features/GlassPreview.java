@@ -98,18 +98,41 @@ final class GlassPreview extends TextView {
 
     private boolean drawLens(Canvas canvas) {
         if (Build.VERSION.SDK_INT<33 || !config.lensEnabled(Build.VERSION.SDK_INT)
-                || !canvas.isHardwareAccelerated()) return false;
-        int intensity=config.lensIntensity();
-        try {
-            if (strength!=intensity) {
-                strength=intensity;
-                lens=new GlassLens(intensity);
+                || !canvas.isHardwareAccelerated()) {
+            if (lens!=null) {
+                lens.release();
+                lens=null;
+                strength=-1;
             }
-            return lens!=null && lens.preview(canvas,this,backdrop,bounds,paint);
-        } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
-            lens=null;
             return false;
         }
+        int intensity=config.lensIntensity();
+        try {
+            if (lens==null) {
+                lens=new GlassLens(intensity);
+                strength=intensity;
+            } else if (strength!=intensity) {
+                strength=intensity;
+                lens.setIntensity(intensity);
+            }
+            return lens.preview(canvas,this,backdrop,bounds,paint);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError unavailable) {
+            if (lens!=null) {
+                lens.release();
+                lens=null;
+            }
+            strength=-1;
+            return false;
+        }
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (lens!=null) {
+            lens.release();
+            lens=null;
+        }
+        strength=-1;
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas canvas) {

@@ -184,8 +184,9 @@ public final class ThemePaletteGenerator {
         }
 
         // Accent: punchy, jewel-saturated pop for active filter chips ("All"), Play buttons, and mini-player checkmarks.
+        boolean accentChromatic = vibrant[1] >= 0.08f;
         int accent;
-        if (chromatic) {
+        if (accentChromatic) {
             float accentSat = clamp(Math.max((float) Math.pow(vibrant[1], 0.45) * 1.15f, 0.88f), 0.85f, 1.00f);
             double accentTargetLum = resolved == Style.LIGHT ? 0.58 : 0.50;
             accent = colorAtLuminanceUnbounded(vibrant[0], accentSat, accentTargetLum);
@@ -198,7 +199,7 @@ public final class ThemePaletteGenerator {
         int accentHighlight = ThemeContrast.blend(accent, WHITE, 0.14f) | 0xFF000000;
         int accentPress = ThemeContrast.blend(accent, NEAR_BLACK, 0.18f) | 0xFF000000;
         int accentText = ensureOnMultiple(
-                chromatic ? ThemeContrast.blend(accent, WHITE, resolved == Style.LIGHT ? 0.38f : 0.14f) | 0xFF000000 : WHITE,
+                accentChromatic ? ThemeContrast.blend(accent, WHITE, resolved == Style.LIGHT ? 0.38f : 0.14f) | 0xFF000000 : WHITE,
                 new int[]{background, surface},
                 4.55
         );

@@ -8,14 +8,20 @@ public final class GlassTargets {
         if ("plus:card".equals(tag) || "plus:action".equals(tag)) return "cards";
         return null;
     }
+    static boolean taggedChip(Object tag) {
+        return "plus:chip".equals(tag);
+    }
     static boolean navigation(String id) {
-        return id.equals("bottom_navigation") || id.equals("bottom_navigation_container")
-                || id.equals("navigation_bar") || id.equals("navigation_bar_container")
-                || id.equals("bottom_nav") || id.equals("bottom_bar") || id.equals("tab_bar");
+        if (id == null || id.isEmpty()) return false;
+        String lower = id.toLowerCase(Locale.ROOT);
+        return lower.equals("bottom_navigation") || lower.equals("bottom_navigation_container")
+                || lower.equals("navigation_bar") || lower.equals("navigation_bar_container")
+                || lower.equals("bottom_nav") || lower.equals("bottom_bar") || lower.equals("tab_bar");
     }
     static boolean filterChip(String type, String id) {
-        return type.endsWith(".ChipButtonView") || id.equals("filter_chip")
-                || id.equals("library_filter_type_chip") || id.equals("podcast_topic_chip");
+        String lowerId = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        return (type != null && type.endsWith(".ChipButtonView")) || lowerId.equals("filter_chip")
+                || lowerId.equals("library_filter_type_chip") || lowerId.equals("podcast_topic_chip");
     }
 
     private static boolean sheet(String id) {

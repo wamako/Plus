@@ -48,7 +48,7 @@ public final class LyricsBackgroundView extends FrameLayout {
     private void selectStyle() {
         var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
         // Keep the latest thumbnail for restoration, without starting a hidden render thread.
-        if (themeBackdrop && (!isAttachedToWindow() || config.opaqueThemeBackground())) {
+        if (!isAttachedToWindow() || (themeBackdrop && config.opaqueThemeBackground())) {
             if (renderer!=null) removeAllViews();
             renderer=null;
             return;

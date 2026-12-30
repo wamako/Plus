@@ -14,7 +14,7 @@ const storage = SpotifyPlus.Platform.Storage;
 const prefix = '@unified/';
 const layoutDefaults: Layout = { schema_version: 1, density: 'comfortable', width: 'adaptive' };
 const appearanceKeys = [
-    'preset','enabled','headers','player','menus','cards','amoled_enabled','contrast_mode',
+    'preset','glass_style','enabled','headers','player','menus','cards','amoled_enabled','contrast_mode',
     'reduced_transparency_mode','reduced_motion_mode','override_blur_level','override_glass_intensity',
     'override_scrim_opacity','override_capture_interval_ms','override_artwork_gradients','override_background_motion','intensity',
 ];

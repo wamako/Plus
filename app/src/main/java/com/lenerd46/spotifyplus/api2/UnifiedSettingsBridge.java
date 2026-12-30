@@ -221,7 +221,7 @@ public final class UnifiedSettingsBridge {
             case "override_blur_level" -> value instanceof Integer i && i >= 0 && i <= 3;
             case "intensity","override_glass_intensity" -> value instanceof Integer i && i >= 0 && i <= 100;
             case "override_scrim_opacity" -> value instanceof Integer i && i >= 0 && i <= 255;
-            case "override_capture_interval_ms" -> value instanceof Integer && Set.of(0,120,250,500).contains(value);
+            case "override_capture_interval_ms" -> value instanceof Integer i && (i == 0 || (i >= 100 && i <= 2000));
             case "override_artwork_gradients","override_background_motion" -> value instanceof Integer && Set.of(0,1).contains(value);
             default -> false;
         };

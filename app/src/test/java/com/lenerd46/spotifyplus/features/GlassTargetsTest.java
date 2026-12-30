@@ -38,4 +38,21 @@ public class GlassTargetsTest {
         assertNull(GlassTargets.category("android.widget.ImageView","cover_art",true));
         assertNull(GlassTargets.category("android.widget.TextView","title",false));
     }
+    @Test public void syncOffsetChipTagUsesRimOnlyChipPathAndNeverOpaqueCard() {
+        assertTrue(GlassTargets.taggedChip("plus:chip"));
+        assertFalse(GlassTargets.taggedChip("plus:action"));
+        assertFalse(GlassTargets.taggedChip(null));
+        assertNull(GlassTargets.taggedCategory("plus:chip"));
+    }
+    @Test public void navigationAndFilterChipHelpersAreCaseInsensitiveAndNullSafe() {
+        for (String id : new String[]{"Navigation_Bar","BOTTOM_NAVIGATION_CONTAINER","Bottom_Nav","TAB_BAR","Bottom_Bar"}) {
+            assertTrue(id, GlassTargets.navigation(id));
+        }
+        assertFalse(GlassTargets.navigation(null));
+        assertFalse(GlassTargets.navigation(""));
+        assertFalse(GlassTargets.navigation("navigation_bar_window_insets_space"));
+        assertTrue(GlassTargets.filterChip("android.widget.Button","LIBRARY_FILTER_TYPE_CHIP"));
+        assertTrue(GlassTargets.filterChip("android.widget.Button","Filter_Chip"));
+        assertFalse(GlassTargets.filterChip(null,null));
+    }
 }

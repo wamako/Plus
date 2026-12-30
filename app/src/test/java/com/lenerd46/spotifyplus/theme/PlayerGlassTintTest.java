@@ -124,4 +124,58 @@ public class PlayerGlassTintTest {
             }
         }
     }
+
+    @Test public void songChangesReachGlassEvenWhenSecondaryAndAccentStayTheSame() {
+        for (String style : new String[]{"crystal","liquid_glass","frosted","artwork"}) {
+            var cfg=config(Map.of("enabled",true,"glass_style",style));
+            int secondary=0xff92294d, accent=0xffea98ca;
+            int purple=GlassThemeTint.artworkSurface(cfg,0xff54107b,secondary);
+            int green=GlassThemeTint.artworkSurface(cfg,0xff006536,secondary);
+            var first=PlayerGlassTint.resolve(cfg,true,purple,secondary,accent);
+            var second=PlayerGlassTint.resolve(cfg,true,green,secondary,accent);
+            assertNotEquals(style,first.tint(),second.tint());
+            assertNotEquals(style,first.tint(),first.endTint());
+            assertNotEquals(style,GlassThemeTint.resolveCard(cfg,true,purple,secondary,accent).baseColor(),
+                    GlassThemeTint.resolveCard(cfg,true,green,secondary,accent).baseColor());
+        }
+    }
+
+    @Test public void gradientKeepsControlsReadableAcrossArtworkAndManualOpacity() {
+        var art=new ArtworkColorExtractor.Swatches(0xff831aea,0xfff2572a,0xff11eeee);
+        for (var mode : ThemePaletteGenerator.Style.values()) {
+            var colors=ThemePaletteGenerator.generate(art,mode);
+            for (var style : AppearanceProfiles.Style.values()) {
+                for (int opacity : new int[]{-1,0,95,200,255}) {
+                    var cfg=config(Map.of("enabled",true,"glass_style",style.key(),"override_scrim_opacity",opacity));
+                    int base=GlassThemeTint.artworkSurface(cfg,colors.get("background"),colors.get("surface"));
+                    var t=PlayerGlassTint.resolve(cfg,true,base,colors.get("surfaceHighlight"),colors.get("accent"));
+                    assertEquals(cfg.scrimAlpha(),t.endTint()>>>24);
+                    for (int i=0;i<=16;i++) {
+                        int stop=ThemeContrast.blend(t.tint(),t.endTint(),i/16f);
+                        var sample=new PlayerGlassTint(t.fallback(),stop,t.darken());
+                        int result=ThemeContrast.over(t.fallback().sheenContrastOverlay(),composite(sample,0xffffffff));
+                        assertTrue(style.key(),ThemeContrast.ratio(0xffffffff,result)>=4.5);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test public void artworkVeilAndPlayerRespectOptOuts() {
+        int overlay=0xc0390b59, secondary=0xffad358d;
+        var cfg=config(Map.of("enabled",true));
+        var stops=AnimatedThemePalette.artworkVeil(overlay,secondary,true,cfg);
+        assertNotEquals(stops[0],stops[1]);
+        for (int stop : stops) assertTrue(ThemeContrast.ratio(0xffffffff,ThemeContrast.over(stop,0xffffffff))>=4.5);
+        assertArrayEquals(new int[]{overlay,overlay},AnimatedThemePalette.artworkVeil(overlay,secondary,false,cfg));
+        for (var prefs : java.util.List.of(Map.of("glass_style","classic"),Map.of("override_artwork_gradients",0),
+                Map.of("reduced_transparency_mode","on"),Map.of("contrast_mode","high"),Map.of("amoled_enabled",true))) {
+            var values=new java.util.HashMap<String,Object>(prefs);
+            values.put("enabled",true);
+            var limited=config(values);
+            assertArrayEquals(new int[]{overlay,overlay},AnimatedThemePalette.artworkVeil(overlay,secondary,true,limited));
+            var tint=PlayerGlassTint.resolve(limited,true,overlay,secondary,0xffea98ca);
+            assertEquals(tint.tint(),tint.endTint());
+        }
+    }
 }

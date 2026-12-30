@@ -146,7 +146,13 @@ final class GlassControls {
         float r = Math.min(box.width(),box.height())*.5f;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(fill);
-        paint.setAlpha(alpha * (active ? 160 : 112) / 255);
+        int selectedAlpha = config.highContrast() ? 180 : switch (config.style()) {
+            case CRYSTAL -> 88;
+            case FROSTED -> 140;
+            case ARTWORK -> 152;
+            default -> 112;
+        };
+        paint.setAlpha(alpha * (active ? 192 : selectedAlpha) / 255);
         canvas.drawRoundRect(box,r,r,paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp * (config.highContrast() ? 1.5f : .8f));

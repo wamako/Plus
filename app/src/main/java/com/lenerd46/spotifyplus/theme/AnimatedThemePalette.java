@@ -92,5 +92,23 @@ public final class AnimatedThemePalette {
         return (outAlpha << 24) | (bg & 0x00FFFFFF);
     }
 
+    /** Keep the live brightness sample's alpha and cap both stops over white artwork. */
+    static int[] artworkVeil(int overlay, int secondary, boolean auto,
+                             AppearanceProfiles.ResolvedAppearanceConfig config) {
+        if (!auto || !config.glassEnabled() || config.classic() || !config.artworkGradients()
+                || config.opaqueThemeBackground()) return new int[]{overlay, overlay};
+        int start = overlay | 0xff000000;
+        int end = ThemeContrast.blend(start, secondary | 0xff000000, .74f);
+        int alpha = overlay >>> 24;
+        int[] stops = {start, end};
+        for (int i=0; i<stops.length; i++) {
+            int shade = ThemeContrast.scrimAlpha(stops[i], 0, 4.7);
+            stops[i] = ThemeContrast.over(shade << 24, stops[i]);
+            alpha = ThemeContrast.readableScrim(0xffffffff, stops[i], 0, alpha, 4.7);
+        }
+        for (int i=0; i<stops.length; i++) stops[i] = (alpha << 24) | (stops[i] & 0xffffff);
+        return stops;
+    }
+
     private AnimatedThemePalette() {}
 }

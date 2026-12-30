@@ -96,7 +96,7 @@ final class SharedBackdropFixture {
         Paint paint=new Paint();
         paint.setColor(Color.WHITE);
         canvas.drawRect(40,0,80,160,paint);
-        PlayerGlass.draw(canvas,colors,255);
+        PlayerGlass.draw(canvas,colors,255,paint,PlayerGlass.gradient(colors,0,80));
         canvas.drawColor(colors.fallback().sheenContrastOverlay());
         canvas.restore();
     }

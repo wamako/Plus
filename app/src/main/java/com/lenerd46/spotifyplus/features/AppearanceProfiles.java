@@ -59,6 +59,17 @@ public final class AppearanceProfiles {
             return category != null && glassEnabled && category(category) && (!shared || !reducedTransparency);
         }
         public boolean captureEnabled() { return captureSafe && !powerSave && blurPasses > 0 && captureIntervalMs > 0; }
+        public int navigationFade(int color) {
+            if (!wantsGlass("player",true) || !captureEnabled() || classic() || paletteModified()
+                    || scrimAlpha == 255) return color;
+            int limit = switch (style) {
+                case CRYSTAL -> 24;
+                case LIQUID_GLASS -> 56;
+                case ARTWORK -> 80;
+                default -> 108;
+            };
+            return (Math.min(color >>> 24, limit) << 24) | (color & 0xffffff);
+        }
         public boolean animateFrost() { return captureEnabled() && backgroundMotion; }
         public boolean opaqueThemeBackground() { return amoled || highContrast || reducedTransparency; }
         public boolean animateThemeFrost() { return animateFrost() && !opaqueThemeBackground(); }

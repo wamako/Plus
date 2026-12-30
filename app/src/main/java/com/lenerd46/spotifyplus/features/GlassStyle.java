@@ -88,8 +88,8 @@ public final class GlassStyle {
             old=new Saved(view);changed.put(view,old);
         }
         if (GlassTargets.navigation(resource) && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams m) {
-            int leftMargin=old.marginLeft+FeatureSheets.dp(view.getContext(),12);
-            int rightMargin=old.marginRight+FeatureSheets.dp(view.getContext(),12);
+            int leftMargin=old.marginLeft+FeatureSheets.dp(view.getContext(),config.classic() ? 12 : 18);
+            int rightMargin=old.marginRight+FeatureSheets.dp(view.getContext(),config.classic() ? 12 : 18);
             android.view.WindowInsets insets=view.getRootWindowInsets();
             int systemBottom=insets==null?0:android.os.Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.navigationBars()).bottom:insets.getSystemWindowInsetBottom();
             int bottom=old.marginBottom+systemBottom+FeatureSheets.dp(view.getContext(),8);
@@ -509,7 +509,7 @@ public final class GlassStyle {
         final RectF drawRect=new RectF();
         final Path clipPath=new Path();
         int cachedLeft=Integer.MIN_VALUE,cachedTop=Integer.MIN_VALUE,cachedRight=Integer.MIN_VALUE,cachedBottom=Integer.MIN_VALUE;
-        LinearGradient fillShader,strokeShader;
+        LinearGradient fillShader,strokeShader,playerGradient;
         Surface(View view,float radius,int intensity) {
             this(view, radius, AppearanceProfiles.resolve(Collections.singletonMap("intensity",intensity),
                     AppearanceProfiles.SystemAccessibilityState.DEFAULT), false, false);
@@ -674,6 +674,7 @@ public final class GlassStyle {
                     updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
                     currentTint = resolvedTint;
                 }
+                playerGradient=PlayerGlass.gradient(playerTint,drawRect.left,drawRect.right);
                 fillShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,currentTint.sheenColors(),null,Shader.TileMode.CLAMP);
                 strokeShader=new LinearGradient(drawRect.left,drawRect.top,drawRect.right,drawRect.bottom,currentTint.strokeColors(),null,Shader.TileMode.CLAMP);
             }
@@ -701,7 +702,7 @@ public final class GlassStyle {
                 c.drawBitmap(backdrop,null,drawRect,paint);
             }
             if (playerSurface && (gpu || bitmap)) {
-                PlayerGlass.draw(c,playerTint,alpha);
+                PlayerGlass.draw(c,playerTint,alpha,paint,playerGradient);
             } else {
                 paint.setColor(bitmap ? backdropBase : flatBase);
                 int scrim = bitmap ? backdropScrim : flatScrim;
@@ -717,7 +718,7 @@ public final class GlassStyle {
             if (controls!=null && !GlassBackdrop.isCapturing()) controls.draw(c,alpha);
             c.restoreToCount(save);
             paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,radius,radius,paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : playerSurface && !config.highContrast() ? 2f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
         }
         private void capture(View view){
             if(covered(view)||capturing||GlassBackdrop.isCapturing()||view==view.getRootView()||!AppearanceController.getActiveConfig().captureEnabled()||!view.isAttachedToWindow()||!view.hasWindowFocus()||!view.isShown()||view.getBackground()!=this||view.getWidth()==0||view.getHeight()==0)return;

@@ -7,7 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.content.res.ColorStateList;
 import android.view.ViewTreeObserver;
@@ -74,9 +74,8 @@ public final class AnimatedThemeBackground {
             releaseBackdrops();
         }
         if (view != null) {
-            if (previous==null || previous.amoled()!=next.amoled() || previous.highContrast()!=next.highContrast()
-                    || previous.reducedTransparency()!=next.reducedTransparency()
-                    || previous.backgroundMotion()!=next.backgroundMotion()) dimming.setColor(initialDimming(next));
+            setDimming(AnimatedThemePalette.backdropOverlay(ThemeHook.BACKGROUND,
+                    ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
             view.invalidate();
         }
         if (glass != null) glass.invalidateSelf();
@@ -94,7 +93,7 @@ public final class AnimatedThemeBackground {
         dimmingDirty = true;
         surfacesDirty = true;
         forceChromeUpdate = true;
-        dimming.setColor(AnimatedThemePalette.backdropOverlay(
+        setDimming(AnimatedThemePalette.backdropOverlay(
                 ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
         if (artwork == null) {
             Bitmap fallback = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
@@ -118,7 +117,15 @@ public final class AnimatedThemeBackground {
     private Canvas artworkCanvas;
     private final Paint artworkPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect artworkBounds = new Rect(0, 0, 100, 100);
-    private final ColorDrawable dimming = new ColorDrawable(AnimatedThemePalette.SCRIM);
+    private final GradientDrawable dimming = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{AnimatedThemePalette.SCRIM, AnimatedThemePalette.SCRIM});
+    private int dimmingColor;
+
+    private void setDimming(int color) {
+        dimmingColor = color;
+        dimming.setColors(AnimatedThemePalette.artworkVeil(color, ThemeHook.SURFACE_HIGHLIGHT,
+                ThemeHook.artworkGlassActive(), config()));
+    }
     private double lastSampledMaxLum = 0.25;
     private Bitmap brightnessSample;
     private Canvas brightnessCanvas;
@@ -312,7 +319,7 @@ public final class AnimatedThemeBackground {
         previousConfig=config();
         view = new LyricsBackgroundView(next, image, true);
         if (artwork == null) image.recycle();
-        dimming.setColor(initialDimming(config()));
+        setDimming(initialDimming(config()));
         view.setForeground(dimming);
         view.setClickable(false);
         view.setFocusable(false);
@@ -362,16 +369,16 @@ public final class AnimatedThemeBackground {
             lastSampledMaxLum = maxLum;
             int targetColor = AnimatedThemePalette.backdropOverlay(
                     ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), maxLum, activeConfig);
-            int currentColor = dimming.getColor();
+            int currentColor = dimmingColor;
             if ((currentColor & 0x00FFFFFF) != (targetColor & 0x00FFFFFF)) {
-                dimming.setColor(targetColor);
+                setDimming(targetColor);
                 dimmingDirty = false;
             } else {
                 int currentAlpha = currentColor >>> 24;
                 int targetAlpha = targetColor >>> 24;
                 int nextAlpha = targetAlpha >= currentAlpha ? targetAlpha : Math.max(targetAlpha, currentAlpha - 8);
                 if (nextAlpha != currentAlpha) {
-                    dimming.setColor((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
+                    setDimming((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
                     dimmingDirty = nextAlpha != targetAlpha;
                 } else {
                     dimmingDirty = false;
@@ -380,7 +387,7 @@ public final class AnimatedThemeBackground {
         } catch (RuntimeException | OutOfMemoryError error) {
             dimmingDirty = false;
             releaseBackdrops();
-            dimming.setColor(initialDimming(activeConfig));
+            setDimming(initialDimming(activeConfig));
             com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
         }
     }

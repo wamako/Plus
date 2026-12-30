@@ -25,6 +25,14 @@ public final class GlassThemeTint {
 
     private GlassThemeTint() {}
 
+    /** The background carries the dominant artwork hue, the surface its supporting hue. */
+    public static int artworkSurface(AppearanceProfiles.ResolvedAppearanceConfig config,
+                                     int background, int surface) {
+        if (!config.glassEnabled() || config.classic() || config.paletteModified()) return surface;
+        return ThemeContrast.blend(surface | 0xff000000, background | 0xff000000, .64f);
+    }
+
+
     /**
      * Resolves Liquid Glass colors for a floating pill or glass surface.
      *
@@ -115,6 +123,13 @@ public final class GlassThemeTint {
                 argb(config.highContrast() ? strokeAlpha : Math.round(strokeAlpha * 0.65f), rimBotRgb)
         };
 
+        if (!config.classic() && !config.paletteModified()) {
+            // Alternate a specular glint and a quiet edge without adding another draw pass.
+            stroke = new int[]{argb(strokeAlpha, rimTopRgb), argb(strokeAlpha / 5, opaqueHighlight),
+                    argb(strokeAlpha / 2, opaqueAccent), argb(strokeAlpha / 6, opaqueHighlight),
+                    argb(strokeAlpha * 3 / 4, rimBotRgb)};
+        }
+
         // Translucency vs solid fallback:
         // - Reduced Transparency -> opaque (255) jewel-toned pill surface
         // - Performance / blur disabled -> higher-opacity (floor 216) song-tinted pill surface
@@ -178,9 +193,9 @@ public final class GlassThemeTint {
     private static int styledSurface(AppearanceProfiles.ResolvedAppearanceConfig config, int color, int accent) {
         if (config.amoled() || config.highContrast()) return color;
         return switch (config.style()) {
-            case CRYSTAL -> ThemeContrast.blend(color,0xff070e18,.78f);
-            case FROSTED -> ThemeContrast.blend(color,0xff697787,.64f);
-            case ARTWORK -> ThemeContrast.blend(color,accent,.68f);
+            case CRYSTAL -> ThemeContrast.blend(color,0xff070e18,.44f);
+            case FROSTED -> ThemeContrast.blend(color,0xff858392,.48f);
+            case ARTWORK -> ThemeContrast.blend(color,accent,.50f);
             default -> color;
         };
     }

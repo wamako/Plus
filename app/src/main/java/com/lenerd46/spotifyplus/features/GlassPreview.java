@@ -25,7 +25,7 @@ final class GlassPreview extends TextView {
     private int generation, strength=-1;
     private GlassLens lens;
     private PlayerGlassTint colors;
-    private LinearGradient sheen, rim;
+    private LinearGradient sheen, rim, playerGradient;
     private boolean glass, blur;
 
     GlassPreview(Context context) {
@@ -94,6 +94,7 @@ final class GlassPreview extends TextView {
         pill.inset(dp,dp);
         clip.reset();
         clip.addRoundRect(pill,pill.height()/2,pill.height()/2,Path.Direction.CW);
+        playerGradient=PlayerGlass.gradient(colors,pill.left,pill.right);
         sheen=new LinearGradient(0,0,getWidth(),getHeight(),colors.fallback().sheenColors(),null,Shader.TileMode.CLAMP);
         rim=new LinearGradient(0,0,getWidth(),getHeight(),colors.fallback().strokeColors(),null,Shader.TileMode.CLAMP);
     }
@@ -148,7 +149,7 @@ final class GlassPreview extends TextView {
             if (glass) {
                 if (blur) {
                     if (!drawLens(canvas)) canvas.drawBitmap(backdrop,null,bounds,paint);
-                    PlayerGlass.draw(canvas,colors,255);
+                    PlayerGlass.draw(canvas,colors,255,paint,playerGradient);
                 } else canvas.drawColor(colors.tint());
                 paint.setShader(sheen);
                 canvas.drawPath(clip,paint);

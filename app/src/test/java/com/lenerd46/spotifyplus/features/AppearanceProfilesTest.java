@@ -320,4 +320,24 @@ public class AppearanceProfilesTest {
             assertTrue(ThemeContrast.ratio(background,accent)>=3);
         }
     }
+
+    @Test public void navigationFadeRevealsArtworkOnlyWithLiveGlass() {
+        int fade=0xee563382;
+        int previous=0;
+        for (String style : new String[]{"crystal","liquid_glass","artwork","frosted"}) {
+            var cfg=resolveV1(Map.of("enabled",true,"glass_style",style));
+            int result=cfg.navigationFade(fade);
+            assertEquals(fade & 0xffffff,result & 0xffffff);
+            assertTrue((result>>>24)>previous && (result>>>24)<128);
+            previous=result>>>24;
+            assertEquals(0x10234567,cfg.navigationFade(0x10234567));
+        }
+        assertEquals(fade,resolveV1(Map.of()).navigationFade(fade));
+        for (var prefs : java.util.List.of(Map.of("glass_style","classic"),Map.of("preset","performance"),
+                Map.of("contrast_mode","high"),Map.of("reduced_transparency_mode","on"),Map.of("player",false))) {
+            Map<String,Object> values=new HashMap<>(prefs);
+            values.put("enabled",true);
+            assertEquals(fade,resolveV1(values).navigationFade(fade));
+        }
+    }
 }

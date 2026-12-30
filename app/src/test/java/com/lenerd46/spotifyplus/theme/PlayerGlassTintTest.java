@@ -88,4 +88,40 @@ public class PlayerGlassTintTest {
         assertEquals(manual.flatGlassBase(),colors.tint() | 0xff000000);
         assertEquals(0,colors.fallback().sheenContrastOverlay());
     }
+
+    @Test public void stylesSeparateOnTheSameThemeEvenInQualityAndFlatModes() {
+        for (String preset : new String[]{"balanced","quality","performance"}) {
+            for (boolean themed : new boolean[]{true,false}) {
+                var fills = new java.util.HashSet<Integer>();
+                var rims = new java.util.HashSet<Integer>();
+                var cards = new java.util.HashSet<Integer>();
+                var radii = new java.util.HashSet<Integer>();
+                for (String style : new String[]{"crystal","liquid_glass","frosted","artwork"}) {
+                    var cfg = config(Map.of("enabled",true,"glass_style",style,"preset",preset));
+                    int base=0xffc14622, highlight=0xffdf5933, accent=0xff62eafa;
+                    var tint = PlayerGlassTint.resolve(cfg,themed,base,highlight,accent);
+                    var card = GlassThemeTint.resolveCard(cfg,themed,base,highlight,accent);
+                    int pixel = composite(tint,0xff086e73);
+                    if (themed) {
+                        for (int previous : fills) {
+                            int distance = 0;
+                            for (int shift=0; shift<24; shift+=8) {
+                                distance += Math.abs(((previous >>> shift) & 255) - ((pixel >>> shift) & 255));
+                            }
+                            assertTrue(style + " too close on teal", distance >= 30);
+                        }
+                    }
+                    assertTrue(style, fills.add(pixel));
+                    assertTrue(style, rims.add(tint.fallback().strokeColors()[0]));
+                    assertTrue(style, cards.add(card.baseColor()));
+                    if (cfg.captureEnabled()) assertTrue(style, radii.add(cfg.radius()));
+                    for (int stop : tint.fallback().sheenColors()) {
+                        assertTrue(style,ThemeContrast.ratio(0xffffffff,ThemeContrast.over(stop,pixel))>=4.5);
+                    }
+                    var manual = config(Map.of("glass_style",style,"override_blur_level",2));
+                    assertEquals(3,manual.radius());
+                }
+            }
+        }
+    }
 }

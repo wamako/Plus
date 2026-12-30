@@ -16,6 +16,7 @@ final class GlassChip extends GradientDrawable {
     };
     private int generation = Integer.MIN_VALUE;
     private boolean high;
+    private AppearanceProfiles.Style style;
 
     static boolean hasAppliedViews() { return !chips.isEmpty(); }
 
@@ -41,13 +42,21 @@ final class GlassChip extends GradientDrawable {
 
     private void palette(View view, AppearanceProfiles.ResolvedAppearanceConfig config) {
         int next = ThemeHook.paletteGeneration();
-        if (generation==next && high==config.highContrast()) return;
+        if (generation==next && high==config.highContrast() && style==config.style()) return;
+        style = config.style();
         generation = next;
         high = config.highContrast();
         int accent = ThemeHook.isCustomThemeActive() ? ThemeHook.activeGlassAccent() : 0xffc9d6e6;
         int bright = ThemeContrast.blend(accent | 0xff000000,0xffffffff,high ? 1f : .48f);
         int selected = (bright & 0xffffff) | (high ? 0xff000000 : 0xc0000000);
-        int idle = (bright & 0xffffff) | (high ? 0x99000000 : 0x36000000);
+        int idleAlpha = high ? 0x99 : switch (style) {
+            case CRYSTAL -> 0x90;
+            case FROSTED -> 0x20;
+            case ARTWORK -> 0x78;
+            default -> 0x36;
+        };
+        int idle = ((style==AppearanceProfiles.Style.ARTWORK && !high ? accent : bright) & 0xffffff)
+                | (idleAlpha << 24);
         setStroke(Math.max(1,Math.round(view.getResources().getDisplayMetrics().density * (high ? 1.5f : 1f))),
                 new ColorStateList(STATES,new int[]{0,bright,bright,selected,selected,selected,idle}));
     }

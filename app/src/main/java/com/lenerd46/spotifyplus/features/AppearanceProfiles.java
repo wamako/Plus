@@ -188,9 +188,9 @@ public final class AppearanceProfiles {
         else if (interval != 0) interval = Math.max(100, Math.min(2000, interval));
         int baseScrim = customIntensity >= 0 ? 65 + intensity / 2 : performance ? 178 : quality ? 78 : 90;
         int adjustment = switch (style) {
-            case CRYSTAL -> -36;
-            case FROSTED -> 46;
-            case ARTWORK -> 28;
+            case CRYSTAL -> -54;
+            case FROSTED -> 88;
+            case ARTWORK -> 62;
             default -> 0;
         };
         int scrim = bounded(prefs, "override_scrim_opacity", baseScrim + adjustment, 255);
@@ -204,11 +204,29 @@ public final class AppearanceProfiles {
         if (blur == 0) interval = 0;
         int frostedInterval = requestedInterval < 0 ? (quality ? 66 : performance ? 250 : 100) : interval;
         int radius = blur == 0 ? 0 : blur == 1 ? 2 : blur == 2 ? 3 : 4;
+        // RenderEffect uses radius alone. Pass count only affects the software path.
+        if (blur > 0 && option(prefs,"override_blur_level",-1,3) < 0) {
+            radius = switch (style) {
+                case CRYSTAL -> 1;
+                case ARTWORK -> 2;
+                case LIQUID_GLASS -> 3;
+                default -> radius;
+            };
+        }
+        int stroke = high ? 0xcc : opaque ? 0x99 : performance ? 0x66 : quality ? 0xaa : 0x8f;
+        if (!high && !opaque) {
+            stroke = switch (style) {
+                case CRYSTAL -> 0xe8;
+                case FROSTED -> 0x54;
+                case ARTWORK -> 0xc8;
+                default -> stroke;
+            };
+        }
         return new ResolvedAppearanceConfig(preset, style, bool(prefs, "enabled", false),
                 bool(prefs, "headers", true), bool(prefs, "player", true), bool(prefs, "menus", true),
                 bool(prefs, "cards", true), blur, radius, quality ? 6 : 8, quality ? 240 : 160,
                 interval, blur == 0 ? 0 : quality ? 8 : 6, performance ? 1000 : quality ? 350 : 500, frostedInterval,
-                intensity, scrim, tint, high ? 0xcc : opaque ? 0x99 : performance ? 0x66 : quality ? 0xaa : 0x8f,
+                intensity, scrim, tint, stroke,
                 option(prefs, "override_artwork_gradients", 1, 1) != 0, motion,
                 bool(prefs, "amoled_enabled", false), high, opaque, still, safe, powerSave);
     }

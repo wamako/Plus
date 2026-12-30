@@ -52,7 +52,9 @@ final class GlassPreview extends TextView {
         int a=themed ? accent : 0xffbf91ff, b=themed ? hi : 0xff49cca8;
         // High and low contrast shapes let the user judge diffusion and edge bending.
         for (int y=0; y<H; y++) for (int x=0; x<W; x++) {
+            // Mix broad bands and fine detail so blur remains visible on a small preview.
             int stripe=(x+y/2)/12;
+            if (x<23 || x>=W-23) stripe=(x+y/2)/4;
             pixels[y*W+x]=switch (stripe%4) {
                 case 0 -> a | 0xff000000;
                 case 1 -> 0xff171820;
@@ -73,7 +75,7 @@ final class GlassPreview extends TextView {
         } else colors=PlayerGlassTint.resolve(config,themed,base,hi,accent);
         String detail=!config.glassEnabled() ? "Glass disabled" : !config.player() ? "Player glass disabled"
                 : config.reducedTransparency() ? "Opaque surfaces" : config.powerSave() ? "Battery Saver · Flat glass" : !blur ? "Flat glass"
-                : "Blur "+config.blurPasses()+" · "+config.captureIntervalMs()+" ms";
+                : "Blur radius "+config.radius()+" · "+config.captureIntervalMs()+" ms";
         setText(config.style().label+"\n"+detail);
         setContentDescription("Mini-player preview, "+config.style().label+", "+detail);
         geometry();
@@ -147,7 +149,7 @@ final class GlassPreview extends TextView {
                 if (blur) {
                     if (!drawLens(canvas)) canvas.drawBitmap(backdrop,null,bounds,paint);
                     PlayerGlass.draw(canvas,colors,255);
-                } else canvas.drawColor(colors.fallback().baseColor());
+                } else canvas.drawColor(colors.tint());
                 paint.setShader(sheen);
                 canvas.drawPath(clip,paint);
             }

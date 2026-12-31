@@ -159,4 +159,125 @@ public class GlassThemeTintTest {
         assertTrue("Subtle border has visible contrast against card surface",
                 ThemeContrast.ratio(border, palette.get("surface")) >= 1.4);
     }
+
+    @Test
+    public void unthemedFallbackUsesCoordinatedSlateEmeraldWithoutVioletClash() {
+        var artwork = config(Map.of("preset", "balanced", "glass_style", "artwork"));
+        GlassThemeTint.Resolved pill = GlassThemeTint.resolve(artwork, false, 0xFF551122, 0xFF772233, 0xFFFF3366, 0xFF222222);
+        GlassThemeTint.Resolved card = GlassThemeTint.resolveCard(artwork, false, 0xFF551122, 0xFF772233, 0xFFFF3366);
+
+        // Unthemed Artwork base must stay in cool slate/emerald (green >= blue, not violet purple).
+        int pillG = (pill.baseColor() >>> 8) & 255;
+        int pillB = pill.baseColor() & 255;
+        int pillR = (pill.baseColor() >>> 16) & 255;
+        assertTrue("Unthemed Artwork pill base should be emerald/slate, not violet: " + Integer.toHexString(pill.baseColor()),
+                pillG >= pillR && pillG >= pillB);
+        int cardG = (card.baseColor() >>> 8) & 255;
+        int cardB = card.baseColor() & 255;
+        int cardR = (card.baseColor() >>> 16) & 255;
+        assertTrue("Unthemed Artwork card base should be emerald/slate, not violet: " + Integer.toHexString(card.baseColor()),
+                cardG >= cardR && cardG >= cardB);
+
+        // Sheen stops must not use violet (red+blue > green with significant purple cast).
+        for (int stop : pill.sheenColors()) {
+            int r = (stop >>> 16) & 255, g = (stop >>> 8) & 255, b = stop & 255;
+            assertFalse("Unthemed sheen stop should not be violet: " + Integer.toHexString(stop),
+                    r > g + 8 && b > g + 20);
+        }
+
+        // Custom monochrome theme must NOT be overridden by emerald fallback.
+        Map<String, Integer> mono = ThemePaletteGenerator.generate(0xFF808080, ThemePaletteGenerator.Style.NEUTRAL);
+        GlassThemeTint.Resolved monoCard = GlassThemeTint.resolveCard(
+                artwork, true, mono.get("surface"), mono.get("surfaceHighlight"), mono.get("accent"));
+        int mr = (monoCard.baseColor() >>> 16) & 255, mg = (monoCard.baseColor() >>> 8) & 255, mb = monoCard.baseColor() & 255;
+        assertTrue("Monochrome theme card should stay neutral, not emerald-tinted: " + Integer.toHexString(monoCard.baseColor()),
+                Math.max(Math.abs(mr - mg), Math.abs(mg - mb)) <= 20);
+    }
+
+    @Test
+    public void frostedBackdropHighContrastAndFallbackMeetContrastTargets() {
+        var high = config(Map.of("preset", "balanced", "contrast_mode", "high"));
+        int overWhite = ThemeContrast.over((high.scrimAlpha() << 24), 0xFFFFFFFF);
+        assertTrue("High-contrast frosted backdrop over white must exceed 7:1",
+                ThemeContrast.ratio(0xFFFFFFFF, overWhite) >= 7.0);
+
+        int fallbackFill = high.surface(0xFF151B26);
+        assertTrue("High-contrast fallback surface must exceed 7:1",
+                ThemeContrast.ratio(0xFFFFFFFF, fallbackFill) >= 7.0);
+
+        var hcTint = GlassThemeTint.resolve(high, true, 0xFF391558, 0xFF6938A2, 0xFFB387FF, 0xFFFFFFFF);
+        int rimOverScrim = ThemeContrast.over(hcTint.strokeColors()[0], overWhite);
+        assertTrue("High-contrast control rim must exceed 3:1 against composited backdrop",
+                ThemeContrast.ratio(rimOverScrim, overWhite) >= 3.0);
+    }
+
+    @Test
+    public void styleAwareNativeTranslucentPillMatchesArtworkAndStyles() {
+        int bg = 0xFF54107B, surface = 0xFF282038, accent = 0xFF1ED760;
+        int pill = 0xCC1F1F1F;
+
+        var crystal = config(Map.of("preset", "balanced", "glass_style", "crystal"));
+        var liquid = config(Map.of("preset", "balanced", "glass_style", "liquid_glass"));
+        var frosted = config(Map.of("preset", "balanced", "glass_style", "frosted"));
+        var artwork = config(Map.of("preset", "balanced", "glass_style", "artwork"));
+
+        int cPill = GlassThemeTint.tintNativeTranslucentPill(pill, crystal, true, bg, surface, accent);
+        int lPill = GlassThemeTint.tintNativeTranslucentPill(pill, liquid, true, bg, surface, accent);
+        int fPill = GlassThemeTint.tintNativeTranslucentPill(pill, frosted, true, bg, surface, accent);
+        int aPill = GlassThemeTint.tintNativeTranslucentPill(pill, artwork, true, bg, surface, accent);
+
+        var distinct = java.util.Set.of(cPill, lPill, fPill, aPill);
+        assertEquals("All four modern styles must produce distinct Compose pill tints", 4, distinct.size());
+        assertTrue("Crystal should be clearer than Frosted", (cPill >>> 24) < (fPill >>> 24));
+
+        // Song change (different background, same surface) updates pill when artworkGlassActive=true,
+        // and stays pinned when artworkGlassActive=false (manual surface override).
+        int greenBg = 0xFF006536;
+        int greenPill = GlassThemeTint.tintNativeTranslucentPill(pill, liquid, true, greenBg, surface, accent);
+        assertNotEquals("Song change must update Compose pill color", lPill, greenPill);
+        int pinnedA = GlassThemeTint.tintNativeTranslucentPill(pill, liquid, false, bg, surface, accent);
+        int pinnedB = GlassThemeTint.tintNativeTranslucentPill(pill, liquid, false, greenBg, surface, accent);
+        assertEquals("Manual surface override must pin Compose pill across song changes", pinnedA, pinnedB);
+
+        // Contrast & accessibility checks
+        for (int color : new int[]{cPill, lPill, fPill, aPill, greenPill}) {
+            assertTrue("Compose pill must keep >= 4.5:1 white contrast",
+                    ThemeContrast.ratio(0xFFFFFFFF, ThemeContrast.over(color, 0xFFFFFFFF)) >= 4.5);
+        }
+        var hc = config(Map.of("preset", "balanced", "contrast_mode", "high"));
+        int hcPill = GlassThemeTint.tintNativeTranslucentPill(pill, hc, true, bg, surface, accent);
+        assertTrue("High-contrast Compose pill must keep >= 7:1 white contrast",
+                ThemeContrast.ratio(0xFFFFFFFF, ThemeContrast.over(hcPill, 0xFFFFFFFF)) >= 7.0);
+
+        var opaque = config(Map.of("preset", "balanced", "reduced_transparency_mode", "on"));
+        int opaquePill = GlassThemeTint.tintNativeTranslucentPill(pill, opaque, true, bg, surface, accent);
+        assertEquals(0xFF, opaquePill >>> 24);
+
+        // Non-pill colors remain untouched.
+        assertEquals(0xB3000000, GlassThemeTint.tintNativeTranslucentPill(0xB3000000, liquid, true, bg, surface, accent));
+    }
+
+    @Test public void glassOffIgnoresStyleAndKeepsReadablePills() {
+        Integer expected = null;
+        for (String style : new String[]{"crystal","liquid_glass","frosted","artwork","classic"}) {
+            var off = AppearanceProfiles.resolve(Map.of("enabled",false,"schema_version",1,"glass_style",style),
+                    AppearanceProfiles.SystemAccessibilityState.DEFAULT);
+            assertFalse(off.glassEnabled());
+            int color = GlassThemeTint.tintNativeTranslucentPill(0xCC1F1F1F, off, true,
+                    0xFF54107B, 0xFF282038, 0xFF1ED760);
+            if (expected == null) expected = color;
+            assertEquals(expected.intValue(), color);
+            assertTrue(ThemeContrast.ratio(-1, ThemeContrast.over(color, -1)) >= 4.5);
+        }
+    }
+
+    @Test public void recomputeUnpinnedTextAfterArtworkChanges() {
+        for (int seed : new int[]{0xffffff00, 0xff005500, 0xff4433ee}) {
+            var colors = new java.util.HashMap<>(ThemePaletteGenerator.generate(seed, ThemePaletteGenerator.Style.NEUTRAL));
+            ThemePaletteGenerator.mergeOverrides(colors, Map.of("accent", 0xff402060));
+            assertEquals(-1, colors.get("onAccent").intValue());
+            ThemePaletteGenerator.mergeOverrides(colors, Map.of("accent", 0xff402060, "onAccent", 0xffdddddd));
+            assertEquals(0xffdddddd, colors.get("onAccent").intValue());
+        }
+    }
 }

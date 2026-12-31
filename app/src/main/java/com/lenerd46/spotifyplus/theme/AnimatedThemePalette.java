@@ -56,15 +56,8 @@ public final class AnimatedThemePalette {
     ) {
         int bg = themeBackground | 0xFF000000;
         if (config != null && config.amoled()) return 0xFF000000;
-        if (config != null && config.reducedTransparency()) return bg;
-        if (config != null && config.highContrast()) {
-            int safe = bg;
-            if (ThemeContrast.ratio(0xFFFFFFFF, safe) < 7.0) {
-                int scrim = ThemeContrast.scrimAlpha(safe, 0, 7.0);
-                safe = ThemeContrast.blend(safe, 0xFF000000, scrim / 255f) | 0xFF000000;
-            }
-            return (0xEC << 24) | (safe & 0x00FFFFFF);
-        }
+        // A translucent contrast veil can fall below 7:1 over white album art.
+        if (config != null && config.opaqueThemeBackground()) return config.surface(bg);
 
         ThemePaletteGenerator.Style resolved = style == null ? ThemePaletteGenerator.Style.NEUTRAL : style;
         double bgLum = ThemeContrast.luminance(bg);
@@ -97,6 +90,24 @@ public final class AnimatedThemePalette {
         }
         int outAlpha = Math.max(0, Math.min(255, (int) Math.round(alpha * 255.0)));
         return (outAlpha << 24) | (bg & 0x00FFFFFF);
+    }
+
+    /** Keep the live brightness sample's alpha and cap both stops over white artwork. */
+    static int[] artworkVeil(int overlay, int secondary, boolean auto,
+                             AppearanceProfiles.ResolvedAppearanceConfig config) {
+        if (!auto || !config.glassEnabled() || config.classic() || !config.artworkGradients()
+                || config.opaqueThemeBackground()) return new int[]{overlay, overlay};
+        int start = overlay | 0xff000000;
+        int end = ThemeContrast.blend(start, secondary | 0xff000000, .74f);
+        int alpha = overlay >>> 24;
+        int[] stops = {start, end};
+        for (int i=0; i<stops.length; i++) {
+            int shade = ThemeContrast.scrimAlpha(stops[i], 0, 4.7);
+            stops[i] = ThemeContrast.over(shade << 24, stops[i]);
+            alpha = ThemeContrast.readableScrim(0xffffffff, stops[i], 0, alpha, 4.7);
+        }
+        for (int i=0; i<stops.length; i++) stops[i] = (alpha << 24) | (stops[i] & 0xffffff);
+        return stops;
     }
 
     private AnimatedThemePalette() {}

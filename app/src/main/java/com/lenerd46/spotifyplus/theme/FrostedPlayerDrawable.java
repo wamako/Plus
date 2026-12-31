@@ -21,7 +21,11 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF rect = new RectF();
     private final Path clip = new Path();
+    private int clipLeft = Integer.MIN_VALUE, clipTop, clipRight, clipBottom;
+    private float clipRadius;
     private Shader sheen;
+    private GlassThemeTint.Resolved tint;
+    private com.lenerd46.spotifyplus.features.AppearanceProfiles.ResolvedAppearanceConfig lastConfig;
     private int sheenHeight;
     private int sheenTop;
     private int sheenPaletteGen = Integer.MIN_VALUE;
@@ -39,13 +43,30 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         this.target = new WeakReference<>(target);
     }
 
+    private void updateClip(android.graphics.Rect bounds) {
+        if (clipLeft == bounds.left && clipTop == bounds.top
+                && clipRight == bounds.right && clipBottom == bounds.bottom) return;
+        clipLeft = bounds.left;
+        clipTop = bounds.top;
+        clipRight = bounds.right;
+        clipBottom = bounds.bottom;
+        rect.set(bounds);
+        clipRadius = header ? 0 : rect.height() / 2f;
+        clip.reset();
+        clip.addRoundRect(rect, clipRadius, clipRadius, Path.Direction.CW);
+    }
+
+    @Override protected void onBoundsChange(android.graphics.Rect bounds) {
+        super.onBoundsChange(bounds);
+        updateClip(bounds);
+    }
+
     @Override public void draw(Canvas canvas) {
         View owner = target.get();
-        if (owner == null || getBounds().isEmpty()) return;
-        rect.set(getBounds());
-        float radius = header ? 0 : rect.height() / 2f;
-        clip.reset();
-        clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+        android.graphics.Rect bounds = getBounds();
+        if (owner == null || bounds.isEmpty()) return;
+        updateClip(bounds);
+        float radius = clipRadius;
         int saved = canvas.save();
         canvas.clipPath(clip);
         var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
@@ -56,15 +77,13 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
         if (!header) {
             int currentGen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
             boolean themeActive = com.lenerd46.spotifyplus.hooks.ThemeHook.isCustomThemeActive();
-            GlassThemeTint.Resolved tint = GlassThemeTint.resolve(
-                    config,
-                    themeActive,
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(),
-                    0xFF202020
-            );
-            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top || sheenPaletteGen != currentGen) {
+            if (sheen == null || sheenHeight != getBounds().height() || sheenTop != getBounds().top
+                    || sheenPaletteGen != currentGen || config != lastConfig) {
+                lastConfig = config;
+                tint = GlassThemeTint.resolve(config, themeActive,
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassSurface(),
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassHighlight(),
+                        com.lenerd46.spotifyplus.hooks.ThemeHook.activeGlassAccent(), 0xFF202020);
                 sheenHeight = getBounds().height();
                 sheenTop = getBounds().top;
                 sheenPaletteGen = currentGen;
@@ -97,11 +116,17 @@ public final class FrostedPlayerDrawable extends GradientDrawable implements Run
             paint.setStyle(Paint.Style.FILL);
         }
         canvas.restoreToCount(saved);
-        unscheduleSelf(this);
-        if (config.backgroundMotion() && config.captureEnabled() && owner.hasWindowFocus() && owner.isShown() && owner.isAttachedToWindow()) scheduleSelf(this, now + config.frostedInterval());
+        if (!com.lenerd46.spotifyplus.features.GlassBackdrop.isCapturing()) {
+            unscheduleSelf(this);
+            if (config.animateThemeFrost() && owner.hasWindowFocus() && owner.isShown() && owner.isAttachedToWindow()
+                    && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(owner))
+                scheduleSelf(this, now + config.frostedInterval());
+        }
     }
 
     @Override public void run() {
+        View owner = target.get();
+        if (owner != null && com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(owner)) return;
         com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.FROSTED_CALLBACK.record();
         invalidateSelf();
     }

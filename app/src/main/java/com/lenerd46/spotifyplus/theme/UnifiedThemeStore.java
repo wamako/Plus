@@ -2,6 +2,8 @@ package com.lenerd46.spotifyplus.theme;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
@@ -12,14 +14,20 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -54,13 +62,20 @@ public final class UnifiedThemeStore {
     private static final int UPSTREAM_LAVENDER_DEFAULT_BG = 0xFFF3EBFF;
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Gson COMPACT_GSON = new Gson();
+    private static volatile Thread ioWorkerThread;
     private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "SpotifyPlus-ThemeStore-IO");
+        Thread t = new Thread(() -> {
+            ioWorkerThread = Thread.currentThread();
+            r.run();
+        }, "SpotifyPlus-ThemeStore-IO");
         t.setDaemon(true);
         return t;
     });
     private static final Object CACHE_LOCK = new Object();
+    private static final Object FILE_WRITE_LOCK = new Object();
     private static volatile CacheEntry cachedEntry;
+    private static volatile State lastCommittedState;
+    private static volatile File lastCommittedFile;
     private static final AtomicLong writeSeq = new AtomicLong(0L);
     private static volatile long completedWriteSeq = 0L;
     private static final AtomicInteger internalPrefWriteDepth = new AtomicInteger(0);
@@ -207,26 +222,37 @@ public final class UnifiedThemeStore {
         }
 
         public Map<String, Integer> effectiveColors(Integer autoSeedColor) {
+            return effectiveArtworkColors(autoSeedColor == null ? null : ArtworkColorExtractor.Swatches.single(autoSeedColor));
+        }
+
+        public Map<String, Integer> effectiveArtworkColors(ArtworkColorExtractor.Swatches autoSeedColor) {
             Map<String, Integer> resolved;
+            boolean onAccentPinned = manualOverrides && overrideSlots.containsKey("onAccent");
             if (autoTheme && autoSeedColor != null) {
                 resolved = new LinkedHashMap<>(ThemePaletteGenerator.generate(autoSeedColor, autoThemeStyle));
                 if (manualOverrides && !overrideSlots.isEmpty()) {
-                    resolved.putAll(overrideSlots);
+                    ThemePaletteGenerator.mergeOverrides(resolved, overrideSlots);
                 }
             } else {
                 resolved = new LinkedHashMap<>(colors);
                 if (manualOverrides && !overrideSlots.isEmpty()) {
-                    resolved.putAll(overrideSlots);
+                    ThemePaletteGenerator.mergeOverrides(resolved, overrideSlots);
                 }
+                ThemePaletteGenerator.ensureUnpinnedOnAccent(resolved, onAccentPinned);
             }
             return Collections.unmodifiableMap(resolved);
         }
 
         public State withoutManualOverrides() {
+            Map<String, Integer> updatedColors = new LinkedHashMap<>(colors);
+            Integer accent = updatedColors.get("accent");
+            if (accent != null) {
+                updatedColors.put("onAccent", ThemePaletteGenerator.readableOnAccent(accent));
+            }
             return new State(
                     enabled, autoTheme, autoThemeStyle, autoThemeFade,
                     seedColor, generatorStyle, false, artworkBlend,
-                    colors, Collections.emptyMap()
+                    updatedColors, Collections.emptyMap()
             );
         }
     }
@@ -584,6 +610,71 @@ public final class UnifiedThemeStore {
     public static void invalidateCache() {
         synchronized (CACHE_LOCK) {
             cachedEntry = null;
+            lastCommittedState = null;
+            lastCommittedFile = null;
+        }
+    }
+
+    public static long latestCommittedRevision() {
+        return writeSeq.get();
+    }
+
+    public static State latestCommittedState() {
+        return lastCommittedState;
+    }
+
+    public static Executor mainThreadExecutor() {
+        try {
+            Looper main = Looper.getMainLooper();
+            if (main == null) return null;
+            Handler handler = new Handler(main);
+            return handler::post;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static State loadConfirmedState(File jsonFile) {
+        if (jsonFile == null) return null;
+        CacheEntry fresh = getFreshEntry(jsonFile);
+        if (fresh != null) {
+            return fresh.state;
+        }
+        String raw = readRawFile(jsonFile);
+        if (raw == null) return null;
+        JsonObject parsed = parseJsonObject(raw);
+        return parsed == null ? null : fromGsonObject(parsed);
+    }
+
+    public static final class CommitResult {
+        public final boolean committed;
+        public final long revision;
+        public final State state;
+        public final String errorMessage;
+        public final Throwable error;
+
+        private CommitResult(boolean committed, long revision, State state, String errorMessage, Throwable error) {
+            this.committed = committed;
+            this.revision = revision;
+            this.state = state;
+            this.errorMessage = errorMessage;
+            this.error = error;
+        }
+
+        static CommitResult success(long revision, State state) {
+            return new CommitResult(true, revision, state, null, null);
+        }
+
+        static CommitResult failure(long latestRevision, State confirmedState, Throwable error) {
+            String message = error == null ? null : error.getMessage();
+            if (message == null || message.isBlank()) {
+                message = "Theme configuration could not be saved";
+            }
+            return new CommitResult(false, latestRevision, confirmedState, message, error);
+        }
+
+        public static CommitResult unavailableResult(String message) {
+            return failure(writeSeq.get(), lastCommittedState, new java.io.IOException(message));
         }
     }
 
@@ -620,6 +711,8 @@ public final class UnifiedThemeStore {
         if (fresh != null) {
             return fresh.state;
         }
+        final State state;
+        final boolean needsPersist;
         synchronized (CACHE_LOCK) {
             fresh = getFreshEntry(jsonFile);
             if (fresh != null) {
@@ -627,49 +720,33 @@ public final class UnifiedThemeStore {
             }
             String api2Raw = readRawFile(jsonFile);
             DiskStamp readStamp = DiskStamp.of(jsonFile);
-            State state = migrateJsonText(prefsMapSupplier.get(), api2Raw);
-            boolean needsPersist = schemaVersionSupplier.getAsInt() < SCHEMA_VERSION
+            state = migrateJsonText(prefsMapSupplier.get(), api2Raw);
+            needsPersist = schemaVersionSupplier.getAsInt() < SCHEMA_VERSION
                     || (api2Raw == null && (state.enabled || state.autoTheme));
-            if (needsPersist && persistCallback != null) {
-                persistCallback.accept(state);
-            } else {
-                long seq = writeSeq.get();
-                String compactJson = COMPACT_GSON.toJson(toGsonObject(state));
-                cachedEntry = new CacheEntry(jsonFile, state, compactJson, seq, readStamp);
-                if (seq > completedWriteSeq) {
-                    completedWriteSeq = seq;
-                }
+            long seq = writeSeq.get();
+            String compactJson = COMPACT_GSON.toJson(toGsonObject(state));
+            cachedEntry = new CacheEntry(jsonFile, state, compactJson, seq, readStamp);
+            if (seq > completedWriteSeq) {
+                completedWriteSeq = seq;
             }
-            return state;
         }
+        // Run persistence outside CACHE_LOCK to avoid lock inversion with IO_EXECUTOR / callbacks.
+        if (needsPersist && persistCallback != null) {
+            persistCallback.accept(state);
+        }
+        return state;
     }
 
-    static void saveCore(File jsonFile, State state, Runnable prefsWriter) {
-        if (jsonFile == null || state == null) return;
-        String compactJson = COMPACT_GSON.toJson(toGsonObject(state));
-        final long seq;
-        final CacheEntry entry;
-        synchronized (CACHE_LOCK) {
-            seq = writeSeq.incrementAndGet();
-            entry = new CacheEntry(jsonFile, state, compactJson, seq, null);
-            cachedEntry = entry;
-        }
-        if (prefsWriter != null) {
-            prefsWriter.run();
-        }
-        IO_EXECUTOR.execute(() -> {
-            if (writeSeq.get() > seq) {
-                return;
-            }
-            writeJsonFile(jsonFile, state);
-            DiskStamp stamp = DiskStamp.of(jsonFile);
-            synchronized (CACHE_LOCK) {
-                entry.diskStamp = stamp;
-                if (seq > completedWriteSeq) {
-                    completedWriteSeq = seq;
-                }
-            }
-        });
+    static Future<CommitResult> saveCore(File jsonFile, State state, Runnable prefsWriter) {
+        if (jsonFile == null || state == null) return null;
+        return saveAsync(
+                state,
+                fileWriter(jsonFile),
+                null,
+                prefsWriter == null ? null : committed -> prefsWriter.run(),
+                null,
+                null
+        );
     }
 
     public static State loadAndMigrate(Context context) {
@@ -681,7 +758,14 @@ public final class UnifiedThemeStore {
                 jsonFile,
                 prefs::getAll,
                 () -> prefs.getInt(SCHEMA_KEY, 0),
-                state -> saveCore(jsonFile, state, () -> writeToPrefs(prefs, state))
+                state -> saveAsync(
+                        state,
+                        fileWriter(jsonFile),
+                        null,
+                        committed -> writeToPrefs(prefs, committed),
+                        null,
+                        null
+                )
         );
     }
 
@@ -701,12 +785,23 @@ public final class UnifiedThemeStore {
         return COMPACT_GSON.toJson(toGsonObject(state));
     }
 
-    public static void save(Context context, State state) {
-        if (context == null || state == null) return;
+    public static Future<CommitResult> saveAsync(Context context, State state, Consumer<CommitResult> onComplete) {
+        if (context == null || state == null) return null;
         ensurePrefsListenerRegistered(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         File jsonFile = new File(context.getFilesDir(), THEME_JSON_NAME);
-        saveCore(jsonFile, state, () -> writeToPrefs(prefs, state));
+        return saveAsync(
+                state,
+                fileWriter(jsonFile),
+                null,
+                committed -> writeToPrefs(prefs, committed),
+                onComplete,
+                mainThreadExecutor()
+        );
+    }
+
+    public static void save(Context context, State state) {
+        saveAsync(context, state, null);
     }
 
     public static String readRawFile(File file) {
@@ -729,35 +824,419 @@ public final class UnifiedThemeStore {
         }
     }
 
-    public static void writeJsonFile(File file, State state) {
+    public static AtomicByteWriter fileWriter(File baseFile) {
+        Objects.requireNonNull(baseFile, "baseFile");
+        File parent = baseFile.getParentFile();
+        File tmp = parent != null
+                ? new File(parent, baseFile.getName() + ".new")
+                : new File(baseFile.getName() + ".new");
+        return new AtomicByteWriter() {
+            @Override public File baseFile() { return baseFile; }
+            @Override public FileOutputStream startWrite() throws java.io.IOException {
+                return new FileOutputStream(tmp);
+            }
+            @Override public void finishWrite(FileOutputStream output) throws java.io.IOException {
+                output.flush();
+                try { output.getFD().sync(); } catch (java.io.IOException ignored) {}
+                output.close();
+                try {
+                    try {
+                        Files.move(tmp.toPath(), baseFile.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (AtomicMoveNotSupportedException fallback) {
+                        Files.move(tmp.toPath(), baseFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (java.io.IOException moveError) {
+                    tmp.delete();
+                    throw moveError;
+                }
+            }
+            @Override public void failWrite(FileOutputStream output) {
+                try { if (output != null) output.close(); } catch (java.io.IOException ignored) {}
+                tmp.delete();
+            }
+        };
+    }
+
+    public static void writeJsonFile(File file, State state) throws java.io.IOException {
         if (file == null || state == null) return;
-        File parent = file.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return;
-        File tmp = new File(parent, file.getName() + ".tmp");
+        runSerializedOnIo(() -> {
+            synchronized (FILE_WRITE_LOCK) {
+                writeAndVerifyLocked(state, fileWriter(file));
+                synchronized (CACHE_LOCK) {
+                    long seq = writeSeq.incrementAndGet();
+                    if (seq > completedWriteSeq) {
+                        completedWriteSeq = seq;
+                    }
+                    cachedEntry = null;
+                    lastCommittedState = state;
+                    lastCommittedFile = file;
+                }
+            }
+            return null;
+        });
+    }
+
+    public interface AtomicByteWriter {
+        File baseFile();
+        FileOutputStream startWrite() throws java.io.IOException;
+        void finishWrite(FileOutputStream output) throws java.io.IOException;
+        void failWrite(FileOutputStream output);
+    }
+
+    /** Matches {@code android.util.AtomicFile} where {@code finishWrite} returns {@code void} and may log a failed rename. */
+    public interface AtomicFileHandle {
+        File getBaseFile();
+        FileOutputStream startWrite() throws java.io.IOException;
+        void finishWrite(FileOutputStream output);
+        void failWrite(FileOutputStream output);
+    }
+
+    public static AtomicByteWriter atomicFileWriter(android.util.AtomicFile atomicFile) {
+        Objects.requireNonNull(atomicFile, "atomicFile");
+        return atomicFileWriter(new AtomicFileHandle() {
+            @Override public File getBaseFile() { return atomicFile.getBaseFile(); }
+            @Override public FileOutputStream startWrite() throws java.io.IOException { return atomicFile.startWrite(); }
+            @Override public void finishWrite(FileOutputStream output) { atomicFile.finishWrite(output); }
+            @Override public void failWrite(FileOutputStream output) { atomicFile.failWrite(output); }
+        });
+    }
+
+    public static AtomicByteWriter atomicFileWriter(AtomicFileHandle handle) {
+        Objects.requireNonNull(handle, "handle");
+        return new AtomicByteWriter() {
+            @Override public File baseFile() { return handle.getBaseFile(); }
+            @Override public FileOutputStream startWrite() throws java.io.IOException { return handle.startWrite(); }
+            @Override public void finishWrite(FileOutputStream output) { handle.finishWrite(output); }
+            @Override public void failWrite(FileOutputStream output) { handle.failWrite(output); }
+        };
+    }
+
+    private static <T> T runSerializedOnIo(Callable<T> task) throws java.io.IOException {
+        if (Thread.currentThread() == ioWorkerThread) {
+            try {
+                return task.call();
+            } catch (java.io.IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new java.io.IOException("Theme configuration IO failed", e);
+            }
+        }
+        Future<T> future = IO_EXECUTOR.submit(task);
         try {
-            byte[] bytes = toApi2JsonString(state).getBytes(StandardCharsets.UTF_8);
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(bytes);
-                out.flush();
+            return future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.IOException("Interrupted waiting for theme configuration IO", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof java.io.IOException io) throw io;
+            if (cause instanceof RuntimeException re) throw re;
+            if (cause instanceof Error err) throw err;
+            throw new java.io.IOException("Theme configuration IO failed", cause);
+        }
+    }
+
+    private static File writeAndVerifyLocked(State candidate, AtomicByteWriter writer) throws java.io.IOException {
+        File base = writer.baseFile();
+        if (base == null) {
+            throw new java.io.IOException("Theme configuration base file is unavailable");
+        }
+        File parent = base.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new java.io.IOException("Could not create theme configuration directory");
+        }
+        byte[] payload = toApi2JsonString(candidate).getBytes(StandardCharsets.UTF_8);
+        FileOutputStream output = null;
+        try {
+            output = writer.startWrite();
+            if (output == null) {
+                throw new java.io.IOException("Theme configuration stream could not be opened");
             }
-            if (file.exists() && !file.delete()) {
-                // Fall back to direct write if delete fails
-                try (FileOutputStream out = new FileOutputStream(file)) {
-                    out.write(bytes);
-                    out.flush();
+            output.write(payload);
+            output.flush();
+            writer.finishWrite(output);
+        } catch (java.io.IOException | RuntimeException error) {
+            writer.failWrite(output);
+            throw error;
+        }
+        verifyCommittedPayload(base, payload);
+        return base;
+    }
+
+    private static long executeVerifiedCommitOnIoThread(
+            State candidate,
+            AtomicByteWriter writer,
+            Runnable publishInMemory,
+            Consumer<State> prefsWriter
+    ) throws java.io.IOException {
+        final long rev;
+        synchronized (FILE_WRITE_LOCK) {
+            File base = writeAndVerifyLocked(candidate, writer);
+            String compactJson = COMPACT_GSON.toJson(toGsonObject(candidate));
+            DiskStamp stamp = DiskStamp.of(base);
+            synchronized (CACHE_LOCK) {
+                rev = writeSeq.incrementAndGet();
+                cachedEntry = new CacheEntry(base, candidate, compactJson, rev, stamp);
+                lastCommittedState = candidate;
+                lastCommittedFile = base;
+                if (rev > completedWriteSeq) {
+                    completedWriteSeq = rev;
                 }
-                tmp.delete();
-                return;
             }
-            if (!tmp.renameTo(file)) {
-                try (FileOutputStream out = new FileOutputStream(file)) {
-                    out.write(bytes);
-                    out.flush();
+        }
+        // Locks are released before reentrant callbacks while IO_EXECUTOR keeps commits strictly ordered.
+        if (publishInMemory != null) {
+            publishInMemory.run();
+        }
+        if (prefsWriter != null) {
+            prefsWriter.accept(candidate);
+        }
+        return rev;
+    }
+
+    /**
+     * Serializes, writes, and verifies the committed base file on {@code IO_EXECUTOR} before
+     * publishing cache, in-memory state, or SharedPreferences. If verification fails after
+     * {@code finishWrite}, the previous state and preferences stay unchanged and {@code IOException}
+     * is thrown so the caller can retry. Returns the committed revision number.
+     */
+    public static long commitConfiguration(
+            State candidate,
+            AtomicByteWriter writer,
+            Runnable publishInMemory,
+            Consumer<State> prefsWriter
+    ) throws java.io.IOException {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(writer, "writer");
+        return runSerializedOnIo(() -> executeVerifiedCommitOnIoThread(candidate, writer, publishInMemory, prefsWriter));
+    }
+
+    public static Future<CommitResult> saveAsync(
+            State candidate,
+            AtomicByteWriter writer,
+            Runnable publishInMemory,
+            Consumer<State> prefsWriter,
+            Consumer<CommitResult> onComplete,
+            Executor callbackExecutor
+    ) {
+        return saveAsyncInternal(candidate, writer, null, publishInMemory, prefsWriter, onComplete, callbackExecutor);
+    }
+
+    public static Future<CommitResult> saveLegacyFallbackAsync(
+            State candidate,
+            AtomicByteWriter writer,
+            State rollbackState,
+            Runnable publishInMemory,
+            Consumer<State> prefsWriter,
+            Consumer<CommitResult> onComplete,
+            Executor callbackExecutor
+    ) {
+        Objects.requireNonNull(rollbackState, "rollbackState");
+        return saveAsyncInternal(candidate, writer, rollbackState, publishInMemory, prefsWriter, onComplete, callbackExecutor);
+    }
+
+    private static Future<CommitResult> saveAsyncInternal(
+            State candidate,
+            AtomicByteWriter writer,
+            State rollbackState,
+            Runnable publishInMemory,
+            Consumer<State> prefsWriter,
+            Consumer<CommitResult> onComplete,
+            Executor callbackExecutor
+    ) {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(writer, "writer");
+        return IO_EXECUTOR.submit(() -> {
+            CommitResult result;
+            try {
+                long rev = executeVerifiedCommitOnIoThread(candidate, writer, publishInMemory, prefsWriter);
+                result = CommitResult.success(rev, candidate);
+            } catch (Throwable error) {
+                File base = null;
+                try {
+                    base = writer.baseFile();
+                } catch (Throwable ignored) {}
+                State confirmed;
+                long latestRev;
+                synchronized (CACHE_LOCK) {
+                    latestRev = writeSeq.get();
+                    confirmed = (base == null || Objects.equals(lastCommittedFile, base)) ? lastCommittedState : null;
                 }
-                tmp.delete();
+                if (confirmed == null && base != null) {
+                    confirmed = loadConfirmedState(base);
+                }
+                if (confirmed == null) {
+                    confirmed = rollbackState;
+                }
+                if (rollbackState != null && prefsWriter != null) {
+                    try {
+                        prefsWriter.accept(confirmed != null ? confirmed : rollbackState);
+                    } catch (Throwable ignored) {}
+                }
+                result = CommitResult.failure(latestRev, confirmed, error);
             }
-        } catch (Throwable ignored) {
-            tmp.delete();
+            if (onComplete != null) {
+                final CommitResult finalResult = result;
+                if (callbackExecutor != null) {
+                    callbackExecutor.execute(() -> onComplete.accept(finalResult));
+                } else {
+                    onComplete.accept(finalResult);
+                }
+            }
+            return result;
+        });
+    }
+
+    /**
+     * Atomically persists a candidate {@link State} on {@code IO_EXECUTOR} under {@code FILE_WRITE_LOCK}
+     * and verifies the committed base file bytes before returning. Post-finish readback runs outside
+     * open-stream cleanup so {@link AtomicByteWriter#failWrite} is never called on an already-finished
+     * stream. Readback detects missing or stale files (e.g., if {@code AtomicFile.finishWrite} logs a
+     * failed rename and returns normally); it cannot establish power-loss durability or detect all sync errors.
+     */
+    public static void writeCandidateAtomically(State candidate, AtomicByteWriter writer) throws java.io.IOException {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(writer, "writer");
+        runSerializedOnIo(() -> {
+            synchronized (FILE_WRITE_LOCK) {
+                File base = writeAndVerifyLocked(candidate, writer);
+                String compactJson = COMPACT_GSON.toJson(toGsonObject(candidate));
+                DiskStamp stamp = DiskStamp.of(base);
+                synchronized (CACHE_LOCK) {
+                    long seq = writeSeq.incrementAndGet();
+                    if (seq > completedWriteSeq) {
+                        completedWriteSeq = seq;
+                    }
+                    lastCommittedState = candidate;
+                    lastCommittedFile = base;
+                    cachedEntry = new CacheEntry(base, candidate, compactJson, seq, stamp);
+                }
+            }
+            return null;
+        });
+    }
+
+    private static void verifyCommittedPayload(File base, byte[] expected) throws java.io.IOException {
+        if (!base.isFile()) {
+            throw new java.io.IOException("Theme configuration file was not committed: " + base.getName());
+        }
+        byte[] actual = Files.readAllBytes(base.toPath());
+        if (!java.util.Arrays.equals(expected, actual)) {
+            throw new java.io.IOException("Theme configuration commit verification failed: file content does not match candidate");
+        }
+    }
+
+    /**
+     * Pure-Java command processor mirroring API-2 {@code ThemeHook.configuration(command, input)}.
+     * Builds the candidate state from local values, persists atomically via {@link #writeCandidateAtomically},
+     * and keeps the previous in-memory state untouched if the write fails.
+     */
+    public static final class MemorySession {
+        private static final java.util.Set<String> ALLOWED_KEYS = java.util.Set.of(
+                "enabled", "colors", "artworkBlend", "autoTheme", "autoThemeFade", "autoThemeStyle",
+                "manualOverrides", "overrideSlots", "seedColor", "generatorStyle"
+        );
+        private State saved;
+
+        public MemorySession() {
+            this(defaultState());
+        }
+
+        public MemorySession(State initial) {
+            this.saved = initial == null ? defaultState() : initial;
+        }
+
+        public synchronized State getSaved() {
+            return saved;
+        }
+
+        public synchronized State applyCommand(String command, String rawInputJson, AtomicByteWriter writer) throws java.io.IOException {
+            if ("get".equals(command)) {
+                return saved;
+            }
+            if (!"set".equals(command) && !"reset".equals(command)) {
+                throw new IllegalArgumentException("Unknown theme command: " + command);
+            }
+            boolean reset = "reset".equals(command);
+            State candidate;
+            if (reset) {
+                candidate = defaultState();
+            } else {
+                JsonObject input = rawInputJson == null || rawInputJson.isBlank()
+                        ? new JsonObject()
+                        : JsonParser.parseString(rawInputJson).getAsJsonObject();
+                for (String key : input.keySet()) {
+                    if (!ALLOWED_KEYS.contains(key)) {
+                        throw new IllegalArgumentException("Unknown theme option: " + key);
+                    }
+                }
+                boolean nextEnabled = input.has("enabled") ? jsonBool(input, "enabled", saved.enabled) : saved.enabled;
+                double nextBlend = input.has("artworkBlend") ? jsonDouble(input, "artworkBlend", saved.artworkBlend) : saved.artworkBlend;
+                Map<String, Integer> nextColors = new LinkedHashMap<>(saved.colors);
+                JsonObject colorsObj = jsonObject(input, "colors");
+                if (colorsObj != null) {
+                    for (Map.Entry<String, JsonElement> entry : colorsObj.entrySet()) {
+                        String key = entry.getKey();
+                        if (!nextColors.containsKey(key)) {
+                            throw new IllegalArgumentException("Unknown theme color: " + key);
+                        }
+                        Integer parsed = ArtworkUrlResolver.parseHexColor(entry.getValue().getAsString());
+                        if (parsed == null) {
+                            throw new IllegalArgumentException("Invalid theme color: " + entry.getValue());
+                        }
+                        nextColors.put(key, parsed | 0xFF000000);
+                    }
+                }
+                boolean nextAuto = input.has("autoTheme") ? jsonBool(input, "autoTheme", saved.autoTheme) : saved.autoTheme;
+                boolean nextFade = input.has("autoThemeFade") ? jsonBool(input, "autoThemeFade", saved.autoThemeFade) : saved.autoThemeFade;
+                ThemePaletteGenerator.Style nextStyle = input.has("autoThemeStyle")
+                        ? ThemePaletteGenerator.Style.parse(jsonString(input, "autoThemeStyle", saved.autoThemeStyle.id()))
+                        : saved.autoThemeStyle;
+                boolean nextManual = input.has("manualOverrides")
+                        ? jsonBool(input, "manualOverrides", saved.manualOverrides)
+                        : saved.manualOverrides;
+                Map<String, Integer> nextOverrides = new LinkedHashMap<>();
+                if (input.has("overrideSlots")) {
+                    JsonObject obj = jsonObject(input, "overrideSlots");
+                    if (obj != null) {
+                        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+                            String k = entry.getKey();
+                            if (!nextColors.containsKey(k)) continue;
+                            Integer parsed = ArtworkUrlResolver.parseHexColor(entry.getValue().getAsString());
+                            if (parsed == null) {
+                                throw new IllegalArgumentException("Invalid override color: " + entry.getValue());
+                            }
+                            nextOverrides.put(k, parsed | 0xFF000000);
+                        }
+                    }
+                } else if (nextManual) {
+                    nextOverrides.putAll(saved.overrideSlots);
+                }
+                if (!nextManual) {
+                    nextOverrides.clear();
+                }
+                int nextSeed = input.has("seedColor")
+                        ? Objects.requireNonNull(
+                                ArtworkUrlResolver.parseHexColor(jsonString(input, "seedColor", "")),
+                                "Invalid seedColor")
+                        : saved.seedColor;
+                ThemePaletteGenerator.Style nextGenStyle = input.has("generatorStyle")
+                        ? ThemePaletteGenerator.Style.parse(jsonString(input, "generatorStyle", saved.generatorStyle.id()))
+                        : saved.generatorStyle;
+                boolean turningAutoOn = nextAuto && !saved.autoTheme;
+                if (turningAutoOn && !nextEnabled) {
+                    nextEnabled = true;
+                }
+                candidate = new State(
+                        nextEnabled, nextAuto, nextStyle, nextFade,
+                        nextSeed, nextGenStyle, nextManual && !nextOverrides.isEmpty(), nextBlend,
+                        nextColors, nextOverrides
+                );
+            }
+            writeCandidateAtomically(candidate, writer);
+            this.saved = candidate;
+            return this.saved;
         }
     }
 

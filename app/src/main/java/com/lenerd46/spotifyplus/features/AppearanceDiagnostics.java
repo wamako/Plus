@@ -10,11 +10,13 @@ public final class AppearanceDiagnostics {
     private AppearanceDiagnostics() {}
 
     public enum Work {
-        OBSERVER, CAPTURE_CALLBACK, GLASS_CAPTURE, FROSTED_CAPTURE,
+        OBSERVER, GPU_RECORD, LENS_RECORD, CAPTURE_CALLBACK, GLASS_CAPTURE, FROSTED_CAPTURE,
         CHROME_CALLBACK, CHROME_LAYOUT, CHROME_DRAW, FROSTED_CALLBACK,
         DRIFT_CALLBACK, ANIMATED_CALLBACK, ANIMATED_RENDER;
 
         private final AtomicLong count = new AtomicLong();
+
+        long total() { return count.get(); }
 
         public void record() {
             if (BuildConfig.DEBUG) count.incrementAndGet();

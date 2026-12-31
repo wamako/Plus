@@ -2,6 +2,7 @@ package com.lenerd46.spotifyplus.api2;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import com.lenerd46.spotifyplus.features.AppearanceController;
 import com.lenerd46.spotifyplus.features.AppearanceProfiles;
 import com.lenerd46.spotifyplus.features.LayoutPreferences;
@@ -10,11 +11,16 @@ import com.lenerd46.spotifyplus.hooks.RemoveCreateButtonHook;
 import org.json.JSONObject;
 import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
+import com.lenerd46.spotifyplus.theme.UnifiedThemeStore;
+import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /** Narrow built-in Settings bridge. Native preference owners remain authoritative. */
 public final class UnifiedSettingsBridge {
@@ -22,7 +28,9 @@ public final class UnifiedSettingsBridge {
     public static final String PREFIX = "@unified/";
     private static final AtomicLong contextRevision = new AtomicLong(1L);
     private static final AtomicBoolean revisionListenersRegistered = new AtomicBoolean(false);
-    private static String lastResult = "{}";
+    private static final Object RESULT_LOCK = new Object();
+    private static volatile String lastResult = "{}";
+    private static long lastResultSeq = 0L;
     private static java.lang.ref.WeakReference<Activity> pendingActivity = new java.lang.ref.WeakReference<>(null);
     private static String pendingPage;
 
@@ -70,6 +78,70 @@ public final class UnifiedSettingsBridge {
         return contextRevisionKey(cfg.screenWidthDp, cfg.fontScale);
     }
 
+    private static String buildResultJson(String token, boolean ok, boolean pending, String status, String message) {
+        com.google.gson.JsonObject out = new com.google.gson.JsonObject();
+        out.addProperty("token", token == null ? "" : token);
+        out.addProperty("ok", ok);
+        out.addProperty("pending", pending);
+        out.addProperty("status", status);
+        out.addProperty("message", message == null ? "" : message);
+        return out.toString();
+    }
+
+    static String getLastResultForTest() {
+        synchronized (RESULT_LOCK) {
+            return lastResult;
+        }
+    }
+
+    static void resetResultForTest() {
+        synchronized (RESULT_LOCK) {
+            lastResult = "{}";
+            lastResultSeq = 0L;
+        }
+    }
+
+    static Future<UnifiedThemeStore.CommitResult> handleThemeSet(
+            String token,
+            UnifiedThemeStore.State next,
+            UnifiedThemeStore.AtomicByteWriter writer,
+            Runnable publishInMemory,
+            Consumer<UnifiedThemeStore.State> prefsWriter,
+            Consumer<UnifiedThemeStore.CommitResult> onUiCallback,
+            Executor callbackExecutor
+    ) {
+        final long opSeq;
+        synchronized (RESULT_LOCK) {
+            opSeq = ++lastResultSeq;
+            lastResult = buildResultJson(token, false, true, "pending", "Saving theme...");
+        }
+        return UnifiedThemeStore.saveAsync(
+                next,
+                writer,
+                publishInMemory,
+                prefsWriter,
+                result -> {
+                    synchronized (RESULT_LOCK) {
+                        if (opSeq == lastResultSeq) {
+                            if (result.committed) {
+                                lastResult = buildResultJson(token, true, false, "saved", "Theme saved");
+                            } else {
+                                lastResult = buildResultJson(token, false, false, "failed", result.errorMessage);
+                            }
+                        }
+                    }
+                    if (onUiCallback != null) {
+                        if (callbackExecutor != null) {
+                            callbackExecutor.execute(() -> onUiCallback.accept(result));
+                        } else {
+                            onUiCallback.accept(result);
+                        }
+                    }
+                },
+                null
+        );
+    }
+
     public static synchronized String get(Activity activity, String scriptId, String key) {
         if (!authorized(scriptId,key) || activity == null) return null;
         try {
@@ -86,7 +158,11 @@ public final class UnifiedSettingsBridge {
                         .put("editable", LayoutPreferences.editable(activity)).toString();
                 case "@unified/appearance" -> new JSONObject(appearanceValues(activity)).toString();
                 case "@unified/theme" -> com.lenerd46.spotifyplus.theme.UnifiedThemeStore.loadCachedApi2Json(activity);
-                case "@unified/result" -> lastResult;
+                case "@unified/result" -> {
+                    synchronized (RESULT_LOCK) {
+                        yield lastResult;
+                    }
+                }
                 default -> null;
             };
         } catch (Exception ignored) { return null; }
@@ -146,19 +222,33 @@ public final class UnifiedSettingsBridge {
                 case "@unified/theme" -> {
                     JSONObject payload = request.optJSONObject("config");
                     if (payload == null) throw new IllegalArgumentException("Missing theme configuration");
-                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State next =
-                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromApi2Json(payload);
-                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.save(activity, next);
-                    com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(next, null);
-                    bumpContextRevision();
-                    ok = true;
-                    message = "Theme saved";
+                    UnifiedThemeStore.State next = UnifiedThemeStore.fromApi2Json(payload);
+                    SharedPreferences prefs = activity.getSharedPreferences(UnifiedThemeStore.PREFS_NAME, Context.MODE_PRIVATE);
+                    File jsonFile = new File(activity.getFilesDir(), UnifiedThemeStore.THEME_JSON_NAME);
+                    handleThemeSet(
+                            token,
+                            next,
+                            UnifiedThemeStore.fileWriter(jsonFile),
+                            null,
+                            state -> UnifiedThemeStore.writeToPrefs(prefs, state),
+                            result -> {
+                                if (result.committed) {
+                                    com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(next, null, result.revision);
+                                    com.lenerd46.spotifyplus.hooks.ThemeHook.syncApi2FromUnifiedStore(next, result.revision);
+                                    bumpContextRevision();
+                                }
+                            },
+                            UnifiedThemeStore.mainThreadExecutor()
+                    );
+                    return;
                 }
                 default -> { }
             }
         } catch (Exception error) { message = error.getMessage() == null ? "Settings operation failed" : error.getMessage(); }
-        try { lastResult = new JSONObject().put("token",token).put("ok",ok).put("message",message).toString(); }
-        catch (Exception ignored) { lastResult = "{}"; }
+        synchronized (RESULT_LOCK) {
+            lastResultSeq++;
+            lastResult = buildResultJson(token, ok, false, ok ? "saved" : "failed", message);
+        }
     }
 
     private static JSONObject palette() throws Exception {
@@ -214,13 +304,14 @@ public final class UnifiedSettingsBridge {
         if (value == null) return true;
         return switch (key) {
             case "enabled","headers","player","menus","cards","amoled_enabled" -> value instanceof Boolean;
+            case "glass_style" -> value instanceof String style && AppearanceProfiles.Style.parse(style).key().equals(style);
             case "preset" -> value instanceof String && Set.of("performance","balanced","quality").contains(value);
             case "contrast_mode" -> value instanceof String && Set.of("system","normal","high").contains(value);
             case "reduced_transparency_mode","reduced_motion_mode" -> value instanceof String && Set.of("system","on","off").contains(value);
             case "override_blur_level" -> value instanceof Integer i && i >= 0 && i <= 3;
             case "intensity","override_glass_intensity" -> value instanceof Integer i && i >= 0 && i <= 100;
             case "override_scrim_opacity" -> value instanceof Integer i && i >= 0 && i <= 255;
-            case "override_capture_interval_ms" -> value instanceof Integer && Set.of(0,120,250,500).contains(value);
+            case "override_capture_interval_ms" -> value instanceof Integer i && (i == 0 || (i >= 100 && i <= 2000));
             case "override_artwork_gradients","override_background_motion" -> value instanceof Integer && Set.of(0,1).contains(value);
             default -> false;
         };

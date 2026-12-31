@@ -12,6 +12,7 @@ import android.widget.FrameLayout;
 public final class LyricsBackgroundView extends FrameLayout {
     public static final String DRIFT_PREFERENCE = "experiment_drift_background";
     private final SharedPreferences preferences;
+    private final boolean themeBackdrop;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
         if (DRIFT_PREFERENCE.equals(key)) selectStyle();
     };
@@ -23,7 +24,12 @@ public final class LyricsBackgroundView extends FrameLayout {
     private final Runnable appearanceListener = this::selectStyle;
 
     public LyricsBackgroundView(Context context, Bitmap image) {
+        this(context,image,false);
+    }
+
+    public LyricsBackgroundView(Context context, Bitmap image, boolean themeBackdrop) {
         super(context);
+        this.themeBackdrop=themeBackdrop;
         preferences = context.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
         updateImage(image);
     }
@@ -40,9 +46,16 @@ public final class LyricsBackgroundView extends FrameLayout {
     }
 
     private void selectStyle() {
+        var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+        // Keep the latest thumbnail for restoration, without starting a hidden render thread.
+        if (!isAttachedToWindow() || (themeBackdrop && config.opaqueThemeBackground())) {
+            if (renderer!=null) removeAllViews();
+            renderer=null;
+            return;
+        }
         boolean selected = preferences.getBoolean(DRIFT_PREFERENCE, false);
         boolean nextCalmer = LyricsPhase3Settings.isReducedMotion(getContext(), preferences);
-        var nextPreset = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().preset();
+        var nextPreset = config.preset();
         if (renderer != null && selected == drift && calmer == nextCalmer && preset == nextPreset) return;
         preset=nextPreset;
         calmer = nextCalmer;

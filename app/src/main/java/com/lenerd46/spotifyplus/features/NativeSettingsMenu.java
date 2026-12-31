@@ -42,7 +42,7 @@ public final class NativeSettingsMenu {
         List<Group> groups = List.of(
                 new Group("Appearance", List.of(
                         new Entry("Theme", "Auto theme, colors, surfaces and overrides", R.id.settings_theme, openUnifiedTheme),
-                        new Entry("Appearance & Glass", "Presets, overrides and accessibility", R.id.settings_appearance, AppearanceSettings::show),
+                        new Entry("Appearance & Glass", "Glass styles, live preview and accessibility", R.id.settings_appearance, AppearanceSettings::show),
                         existing(page, R.id.settings_layout, "Layout", "Spacing and content width"))),
                 new Group("Plus features", List.of(
                         existing(page, R.id.settings_general, "General", "Updates, Last.fm and sleep timers"),
@@ -225,9 +225,15 @@ public final class NativeSettingsMenu {
         ThemeHook.addPaletteListener(onVisualSettingsChanged);
         android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> { if (focused) recolor.run(); };
         page.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+        if (page.isAttachedToWindow()) {
+            GlassStyle.registerOpaqueOverlay(page.getRootView(), page);
+        }
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
+            public void onViewAttachedToWindow(View v) {
+                GlassStyle.registerOpaqueOverlay(v.getRootView(), v);
+            }
             public void onViewDetachedFromWindow(View v) {
+                GlassStyle.unregisterOpaqueOverlay(v.getRootView(), v);
                 AppearanceController.removeListener(onVisualSettingsChanged);
                 ThemeHook.removePaletteListener(onVisualSettingsChanged);
                 if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
@@ -261,9 +267,15 @@ public final class NativeSettingsMenu {
         update.run();
         AppearanceController.addListener(update);
         ThemeHook.addPaletteListener(update);
+        if (page.isAttachedToWindow()) {
+            GlassStyle.registerOpaqueOverlay(page.getRootView(), page);
+        }
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
+            public void onViewAttachedToWindow(View v) {
+                GlassStyle.registerOpaqueOverlay(v.getRootView(), v);
+            }
             public void onViewDetachedFromWindow(View v) {
+                GlassStyle.unregisterOpaqueOverlay(v.getRootView(), v);
                 AppearanceController.removeListener(update);
                 ThemeHook.removePaletteListener(update);
             }

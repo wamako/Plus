@@ -3,7 +3,9 @@ import { SpotifyPlus } from 'spotifyplus';
 import { Pressable, ScrollView, Text, View } from 'spotifyplus/react';
 import { ExtensionSettingItemRenderer } from './settings-components';
 
-import { settingsColors, updateSettingsPalette, type SettingsPalette } from './settings-palette';
+import {
+    compositeOver, ensureReadableText, readableForeground, settingsColors, updateSettingsPalette, type SettingsPalette,
+} from './settings-palette';
 export { settingsColors } from './settings-palette';
 
 type Values = Record<string, string | number | boolean | null>;
@@ -14,7 +16,7 @@ const storage = SpotifyPlus.Platform.Storage;
 const prefix = '@unified/';
 const layoutDefaults: Layout = { schema_version: 1, density: 'comfortable', width: 'adaptive' };
 const appearanceKeys = [
-    'preset','enabled','headers','player','menus','cards','amoled_enabled','contrast_mode',
+    'preset','glass_style','enabled','headers','player','menus','cards','amoled_enabled','contrast_mode',
     'reduced_transparency_mode','reduced_motion_mode','override_blur_level','override_glass_intensity',
     'override_scrim_opacity','override_capture_interval_ms','override_artwork_gradients','override_background_motion','intensity',
 ];
@@ -111,12 +113,28 @@ export function openNativeEditor(page: 'general' | 'lyrics' | 'experimental' | '
 function Button({ label, onPress, primary = false, disabled = false }: {
     label: string; onPress: () => void; primary?: boolean; disabled?: boolean;
 }) {
+    const pressedPrimary = compositeOver(settingsColors.accent, 0.82, settingsColors.background);
     return <Pressable accessibilityLabel={label} disabled={disabled} onPress={onPress}
-        style={({pressed}) => ({ minHeight: 48, minWidth: 48, paddingHorizontal: 14, paddingVertical: 10,
-            borderRadius: 24, borderWidth: 1, borderColor: primary ? settingsColors.accent : settingsColors.border,
-            backgroundColor: primary ? settingsColors.accent : settingsColors.surface,
-            opacity: disabled ? 0.45 : pressed ? 0.78 : 1, alignItems: 'center', justifyContent: 'center', flex: 1 })}>
-        <Text style={{ color: primary ? '#07170e' : settingsColors.text, fontSize: 14, fontWeight: '700', textAlign: 'center' }}>{label}</Text>
+        style={({pressed}) => {
+            const bg = primary
+                ? (pressed ? pressedPrimary : settingsColors.accent)
+                : (pressed ? settingsColors.pressed : settingsColors.surface);
+            return {
+                minHeight: 48, minWidth: 48, paddingHorizontal: 14, paddingVertical: 10,
+                borderRadius: 24, borderWidth: 1, borderColor: primary ? settingsColors.accent : settingsColors.border,
+                backgroundColor: bg, opacity: disabled ? 0.45 : 1,
+                alignItems: 'center', justifyContent: 'center', flex: 1,
+            };
+        }}>
+        {({pressed}) => {
+            const bg = primary
+                ? (pressed ? pressedPrimary : settingsColors.accent)
+                : (pressed ? settingsColors.pressed : settingsColors.surface);
+            const fg = primary
+                ? readableForeground(bg)
+                : ensureReadableText(settingsColors.text, bg, 4.5);
+            return <Text style={{ color: fg, fontSize: 14, fontWeight: '700', textAlign: 'center' }}>{label}</Text>;
+        }}
     </Pressable>;
 }
 

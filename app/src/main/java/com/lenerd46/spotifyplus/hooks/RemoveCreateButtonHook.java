@@ -1230,25 +1230,79 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                 View completeControlContainer = view.findViewById(R.id.complete_control_container);
                                 TextView completeControlIndicator = view.findViewById(R.id.toggle_complete_control_indicator);
 
-                                Runnable syncNativeFallback = () -> {
-                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State state =
-                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromLegacyMap(prefs.getAll());
-                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.save(activity, state);
-                                    ThemeHook.syncFromUnified(state, null);
-                                    if (resetOverrides != null) {
-                                        resetOverrides.setVisibility(state.manualOverrides ? View.VISIBLE : View.GONE);
+                                final com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State[] confirmedState = { initialUnified };
+                                final java.util.Map<String, Object> draftMap = new java.util.LinkedHashMap<>(
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.toLegacyMap(initialUnified));
+                                final java.util.Set<String> editedLegacyColorKeys = new java.util.LinkedHashSet<>();
+                                final boolean[] bindingUi = { false };
+                                final long[] latestAppliedRevision = {
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedRevision()
+                                };
+                                final java.util.List<Runnable> colorRowRefreshes = new java.util.ArrayList<>();
+                                final Runnable[] syncAutoStyleRadios = { () -> {} };
+
+                                Runnable renderConfirmedControls = () -> {
+                                    bindingUi[0] = true;
+                                    try {
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State current = confirmedState[0];
+                                        themeEnabled.setChecked(current.enabled);
+                                        autoTheme.setChecked(current.autoTheme);
+                                        if (autoThemeFade != null) {
+                                            autoThemeFade.setChecked(current.autoThemeFade);
+                                        }
+                                        draftMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_ENABLED, current.enabled);
+                                        draftMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_AUTO_THEME, current.autoTheme);
+                                        draftMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_AUTO_FADE, current.autoThemeFade);
+                                        draftMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_AUTO_STYLE, current.autoThemeStyle.id());
+                                        draftMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, current.manualOverrides);
+                                        syncAutoStyleRadios[0].run();
+                                        if (resetOverrides != null) {
+                                            resetOverrides.setVisibility(current.manualOverrides ? View.VISIBLE : View.GONE);
+                                        }
+                                    } finally {
+                                        bindingUi[0] = false;
                                     }
                                 };
+
+                                final java.util.function.BiConsumer<com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State, Integer> commitNative =
+                                        (candidate, flags) -> {
+                                            boolean refreshArtwork = (flags & 1) != 0;
+                                            boolean syncDraftColors = (flags & 2) != 0;
+                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.saveAsync(activity, candidate, result -> {
+                                                if (result.committed) {
+                                                    if (result.revision > 0L && result.revision < latestAppliedRevision[0]) {
+                                                        return;
+                                                    }
+                                                    latestAppliedRevision[0] = Math.max(latestAppliedRevision[0], result.revision);
+                                                    confirmedState[0] = candidate;
+                                                    if (syncDraftColors) {
+                                                        draftMap.clear();
+                                                        draftMap.putAll(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.toLegacyMap(candidate));
+                                                        editedLegacyColorKeys.clear();
+                                                        for (Runnable refresh : colorRowRefreshes) {
+                                                            refresh.run();
+                                                        }
+                                                    }
+                                                    renderConfirmedControls.run();
+                                                    ThemeHook.syncFromUnified(candidate, null, result.revision);
+                                                    ThemeHook.syncApi2FromUnifiedStore(candidate, result.revision);
+                                                    if (refreshArtwork) {
+                                                        ThemeHook.refreshCurrentArtwork(true);
+                                                    }
+                                                } else {
+                                                    renderConfirmedControls.run();
+                                                    com.lenerd46.spotifyplus.features.FeatureSheets.toast(
+                                                            "Could not save theme: " + result.errorMessage);
+                                                }
+                                            });
+                                        };
 
                                 if (resetOverrides != null) {
                                     resetOverrides.setVisibility(initialUnified.manualOverrides ? View.VISIBLE : View.GONE);
                                     resetOverrides.setOnClickListener(btn -> {
-                                        prefs.edit()
-                                                .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, false)
-                                                .putString(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDE_SLOTS, "")
-                                                .apply();
-                                        syncNativeFallback.run();
-                                        ThemeHook.refreshCurrentArtwork(true);
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                                confirmedState[0].withoutManualOverrides();
+                                        commitNative.accept(candidate, 3);
                                     });
                                 }
                                 if (completeControlHeader != null && completeControlContainer != null) {
@@ -1261,94 +1315,146 @@ public class RemoveCreateButtonHook extends SpotifyHook {
                                     });
                                 }
 
-                                themeEnabled.setChecked(initialUnified.enabled);
+                                bindingUi[0] = true;
+                                try {
+                                    themeEnabled.setChecked(initialUnified.enabled);
+                                    autoTheme.setChecked(initialUnified.autoTheme);
+                                    if (autoThemeFade != null) {
+                                        autoThemeFade.setChecked(initialUnified.autoThemeFade);
+                                    }
+                                } finally {
+                                    bindingUi[0] = false;
+                                }
+
                                 themeEnabled.setOnCheckedChangeListener((button, value) -> {
-                                    prefs.edit().putBoolean("theme_enabled", value).apply();
-                                    syncNativeFallback.run();
+                                    if (bindingUi[0]) return;
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State cur = confirmedState[0];
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                            new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                    value, cur.autoTheme, cur.autoThemeStyle, cur.autoThemeFade,
+                                                    cur.seedColor, cur.generatorStyle, cur.manualOverrides,
+                                                    cur.artworkBlend, cur.colors, cur.overrideSlots);
+                                    commitNative.accept(candidate, 0);
                                 });
 
-                                autoTheme.setChecked(initialUnified.autoTheme);
                                 autoTheme.setOnCheckedChangeListener((button, value) -> {
-                                    SharedPreferences.Editor ed = prefs.edit().putBoolean("auto_theme", value);
-                                    if (value && !themeEnabled.isChecked()) {
-                                        ed.putBoolean("theme_enabled", true);
-                                        themeEnabled.setChecked(true);
-                                    }
-                                    ed.apply();
-                                    syncNativeFallback.run();
-                                    if (value) ThemeHook.refreshCurrentArtwork(true);
+                                    if (bindingUi[0]) return;
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State cur = confirmedState[0];
+                                    boolean nextEnabled = value || cur.enabled;
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                            new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                    nextEnabled, value, cur.autoThemeStyle, cur.autoThemeFade,
+                                                    cur.seedColor, cur.generatorStyle, cur.manualOverrides,
+                                                    cur.artworkBlend, cur.colors, cur.overrideSlots);
+                                    commitNative.accept(candidate, value ? 1 : 0);
                                 });
 
                                 if (autoThemeFade != null) {
-                                    autoThemeFade.setChecked(initialUnified.autoThemeFade);
                                     autoThemeFade.setOnCheckedChangeListener((button, value) -> {
-                                        prefs.edit().putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_AUTO_FADE, value).apply();
-                                        syncNativeFallback.run();
+                                        if (bindingUi[0]) return;
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State cur = confirmedState[0];
+                                        com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                                new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                        cur.enabled, cur.autoTheme, cur.autoThemeStyle, value,
+                                                        cur.seedColor, cur.generatorStyle, cur.manualOverrides,
+                                                        cur.artworkBlend, cur.colors, cur.overrideSlots);
+                                        commitNative.accept(candidate, 0);
                                     });
                                     View fadeRow = view.findViewById(R.id.row_auto_theme_fade);
                                     if (fadeRow != null) fadeRow.setOnClickListener(r -> autoThemeFade.toggle());
                                 }
 
-                                bindRadioButtons(view, prefs, "generated_theme_mode", "neutral", new int[]{R.id.rb_generated_light, R.id.rb_generated_neutral, R.id.rb_generated_dark}, new String[]{"light", "neutral", "dark"}, null);
-                                bindRadioButtons(view, prefs, "auto_theme_mode", "neutral", new int[]{R.id.rb_auto_light, R.id.rb_auto_neutral, R.id.rb_auto_dark}, new String[]{"light", "neutral", "dark"}, () -> {
-                                    syncNativeFallback.run();
-                                    ThemeHook.refreshCurrentArtwork(true);
-                                });
+                                bindRadioButtons(view, draftMap, bindingUi, "generated_theme_mode", "neutral",
+                                        new int[]{R.id.rb_generated_light, R.id.rb_generated_neutral, R.id.rb_generated_dark},
+                                        new String[]{"light", "neutral", "dark"}, null);
+                                syncAutoStyleRadios[0] = bindRadioButtons(view, draftMap, bindingUi, "auto_theme_mode", "neutral",
+                                        new int[]{R.id.rb_auto_light, R.id.rb_auto_neutral, R.id.rb_auto_dark},
+                                        new String[]{"light", "neutral", "dark"}, selectedStyle -> {
+                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State cur = confirmedState[0];
+                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                                    new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                            cur.enabled, cur.autoTheme,
+                                                            com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(selectedStyle),
+                                                            cur.autoThemeFade, cur.seedColor, cur.generatorStyle,
+                                                            cur.manualOverrides, cur.artworkBlend, cur.colors, cur.overrideSlots);
+                                            commitNative.accept(candidate, 1);
+                                        });
 
-                                bindColorRow(activity, view, prefs, R.id.row_generated_theme_color, "theme_base", 0xFF0077B6);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_generated_theme_color, "theme_base", 0xFF0077B6, false);
                                 view.findViewById(R.id.btn_generate_theme).setOnClickListener(z -> {
-                                    int color = prefs.getInt("theme_base", 0xFF0077B6);
-                                    String mode = prefs.getString("generated_theme_mode", "neutral");
-                                    prefs.edit()
-                                            .putBoolean("theme_enabled", true)
-                                            .putBoolean("auto_theme", false)
-                                            .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, false)
-                                            .putString(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDE_SLOTS, "")
-                                            .apply();
-                                    themeEnabled.setChecked(true);
-                                    autoTheme.setChecked(false);
-                                    ThemeHook.generateTheme(color, mode, lpparm.classLoader);
-                                    saveCurrentTheme(prefs);
-                                    syncNativeFallback.run();
+                                    int seedColor = draftMap.get("theme_base") instanceof Integer i ? i : 0xFF0077B6;
+                                    String mode = draftMap.get("generated_theme_mode") instanceof String s ? s : "neutral";
+                                    com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style genStyle =
+                                            com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(mode);
+                                    java.util.Map<String, Integer> generatedColors =
+                                            com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.generate(seedColor | 0xFF000000, genStyle);
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State cur = confirmedState[0];
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                            new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                    true, false, cur.autoThemeStyle, cur.autoThemeFade,
+                                                    seedColor | 0xFF000000, genStyle, false, cur.artworkBlend,
+                                                    generatedColors, java.util.Collections.emptyMap());
+                                    commitNative.accept(candidate, 2);
                                 });
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_background, "theme_background", ThemeHook.BACKGROUND);
-                                bindColorRow(activity, view, prefs, R.id.row_color_background_highlight, "theme_background_highlight", ThemeHook.BACKGROUND_HIGHLIGHT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_background_press, "theme_background_press", ThemeHook.BACKGROUND_PRESS);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_background, "theme_background", ThemeHook.BACKGROUND, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_background_highlight, "theme_background_highlight", ThemeHook.BACKGROUND_HIGHLIGHT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_background_press, "theme_background_press", ThemeHook.BACKGROUND_PRESS, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_surface, "theme_surface", ThemeHook.SURFACE);
-                                bindColorRow(activity, view, prefs, R.id.row_color_surface_highlight, "theme_surface_highlight", ThemeHook.SURFACE_HIGHLIGHT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_surface_press, "theme_surface_press", ThemeHook.SURFACE_PRESS);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_surface, "theme_surface", ThemeHook.SURFACE, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_surface_highlight, "theme_surface_highlight", ThemeHook.SURFACE_HIGHLIGHT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_surface_press, "theme_surface_press", ThemeHook.SURFACE_PRESS, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_tinted, "theme_tinted", ThemeHook.TINTED);
-                                bindColorRow(activity, view, prefs, R.id.row_color_tinted_highlight, "theme_tinted_highlight", ThemeHook.TINTED_HIGHLIGHT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_tinted_press, "theme_tinted_press", ThemeHook.TINTED_PRESS);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_tinted, "theme_tinted", ThemeHook.TINTED, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_tinted_highlight, "theme_tinted_highlight", ThemeHook.TINTED_HIGHLIGHT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_tinted_press, "theme_tinted_press", ThemeHook.TINTED_PRESS, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_text, "theme_text", ThemeHook.TEXT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_text_subdued, "theme_text_subdued", ThemeHook.TEXT_SUBDUED);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_text, "theme_text", ThemeHook.TEXT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_text_subdued, "theme_text_subdued", ThemeHook.TEXT_SUBDUED, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_accent, "theme_accent", ThemeHook.ACCENT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_accent_highlight, "theme_accent_highlight", ThemeHook.ACCENT_HIGHLIGHT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_accent_press, "theme_accent_press", ThemeHook.ACCENT_PRESS);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_accent, "theme_accent", ThemeHook.ACCENT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_accent_highlight, "theme_accent_highlight", ThemeHook.ACCENT_HIGHLIGHT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_accent_press, "theme_accent_press", ThemeHook.ACCENT_PRESS, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_announcement, "theme_announcement", ThemeHook.ANNOUNCEMENT);
-                                bindColorRow(activity, view, prefs, R.id.row_color_decorative, "theme_decorative", ThemeHook.DECORATIVE);
-                                bindColorRow(activity, view, prefs, R.id.row_color_decorative_subdued, "theme_decorative_subdued", ThemeHook.DECORATIVE_SUBDUED);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_announcement, "theme_announcement", ThemeHook.ANNOUNCEMENT, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_decorative, "theme_decorative", ThemeHook.DECORATIVE, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_decorative_subdued, "theme_decorative_subdued", ThemeHook.DECORATIVE_SUBDUED, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_negative, "theme_negative", ThemeHook.NEGATIVE);
-                                bindColorRow(activity, view, prefs, R.id.row_color_warning, "theme_warning", ThemeHook.WARNING);
-                                bindColorRow(activity, view, prefs, R.id.row_color_positive, "theme_positive", ThemeHook.POSITIVE);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_negative, "theme_negative", ThemeHook.NEGATIVE, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_warning, "theme_warning", ThemeHook.WARNING, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_positive, "theme_positive", ThemeHook.POSITIVE, true);
 
-                                bindColorRow(activity, view, prefs, R.id.row_color_scrim, "theme_scrim", ThemeHook.SCRIM);
-                                bindColorRow(activity, view, prefs, R.id.row_color_on_accent, "theme_on_accent", ThemeHook.ON_ACCENT);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_scrim, "theme_scrim", ThemeHook.SCRIM, true);
+                                bindColorRow(activity, view, draftMap, editedLegacyColorKeys, colorRowRefreshes, R.id.row_color_on_accent, "theme_on_accent", ThemeHook.ON_ACCENT, true);
                                 view.findViewById(R.id.btn_apply_custom_theme).setOnClickListener(x -> {
-                                    prefs.edit()
-                                            .putBoolean("theme_enabled", true)
-                                            .putBoolean(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_MANUAL_OVERRIDES, true)
-                                            .apply();
-                                    themeEnabled.setChecked(true);
-                                    ThemeHook.applyCustomTheme(prefs, lpparm.classLoader);
-                                    if (resetOverrides != null) resetOverrides.setVisibility(View.VISIBLE);
+                                    java.util.Map<String, Object> candidateMap = new java.util.LinkedHashMap<>(draftMap);
+                                    candidateMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_ENABLED, Boolean.TRUE);
+                                    candidateMap.put(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.KEY_PALETTE_SAVED, Boolean.TRUE);
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State parsed =
+                                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.fromLegacyMap(candidateMap);
+                                    java.util.Map<String, Integer> nextColors = new java.util.LinkedHashMap<>(parsed.colors);
+                                    java.util.Map<String, Integer> mergedOverrides = new java.util.LinkedHashMap<>(confirmedState[0].overrideSlots);
+                                    for (String legacyKey : editedLegacyColorKeys) {
+                                        String role = legacyKeyToApi2Role(legacyKey);
+                                        if (role != null && nextColors.containsKey(role)) {
+                                            mergedOverrides.put(role, nextColors.get(role));
+                                        }
+                                    }
+                                    boolean accentEdited = editedLegacyColorKeys.contains("theme_accent");
+                                    boolean onAccentEdited = editedLegacyColorKeys.contains("theme_on_accent");
+                                    if (accentEdited && !onAccentEdited && !mergedOverrides.containsKey("onAccent")) {
+                                        Integer accent = nextColors.get("accent");
+                                        if (accent != null) {
+                                            nextColors.put("onAccent",
+                                                    com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.readableOnAccent(accent));
+                                        }
+                                    }
+                                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State candidate =
+                                            new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                                                    true, confirmedState[0].autoTheme, confirmedState[0].autoThemeStyle,
+                                                    confirmedState[0].autoThemeFade, parsed.seedColor, parsed.generatorStyle,
+                                                    true, confirmedState[0].artworkBlend, nextColors, mergedOverrides);
+                                    commitNative.accept(candidate, 2);
                                 });
                             });
 
@@ -1927,38 +2033,113 @@ public class RemoveCreateButtonHook extends SpotifyHook {
         return preset.unit ? java.util.concurrent.TimeUnit.HOURS.toMillis(preset.value) : java.util.concurrent.TimeUnit.MINUTES.toMillis(preset.value);
     }
 
-    private void bindRadioButtons(View root, SharedPreferences prefs, String prefKey, String defaultValue, int[] buttonIds, String[] values, Runnable onChanged) {
+    private Runnable bindRadioButtons(
+            View root,
+            java.util.Map<String, Object> draftMap,
+            boolean[] bindingUi,
+            String prefKey,
+            String defaultValue,
+            int[] buttonIds,
+            String[] values,
+            java.util.function.Consumer<String> onSelected
+    ) {
         MaterialRadioButton[] buttons = new MaterialRadioButton[buttonIds.length];
-        String selectedValue = prefs.getString(prefKey, defaultValue);
         for (int i = 0; i < buttonIds.length; i++) {
             buttons[i] = root.findViewById(buttonIds[i]);
-            buttons[i].setChecked(values[i].equals(selectedValue));
         }
+        Runnable syncSelection = () -> {
+            String selectedValue = draftMap.get(prefKey) instanceof String s ? s : defaultValue;
+            boolean prev = bindingUi[0];
+            bindingUi[0] = true;
+            try {
+                for (int i = 0; i < buttons.length; i++) {
+                    buttons[i].setChecked(values[i].equals(selectedValue));
+                }
+            } finally {
+                bindingUi[0] = prev;
+            }
+        };
+        syncSelection.run();
         for (int i = 0; i < buttons.length; i++) {
             int selectedIndex = i;
             buttons[i].setOnCheckedChangeListener((button, checked) -> {
-                if (!checked) return;
-                for (int j = 0; j < buttons.length; j++) if (j != selectedIndex) buttons[j].setChecked(false);
-                prefs.edit().putString(prefKey, values[selectedIndex]).apply();
-                if (onChanged != null) onChanged.run();
+                if (bindingUi[0] || !checked) return;
+                boolean prev = bindingUi[0];
+                bindingUi[0] = true;
+                try {
+                    for (int j = 0; j < buttons.length; j++) {
+                        if (j != selectedIndex) buttons[j].setChecked(false);
+                    }
+                } finally {
+                    bindingUi[0] = prev;
+                }
+                draftMap.put(prefKey, values[selectedIndex]);
+                if (onSelected != null) onSelected.accept(values[selectedIndex]);
             });
         }
+        return syncSelection;
     }
 
-    private void bindColorRow(Activity activity, View root, SharedPreferences prefs, int rowId, String prefKey, int defaultColor) {
+    private void bindColorRow(
+            Activity activity,
+            View root,
+            java.util.Map<String, Object> draftMap,
+            java.util.Set<String> editedLegacyColorKeys,
+            java.util.List<Runnable> refreshers,
+            int rowId,
+            String prefKey,
+            int defaultColor,
+            boolean trackOverride
+    ) {
         View row = root.findViewById(rowId);
         TextView value = (TextView) ((ViewGroup) row).getChildAt(1);
         MaterialCardView swatch = (MaterialCardView) ((ViewGroup) row).getChildAt(2);
 
-        int color = prefs.getInt(prefKey, defaultColor);
-        value.setText(String.format("#%08X", color));
-        swatch.setCardBackgroundColor(color);
+        Runnable refresh = () -> {
+            int color = draftMap.get(prefKey) instanceof Integer i ? i : defaultColor;
+            value.setText(String.format("#%08X", color));
+            swatch.setCardBackgroundColor(color);
+        };
+        refresh.run();
+        if (refreshers != null) {
+            refreshers.add(refresh);
+        }
 
-        row.setOnClickListener(v -> openColorPicker(activity, prefs.getInt(prefKey, defaultColor), selectedColor -> {
-            prefs.edit().putInt(prefKey, selectedColor).apply();
-            value.setText(String.format("#%08X", selectedColor));
-            swatch.setCardBackgroundColor(selectedColor);
-        }));
+        row.setOnClickListener(v -> {
+            int current = draftMap.get(prefKey) instanceof Integer i ? i : defaultColor;
+            openColorPicker(activity, current, selectedColor -> {
+                draftMap.put(prefKey, selectedColor);
+                if (trackOverride && editedLegacyColorKeys != null) {
+                    editedLegacyColorKeys.add(prefKey);
+                }
+                value.setText(String.format("#%08X", selectedColor));
+                swatch.setCardBackgroundColor(selectedColor);
+            });
+        });
+    }
+
+    private static String legacyKeyToApi2Role(String legacyKey) {
+        if (legacyKey == null) return null;
+        return switch (legacyKey) {
+            case "theme_background" -> "background";
+            case "theme_background_highlight" -> "backgroundHighlight";
+            case "theme_background_press" -> "backgroundPress";
+            case "theme_surface" -> "surface";
+            case "theme_surface_highlight" -> "surfaceHighlight";
+            case "theme_surface_press" -> "surfacePress";
+            case "theme_text" -> "text";
+            case "theme_text_subdued" -> "textSubdued";
+            case "theme_accent" -> "accent";
+            case "theme_accent_highlight" -> "accentHighlight";
+            case "theme_accent_press" -> "accentPress";
+            case "theme_on_accent" -> "onAccent";
+            case "theme_decorative_subdued" -> "decorative";
+            case "theme_negative" -> "negative";
+            case "theme_warning" -> "warning";
+            case "theme_positive" -> "positive";
+            case "theme_announcement" -> "announcement";
+            default -> null;
+        };
     }
 
     private void openColorPicker(Activity activity, int initialColor, java.util.function.IntConsumer onColorSelected) {
@@ -2291,33 +2472,5 @@ public class RemoveCreateButtonHook extends SpotifyHook {
         } else {
             container.addView(section);
         }
-    }
-
-    private void saveCurrentTheme(SharedPreferences prefs) {
-        prefs.edit()
-                .putBoolean("theme_palette_saved", true)
-                .putInt("theme_background", ThemeHook.BACKGROUND)
-                .putInt("theme_background_highlight", ThemeHook.BACKGROUND_HIGHLIGHT)
-                .putInt("theme_background_press", ThemeHook.BACKGROUND_PRESS)
-                .putInt("theme_surface", ThemeHook.SURFACE)
-                .putInt("theme_surface_highlight", ThemeHook.SURFACE_HIGHLIGHT)
-                .putInt("theme_surface_press", ThemeHook.SURFACE_PRESS)
-                .putInt("theme_tinted", ThemeHook.TINTED)
-                .putInt("theme_tinted_highlight", ThemeHook.TINTED_HIGHLIGHT)
-                .putInt("theme_tinted_press", ThemeHook.TINTED_PRESS)
-                .putInt("theme_text", ThemeHook.TEXT)
-                .putInt("theme_text_subdued", ThemeHook.TEXT_SUBDUED)
-                .putInt("theme_accent", ThemeHook.ACCENT)
-                .putInt("theme_accent_highlight", ThemeHook.ACCENT_HIGHLIGHT)
-                .putInt("theme_accent_press", ThemeHook.ACCENT_PRESS)
-                .putInt("theme_announcement", ThemeHook.ANNOUNCEMENT)
-                .putInt("theme_decorative", ThemeHook.DECORATIVE)
-                .putInt("theme_decorative_subdued", ThemeHook.DECORATIVE_SUBDUED)
-                .putInt("theme_negative", ThemeHook.NEGATIVE)
-                .putInt("theme_warning", ThemeHook.WARNING)
-                .putInt("theme_positive", ThemeHook.POSITIVE)
-                .putInt("theme_scrim", ThemeHook.SCRIM)
-                .putInt("theme_on_accent", ThemeHook.ON_ACCENT)
-                .apply();
     }
 }

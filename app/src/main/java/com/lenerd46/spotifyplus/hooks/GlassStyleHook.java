@@ -35,7 +35,7 @@ public final class GlassStyleHook extends SpotifyHook {
         }
         XposedHelpers.findAndHookMethod(View.class,"onDetachedFromWindow",new XC_MethodHook(){
             protected void beforeHookedMethod(MethodHookParam p){
-                if(!GlassStyle.shouldHandleViewEvents())return;
+                if(!GlassStyle.hasTrackedViews())return;
                 GlassStyle.detach((View)p.thisObject);
             }
         });

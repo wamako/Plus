@@ -7,7 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.content.res.ColorStateList;
 import android.view.ViewTreeObserver;
@@ -67,15 +67,15 @@ public final class AnimatedThemeBackground {
         var next=config();
         var previous=previousConfig;
         previousConfig=next;
-        if (previous==null || previous.captureEnabled()!=next.captureEnabled()
+        if (previous==null || previous.opaqueThemeBackground()!=next.opaqueThemeBackground()
+                || previous.captureEnabled()!=next.captureEnabled()
                 || previous.radius()!=next.radius() || previous.preset()!=next.preset()
                 || previous.frostedInterval()!=next.frostedInterval() || previous.backgroundMotion()!=next.backgroundMotion()) {
             releaseBackdrops();
         }
         if (view != null) {
-            if (previous==null || previous.highContrast()!=next.highContrast()
-                    || previous.reducedTransparency()!=next.reducedTransparency()
-                    || previous.backgroundMotion()!=next.backgroundMotion()) dimming.setColor(initialDimming(next));
+            setDimming(AnimatedThemePalette.backdropOverlay(ThemeHook.BACKGROUND,
+                    ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
             view.invalidate();
         }
         if (glass != null) glass.invalidateSelf();
@@ -89,10 +89,11 @@ public final class AnimatedThemeBackground {
         if (activity == null || view == null) return;
         var next = config();
         brightnessSampleTime = 0;
+        frostedBackdrop.markDirty();
         dimmingDirty = true;
         surfacesDirty = true;
         forceChromeUpdate = true;
-        dimming.setColor(AnimatedThemePalette.backdropOverlay(
+        setDimming(AnimatedThemePalette.backdropOverlay(
                 ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), lastSampledMaxLum, next));
         if (artwork == null) {
             Bitmap fallback = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
@@ -102,9 +103,19 @@ public final class AnimatedThemeBackground {
             fallback.recycle();
         }
         view.invalidate();
-        if (glass != null) glass.invalidateSelf();
-        for (HeaderBackground header : headers.values()) header.animated.invalidateSelf();
-        for (SurfaceBackground surface : surfaces.values()) surface.animated.invalidateSelf();
+        if (glass != null && player != null && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(player)) {
+            glass.invalidateSelf();
+        }
+        for (Map.Entry<View, HeaderBackground> entry : headers.entrySet()) {
+            if (!com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(entry.getKey())) {
+                entry.getValue().animated.invalidateSelf();
+            }
+        }
+        for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
+            if (!com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(entry.getKey())) {
+                entry.getValue().animated.invalidateSelf();
+            }
+        }
         if (navigation != null) {
             navigation.setBackgroundColor(AnimatedThemePalette.tintedNavigation(
                     ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), next.reducedTransparency()));
@@ -116,7 +127,15 @@ public final class AnimatedThemeBackground {
     private Canvas artworkCanvas;
     private final Paint artworkPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect artworkBounds = new Rect(0, 0, 100, 100);
-    private final ColorDrawable dimming = new ColorDrawable(AnimatedThemePalette.SCRIM);
+    private final GradientDrawable dimming = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{AnimatedThemePalette.SCRIM, AnimatedThemePalette.SCRIM});
+    private int dimmingColor;
+
+    private void setDimming(int color) {
+        dimmingColor = color;
+        dimming.setColors(AnimatedThemePalette.artworkVeil(color, ThemeHook.SURFACE_HIGHLIGHT,
+                ThemeHook.artworkGlassActive(), config()));
+    }
     private double lastSampledMaxLum = 0.25;
     private Bitmap brightnessSample;
     private Canvas brightnessCanvas;
@@ -127,6 +146,36 @@ public final class AnimatedThemeBackground {
     private boolean forceChromeUpdate = true;
     private long lastLayoutSignature = Long.MIN_VALUE;
     private View contentRoot;
+    /** A covered drawable can consume its last scheduled callback while hidden; mark dirty and invalidate all visible consumers on uncover. */
+    public void resumeVisibleFrost(View root) {
+        boolean resumedAny = false;
+        if (glass != null && visibleInWindow(player, root)) {
+            glass.invalidateSelf();
+            resumedAny = true;
+        }
+        for (var item : headers.entrySet()) {
+            if (visibleInWindow(item.getKey(), root)) {
+                item.getValue().animated.invalidateSelf();
+                resumedAny = true;
+            }
+        }
+        for (var item : surfaces.entrySet()) {
+            if (visibleInWindow(item.getKey(), root)) {
+                item.getValue().animated.invalidateSelf();
+                resumedAny = true;
+            }
+        }
+        if (resumedAny) {
+            frostedBackdrop.markDirty();
+            surfacesDirty = true;
+        }
+    }
+
+    private static boolean visibleInWindow(View owner, View root) {
+        return owner != null && owner.getRootView() == root && owner.isAttachedToWindow()
+                && owner.isShown() && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(owner);
+    }
+
     private View player;
     private View navigation;
     private Drawable playerOriginal;
@@ -258,14 +307,16 @@ public final class AnimatedThemeBackground {
             if (player.getBackgroundTintList() != null) player.setBackgroundTintList(null);
             if (player.getBackground() != glass) player.setBackground(glass);
         }
-        boolean shouldRefresh = surfacesDirty || config().backgroundMotion();
+        boolean shouldRefresh = surfacesDirty || config().animateThemeFrost();
         if (shouldRefresh) {
             long now = android.os.SystemClock.uptimeMillis();
             if (now - surfacesInvalidatedAt >= config().frostedInterval()) {
                 for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
                     View target = entry.getKey();
                     entry.getValue().apply(target);
-                    if (target.isShown()) entry.getValue().animated.invalidateSelf();
+                    if (target.isShown() && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(target)) {
+                        entry.getValue().animated.invalidateSelf();
+                    }
                 }
                 surfacesInvalidatedAt = now;
                 surfacesDirty = false;
@@ -308,9 +359,9 @@ public final class AnimatedThemeBackground {
                     ThemeHook.SURFACE, ThemeHook.BACKGROUND_HIGHLIGHT}, 0, 2, 0, 0, 2, 2);
         }
         previousConfig=config();
-        view = new LyricsBackgroundView(next, image);
+        view = new LyricsBackgroundView(next, image, true);
         if (artwork == null) image.recycle();
-        dimming.setColor(initialDimming(config()));
+        setDimming(initialDimming(config()));
         view.setForeground(dimming);
         view.setClickable(false);
         view.setFocusable(false);
@@ -331,13 +382,13 @@ public final class AnimatedThemeBackground {
     }
 
     private void updateDimming() {
-        if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
-        long now = android.os.SystemClock.uptimeMillis();
         var activeConfig = config();
-        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.reducedTransparency() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
+        if (!activeConfig.captureSafe() || !activeConfig.backgroundMotion() || activeConfig.opaqueThemeBackground() || activeConfig.preset() == com.lenerd46.spotifyplus.features.AppearanceProfiles.Preset.PERFORMANCE) {
             dimmingDirty = false;
             return;
         }
+        if (view == null || view.getChildCount() == 0 || view.getWidth() == 0 || view.getHeight() == 0) return;
+        long now = android.os.SystemClock.uptimeMillis();
         if (now - brightnessSampleTime < activeConfig.brightnessInterval()) return;
         try {
             brightnessSampleTime = now;
@@ -360,16 +411,16 @@ public final class AnimatedThemeBackground {
             lastSampledMaxLum = maxLum;
             int targetColor = AnimatedThemePalette.backdropOverlay(
                     ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), maxLum, activeConfig);
-            int currentColor = dimming.getColor();
+            int currentColor = dimmingColor;
             if ((currentColor & 0x00FFFFFF) != (targetColor & 0x00FFFFFF)) {
-                dimming.setColor(targetColor);
+                setDimming(targetColor);
                 dimmingDirty = false;
             } else {
                 int currentAlpha = currentColor >>> 24;
                 int targetAlpha = targetColor >>> 24;
                 int nextAlpha = targetAlpha >= currentAlpha ? targetAlpha : Math.max(targetAlpha, currentAlpha - 8);
                 if (nextAlpha != currentAlpha) {
-                    dimming.setColor((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
+                    setDimming((nextAlpha << 24) | (targetColor & 0x00FFFFFF));
                     dimmingDirty = nextAlpha != targetAlpha;
                 } else {
                     dimmingDirty = false;
@@ -378,7 +429,7 @@ public final class AnimatedThemeBackground {
         } catch (RuntimeException | OutOfMemoryError error) {
             dimmingDirty = false;
             releaseBackdrops();
-            dimming.setColor(initialDimming(activeConfig));
+            setDimming(initialDimming(activeConfig));
             com.lenerd46.spotifyplus.features.AppearanceController.disableCapture();
         }
     }
@@ -628,6 +679,7 @@ public final class AnimatedThemeBackground {
         artworkCanvas.drawBitmap(image, null, artworkBounds, artworkPaint);
         dimmingDirty = true;
         surfacesDirty = true;
+        frostedBackdrop.markDirty();
         if (view != null) view.updateImage(artwork);
     }
 

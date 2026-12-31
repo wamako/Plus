@@ -64,6 +64,17 @@ public final class FeatureSheets {
     static Dialog showLayoutEditor(String title, java.util.function.Consumer<LinearLayout> content, Runnable onDismiss) {
         return showInternal(title, content, onDismiss, null, true, false);
     }
+    private static void applySafeAndImePadding(View v, WindowInsets insets) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+        } else {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+        }
+    }
+
     private static Dialog showInternal(String title, java.util.function.Consumer<LinearLayout> content, Runnable onDismiss,
                                        java.util.function.BiConsumer<LinearLayout,LinearLayout> withFooter, boolean editor, boolean listContent) {
         Activity a=References.currentActivity;
@@ -85,24 +96,18 @@ public final class FeatureSheets {
             if (editor) scroll.setBackgroundColor(com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette()[0]);
             else SheetStyle.page(scroll);
         }
-        scroll.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
+        scroll.setOnApplyWindowInsetsListener((v,insets)->{applySafeAndImePadding(v,insets);return insets;});
         if(listContent){
             FrameLayout frame=new FrameLayout(a);
             SheetStyle.page(frame);
             frame.addView(root,new FrameLayout.LayoutParams(-1,-1,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
-            frame.setOnApplyWindowInsetsListener((v,insets)->{
-                if(android.os.Build.VERSION.SDK_INT>=30){
-                    android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                    v.setPadding(bars.left,bars.top,bars.right,bars.bottom);
-                }else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-                return insets;
-            });
+            frame.setOnApplyWindowInsetsListener((v,insets)->{applySafeAndImePadding(v,insets);return insets;});
             dialog.setContentView(frame);
         }else if(withFooter!=null){
             LinearLayout frame=column(a);frame.setBackgroundColor(editor ? com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette()[0] : 0xff171f24);
             frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
             scroll.setOnApplyWindowInsetsListener(null);
-            frame.setOnApplyWindowInsetsListener((v,insets)->{if(android.os.Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);}else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
+            frame.setOnApplyWindowInsetsListener((v,insets)->{applySafeAndImePadding(v,insets);return insets;});
             footer.setPadding(dp(a,18),dp(a,8),dp(a,18),dp(a,12));
             frame.addView(footer,new LinearLayout.LayoutParams(-1,-2));dialog.setContentView(frame);
         }else dialog.setContentView(scroll);

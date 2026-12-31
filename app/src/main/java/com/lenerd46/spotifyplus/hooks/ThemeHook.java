@@ -5,10 +5,13 @@ import com.lenerd46.spotifyplus.theme.AlbumGradientColors;
 import com.lenerd46.spotifyplus.theme.AnimatedThemeBackground;
 import com.lenerd46.spotifyplus.theme.AnimatedThemePalette;
 import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor;
+import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.Swatches;
 import com.lenerd46.spotifyplus.theme.ArtworkUrlResolver;
 import com.lenerd46.spotifyplus.theme.NativePaletteRefresh;
 import com.lenerd46.spotifyplus.theme.PaletteColors;
+import com.lenerd46.spotifyplus.theme.ThemeChromeState;
 import com.lenerd46.spotifyplus.theme.ThemeContrast;
+import com.lenerd46.spotifyplus.theme.GlassThemeTint;
 import com.lenerd46.spotifyplus.theme.ThemePaletteGenerator;
 import com.lenerd46.spotifyplus.theme.UnifiedThemeStore;
 import com.lenerd46.spotifyplus.features.GlassStyle;
@@ -147,6 +150,10 @@ public class ThemeHook extends SpotifyHook {
 
     private static int effectiveBase() { return appearance().amoled() ? 0xff000000 : appearance().surface(themeEnabled ? BACKGROUND : 0xff121212); }
     private static com.lenerd46.spotifyplus.features.AppearanceProfiles.ResolvedAppearanceConfig lastAppearance;
+    public static void resumeVisibleFrost(View root) {
+        animatedBackground.resumeVisibleFrost(root);
+    }
+
     public static void refreshAppearance() {
         if (appearanceLoader == null) return;
         var next=appearance();
@@ -155,10 +162,21 @@ public class ThemeHook extends SpotifyHook {
         boolean paletteChanged = previous==null || previous.amoled()!=next.amoled()
                 || previous.highContrast()!=next.highContrast()
                 || previous.reducedTransparency()!=next.reducedTransparency();
+        boolean composeStyleChanged = paletteChanged || previous.style()!=next.style()
+                || previous.glassEnabled()!=next.glassEnabled()
+                || previous.preset()!=next.preset()
+                || previous.scrimAlpha()!=next.scrimAlpha();
         if (paletteChanged) {
             refreshAnimatedBackground();
             ThemeResourcesHook.setEnabled(paletteEnabled());
             onPaletteChanged(appearanceLoader);
+        }
+        if (!paletteChanged) {
+            refreshShortcutCards();
+            refreshNavigationFades();
+        }
+        if (composeStyleChanged) {
+            refreshApi2ComposeAppearance();
         }
         animatedBackground.refreshAppearance();
         refreshAlbumGradients();
@@ -168,6 +186,17 @@ public class ThemeHook extends SpotifyHook {
         }
         Activity activity=visibleActivity.get();
         if (activity!=null && !activity.isDestroyed()) activity.getWindow().getDecorView().invalidate();
+    }
+
+    private static void refreshApi2ComposeAppearance() {
+        try {
+            Class<?> api2Theme = Class.forName("com.lenerd.spotifyplus.module.hooks.ThemeHook");
+            try {
+                api2Theme.getMethod("refreshForAppearance").invoke(null);
+            } catch (NoSuchMethodException fallback) {
+                api2Theme.getMethod("forceRefresh").invoke(null);
+            }
+        } catch (Throwable ignored) {}
     }
 
 
@@ -270,9 +299,10 @@ public class ThemeHook extends SpotifyHook {
         return new int[]{background, surface, text, accent};
     }
     private static int navigationFade() {
-        return usesAnimatedBackground()
+        int color = usesAnimatedBackground()
                 ? AnimatedThemePalette.tintedNavigation(BACKGROUND, autoThemeStyle, appearance().reducedTransparency())
                 : baseBackground();
+        return appearance().navigationFade(color);
     }
 
     public static void setAnimatedBackgroundEnabled(boolean enabled, ClassLoader classLoader) {
@@ -303,13 +333,18 @@ public class ThemeHook extends SpotifyHook {
     private static volatile ThemePaletteGenerator.Style autoThemeStyle = ThemePaletteGenerator.Style.NEUTRAL;
     private static volatile boolean manualOverridesEnabled;
     private static volatile Map<String, Integer> manualOverrideSlots = Collections.emptyMap();
-    private static volatile Integer lastExtractedSeed;
+    private static volatile Swatches lastArtworkSwatches;
     private static volatile boolean api2ThemeOwnerActive;
 
     public static boolean isCustomThemeActive() { return themeEnabled; }
     public static ThemePaletteGenerator.Style activeAutoThemeStyle() { return autoThemeStyle; }
     public static int paletteGeneration() { return paletteGeneration; }
-    public static int activeGlassSurface() { return SURFACE; }
+    public static boolean artworkGlassActive() {
+        return themeEnabled && autoThemeEnabled && !(manualOverridesEnabled && manualOverrideSlots.containsKey("surface"));
+    }
+    public static int activeGlassSurface() {
+        return artworkGlassActive() ? GlassThemeTint.artworkSurface(appearance(), BACKGROUND, SURFACE) : SURFACE;
+    }
     public static int activeGlassHighlight() { return SURFACE_HIGHLIGHT; }
     public static int activeGlassAccent() { return ACCENT; }
     public static int activeSubduedText() { return subduedColor(); }
@@ -402,7 +437,13 @@ public class ThemeHook extends SpotifyHook {
     private static final Map<View, HomeHeaderOriginal> homeHeaderOriginals=Collections.synchronizedMap(new WeakHashMap<>());
     private record HomeHeaderOriginal(ColorStateList tint, Drawable status, WeakReference<View> fade, int[] fadeColors) {}
     private static final Map<View, Boolean> homeHeaders = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<View, Integer> homeShortcutCards = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final class ShortcutCardRecord {
+        final int titleId;
+        final ThemeChromeState.SlotRestore<ColorStateList> tint = new ThemeChromeState.SlotRestore<>();
+        final ThemeChromeState.SlotRestore<ColorStateList> titleColors = new ThemeChromeState.SlotRestore<>();
+        ShortcutCardRecord(int titleId) { this.titleId = titleId; }
+    }
+    private static final Map<View, ShortcutCardRecord> homeShortcutCards = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, NativeAccentBinding> nativeAccentIcons = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Activity, Integer> activityPaletteGenerations = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile int paletteGeneration;
@@ -410,7 +451,7 @@ public class ThemeHook extends SpotifyHook {
     private static int recreationGeneration;
 
     private static String paletteSignature() {
-        return themeEnabled + "|" + animatedBackgroundEnabled + "|" + autoThemeStyle + "|"
+        return themeEnabled + "|" + artworkGlassActive() + "|" + BACKGROUND + "|" + SURFACE + "|" + animatedBackgroundEnabled + "|" + autoThemeStyle + "|"
                 + baseBackground() + "|" + surfaceColor() + "|" + tintedColor() + "|"
                 + textColor() + "|" + subduedColor() + "|" + accentColor() + "|" + onAccentColor() + "|"
                 + BACKGROUND_HIGHLIGHT + "|" + SURFACE_HIGHLIGHT + "|" + ACCENT_HIGHLIGHT;
@@ -419,7 +460,7 @@ public class ThemeHook extends SpotifyHook {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private final AtomicInteger artworkRequestGeneration = new AtomicInteger();
     private final java.util.concurrent.atomic.AtomicReference<HttpURLConnection> activeArtworkConnection = new java.util.concurrent.atomic.AtomicReference<>();
-    private final LruCache<String, Integer> artworkColorCache = new LruCache<>(64);
+    private final LruCache<String, Swatches> artworkColorCache = new LruCache<>(64);
 
     private volatile String lastArtworkUrl;
     private volatile boolean lastArtworkRequestedForAnimation;
@@ -446,7 +487,7 @@ public class ThemeHook extends SpotifyHook {
         autoThemeStyle = state.autoThemeStyle;
         manualOverridesEnabled = state.manualOverrides;
         manualOverrideSlots = state.overrideSlots;
-        Map<String, Integer> effective = activeColors != null ? activeColors : state.effectiveColors(lastExtractedSeed);
+        Map<String, Integer> effective = activeColors != null ? activeColors : state.effectiveArtworkColors(lastArtworkSwatches);
         applyLegacySlots(ThemePaletteGenerator.toLegacySlots(effective, state.autoThemeStyle));
     }
 
@@ -475,12 +516,33 @@ public class ThemeHook extends SpotifyHook {
         ON_ACCENT = slots.onAccent();
     }
 
+    private static volatile long lastSyncedRevision = 0L;
+
     /** Immediate live synchronization from the unified store or API-2 ThemeHook. */
     public static void syncFromUnified(UnifiedThemeStore.State state, Map<String, Integer> activeColors) {
+        syncFromUnified(state, activeColors, 0L, null);
+    }
+
+    public static void syncFromUnified(UnifiedThemeStore.State state, Map<String, Integer> activeColors, long revision) {
+        syncFromUnified(state, activeColors, revision, null);
+    }
+
+    static void syncFromUnified(
+            UnifiedThemeStore.State state,
+            Map<String, Integer> activeColors,
+            long revision,
+            ClassLoader classLoader
+    ) {
         if (state == null) return;
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            themeHandler.post(() -> syncFromUnified(state, activeColors));
+            themeHandler.post(() -> syncFromUnified(state, activeColors, revision, classLoader));
             return;
+        }
+        if (revision > 0L && revision < lastSyncedRevision) {
+            return;
+        }
+        if (revision > lastSyncedRevision) {
+            lastSyncedRevision = revision;
         }
         applyUnifiedStateFields(state, activeColors);
         String sig = paletteSignature();
@@ -492,11 +554,21 @@ public class ThemeHook extends SpotifyHook {
         }
         refreshAnimatedBackground();
         ThemeResourcesHook.setEnabled(paletteEnabled());
-        onPaletteChanged(appearanceLoader);
+        onPaletteChanged(classLoader != null ? classLoader : appearanceLoader);
         refreshAlbumGradients();
         if (state.enabled && state.autoTheme && activeColors == null && !api2ThemeOwnerActive) {
             refreshCurrentArtwork(true);
         }
+    }
+
+    /** Notifies the API-2 ThemeHook on the main thread when a native or bridge commit succeeded. */
+    public static void syncApi2FromUnifiedStore(UnifiedThemeStore.State state, long revision) {
+        if (state == null) return;
+        try {
+            Class<?> api2Theme = Class.forName("com.lenerd.spotifyplus.module.hooks.ThemeHook");
+            api2Theme.getMethod("syncFromUnifiedStore", UnifiedThemeStore.State.class, long.class)
+                    .invoke(null, state, revision);
+        } catch (Throwable ignored) {}
     }
 
     /** Syncs only the live active colors (e.g., during smooth Auto Theme cross-fades) without writing disk. */
@@ -535,21 +607,53 @@ public class ThemeHook extends SpotifyHook {
     }
 
     public static void applyCustomTheme(SharedPreferences prefs, ClassLoader classLoader) {
+        applyCustomTheme(prefs, classLoader, null);
+    }
+
+    public static void applyCustomTheme(
+            SharedPreferences prefs,
+            ClassLoader classLoader,
+            java.util.function.Consumer<UnifiedThemeStore.CommitResult> onResult
+    ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            themeHandler.post(() -> applyCustomTheme(prefs, classLoader));
+            themeHandler.post(() -> applyCustomTheme(prefs, classLoader, onResult));
             return;
         }
-        prefs.edit().putBoolean("theme_palette_saved", true).apply();
-        loadCustomTheme(prefs);
         ThemeHook instance = activeInstance;
-        if (instance != null && instance.context != null) {
-            UnifiedThemeStore.State state = UnifiedThemeStore.fromLegacyMap(prefs.getAll());
-            UnifiedThemeStore.save(instance.context, state);
-            applyUnifiedStateFields(state, null);
+        Context ctx = instance != null ? instance.context : null;
+        if (prefs == null || ctx == null) {
+            if (onResult != null) {
+                onResult.accept(UnifiedThemeStore.CommitResult.unavailableResult("Could not save theme"));
+            } else {
+                com.lenerd46.spotifyplus.features.FeatureSheets.toast("Could not save theme");
+            }
+            return;
         }
-        ThemeResourcesHook.setEnabled(paletteEnabled());
-        onPaletteChanged(classLoader != null ? classLoader : appearanceLoader);
-        refreshAlbumGradients();
+        Map<String, Object> candidateMap = new java.util.LinkedHashMap<>(prefs.getAll());
+        candidateMap.put(UnifiedThemeStore.KEY_PALETTE_SAVED, Boolean.TRUE);
+        UnifiedThemeStore.State candidate = UnifiedThemeStore.fromLegacyMap(candidateMap);
+        java.io.File jsonFile = new java.io.File(ctx.getFilesDir(), UnifiedThemeStore.THEME_JSON_NAME);
+        UnifiedThemeStore.State loadedConfirmed = UnifiedThemeStore.loadConfirmedState(jsonFile);
+        UnifiedThemeStore.State previousConfirmed = loadedConfirmed != null ? loadedConfirmed : UnifiedThemeStore.defaultState();
+        UnifiedThemeStore.saveLegacyFallbackAsync(
+                candidate,
+                UnifiedThemeStore.fileWriter(jsonFile),
+                previousConfirmed,
+                null,
+                state -> UnifiedThemeStore.writeToPrefs(prefs, state),
+                result -> {
+                    if (result.committed) {
+                        syncFromUnified(candidate, null, result.revision, classLoader);
+                        syncApi2FromUnifiedStore(candidate, result.revision);
+                    } else if (onResult == null) {
+                        com.lenerd46.spotifyplus.features.FeatureSheets.toast("Could not save theme: " + result.errorMessage);
+                    }
+                    if (onResult != null) {
+                        onResult.accept(result);
+                    }
+                },
+                UnifiedThemeStore.mainThreadExecutor()
+        );
     }
 
     public static void refreshCurrentArtwork(boolean force) {
@@ -559,8 +663,8 @@ public class ThemeHook extends SpotifyHook {
         Object state = com.lenerd46.spotifyplus.References.playerState.get();
         if (state != null) {
             instance.handlePlayerState(state);
-        } else if (lastExtractedSeed != null && themeEnabled && autoThemeEnabled) {
-            instance.applyArtworkTheme(lastExtractedSeed);
+        } else if (lastArtworkSwatches != null && themeEnabled && autoThemeEnabled) {
+            instance.applyArtworkTheme(lastArtworkSwatches);
         }
     }
 
@@ -1000,8 +1104,18 @@ public class ThemeHook extends SpotifyHook {
                         try {
                             View card = findRootViewWithId(param.thisObject, titleId, 2);
                             if (card == null) return;
-                            homeShortcutCards.put(card, titleId);
-                            applyHomeShortcutCardPalette(card, titleId);
+                            ShortcutCardRecord record = homeShortcutCards.get(card);
+                            if (record == null) record = new ShortcutCardRecord(titleId);
+                            if (homeShortcutCards.put(card, record) == null) {
+                                card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                                    public void onViewAttachedToWindow(View view) {
+                                        ShortcutCardRecord saved = homeShortcutCards.get(view);
+                                        if (saved != null) applyHomeShortcutCardPalette(view, saved);
+                                    }
+                                    public void onViewDetachedFromWindow(View view) {}
+                                });
+                            }
+                            applyHomeShortcutCardPalette(card, record);
                         } catch (Throwable throwable) {
                             XposedBridge.log(throwable);
                         }
@@ -1014,11 +1128,59 @@ public class ThemeHook extends SpotifyHook {
         }
     }
 
-    private static void applyHomeShortcutCardPalette(View card, int titleId) {
-        if (card == null || !paletteEnabled()) return;
-        card.setBackgroundTintList(ColorStateList.valueOf(surfaceColor()));
-        TextView title = card.findViewById(titleId);
-        if (title != null) title.setTextColor(textColor());
+    private static void refreshShortcutCards() {
+        Map<View, ShortcutCardRecord> shortcuts;
+        synchronized (homeShortcutCards) { shortcuts = new IdentityHashMap<>(homeShortcutCards); }
+        for (Map.Entry<View, ShortcutCardRecord> entry : shortcuts.entrySet()) {
+            try {
+                View card = entry.getKey();
+                if (card != null && card.isAttachedToWindow()) applyHomeShortcutCardPalette(card, entry.getValue());
+            } catch (Throwable throwable) { XposedBridge.log(throwable); }
+        }
+    }
+
+    private static void applyHomeShortcutCardPalette(View card, ShortcutCardRecord record) {
+        if (card == null || record == null) return;
+        TextView title = card.findViewById(record.titleId);
+        if (!paletteEnabled()) {
+            boolean restored = false;
+            if (record.tint.isApplied()) {
+                ColorStateList currentTint = card.getBackgroundTintList();
+                boolean canRestoreTint = record.tint.shouldRestore(currentTint);
+                ColorStateList savedTint = record.tint.consumeRestore(currentTint);
+                if (canRestoreTint) {
+                    card.setBackgroundTintList(savedTint);
+                    restored = true;
+                }
+            }
+            if (title != null && record.titleColors.isApplied()) {
+                ColorStateList currentTitle = title.getTextColors();
+                boolean canRestoreTitle = record.titleColors.shouldRestore(currentTitle);
+                ColorStateList savedTitle = record.titleColors.consumeRestore(currentTitle);
+                if (canRestoreTitle && savedTitle != null) {
+                    title.setTextColor(savedTitle);
+                    restored = true;
+                }
+            } else if (title == null) {
+                record.titleColors.consumeRestore(null);
+            }
+            if (restored) card.invalidate();
+            return;
+        }
+        var config = appearance();
+        int fill = surfaceColor();
+        if (artworkGlassActive() && config.wantsGlass("cards", false) && !config.classic()
+                && !config.paletteModified()) {
+            fill = GlassThemeTint.resolveCard(config, true, activeGlassSurface(), SURFACE_HIGHLIGHT, ACCENT).baseColor();
+        }
+        ColorStateList nextTint = ColorStateList.valueOf(fill);
+        record.tint.recordBeforeApply(card.getBackgroundTintList(), nextTint);
+        card.setBackgroundTintList(nextTint);
+        if (title != null) {
+            ColorStateList nextTitle = ColorStateList.valueOf(textColor());
+            record.titleColors.recordBeforeApply(title.getTextColors(), nextTitle);
+            title.setTextColor(nextTitle);
+        }
         card.invalidate();
     }
 
@@ -1903,22 +2065,130 @@ public class ThemeHook extends SpotifyHook {
         }, new int[]{disabled, active, active, normal});
     }
 
+    private static final class NavigationFade extends GradientDrawable {
+        NavigationFade() {
+            super(Orientation.TOP_BOTTOM, new int[]{Color.TRANSPARENT, navigationFade()});
+        }
+    }
+    private static final class NavigationFadeRecord {
+        final Drawable originalBackground;
+        Integer originalBottomColor;
+        boolean hasHostSetter, hostColorCaptured;
+        NavigationFadeRecord(Drawable originalBackground, Integer originalBottomColor, boolean hasHostSetter) {
+            this.originalBackground = originalBackground;
+            this.originalBottomColor = originalBottomColor;
+            this.hasHostSetter = hasHostSetter;
+        }
+    }
+    private static final Map<View, NavigationFadeRecord> navigationFades = Collections.synchronizedMap(new WeakHashMap<>());
+    private static boolean refreshingFade;
+
+    private static NavigationFadeRecord ensureNavigationFadeRecord(View view, boolean hasHostSetter) {
+        synchronized (navigationFades) {
+            NavigationFadeRecord existing = navigationFades.get(view);
+            if (existing != null) {
+                if (hasHostSetter) existing.hasHostSetter = true;
+                return existing;
+            }
+            Drawable bg = view.getBackground();
+            NavigationFadeRecord created = new NavigationFadeRecord(
+                    bg instanceof NavigationFade ? null : bg, null, hasHostSetter);
+            navigationFades.put(view, created);
+            return created;
+        }
+    }
+
+    private static void restoreFallbackNavigationBackground(View view, NavigationFadeRecord record) {
+        if (view != null && view.getBackground() instanceof NavigationFade) {
+            view.setBackground(record != null ? record.originalBackground : null);
+        }
+    }
+
+    private static int animatedNavigationFadeBase() {
+        return AnimatedThemePalette.tintedNavigation(BACKGROUND, autoThemeStyle, appearance().reducedTransparency());
+    }
+
+    private static void refreshNavigationFades() {
+        if (refreshingFade) return;
+        Map<View, NavigationFadeRecord> snapshot;
+        synchronized (navigationFades) {
+            if (navigationFades.isEmpty()) return;
+            snapshot = new IdentityHashMap<>(navigationFades);
+        }
+        for (var entry : snapshot.entrySet()) {
+            refreshNavigationFade(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static void refreshNavigationFade(View view, NavigationFadeRecord record) {
+        if (view == null || record == null || refreshingFade) return;
+        if (record.hasHostSetter && record.originalBottomColor != null) {
+            restoreFallbackNavigationBackground(view, record);
+            refreshingFade = true;
+            try {
+                XposedHelpers.callMethod(view, "setBottomColor", new Class<?>[]{Integer.class}, record.originalBottomColor);
+                return;
+            } catch (Throwable ignored) {
+                // Some host versions lack a working bottom-color setter; fall back to the single background drawable.
+                record.hasHostSetter = false;
+            } finally {
+                refreshingFade = false;
+            }
+        }
+        if (ThemeChromeState.shouldUseFallbackNavigationDrawable(
+                record.hasHostSetter, record.originalBottomColor, paletteEnabled(), usesAnimatedBackground(), appearance())) {
+            if (view.getBackground() instanceof NavigationFade fade) {
+                fade.setColors(new int[]{Color.TRANSPARENT, navigationFade()});
+            } else {
+                view.setBackground(new NavigationFade());
+            }
+        } else {
+            restoreFallbackNavigationBackground(view, record);
+        }
+    }
+
     private void hookBottomNavigationGradient() {
         try {
             Class<?> gradientViewClass = bridge.findClass(FindClass.create().matcher(ClassMatcher.create().usingStrings("topColor", "getTopColor()Ljava/lang/Integer;", "bottomColor", "getBottomColor()Ljava/lang/Integer;", "easing"))).single().getInstance(lpparm.classLoader);
             // Spotify rebuilds this gradient during scrolling, after construction.
-            XposedHelpers.findAndHookMethod(gradientViewClass, "setBottomColor", Integer.class, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (usesAnimatedBackground()) param.args[0] = navigationFade();
-                }
-            });
+            boolean hooked = false;
+            try {
+                XposedHelpers.findAndHookMethod(gradientViewClass, "setBottomColor", Integer.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        View view = (View) param.thisObject;
+                        NavigationFadeRecord record = ensureNavigationFadeRecord(view, true);
+                        restoreFallbackNavigationBackground(view, record);
+                        if (!refreshingFade) {
+                            record.originalBottomColor = (Integer) param.args[0];
+                            record.hostColorCaptured = true;
+                        }
+                        if (param.args[0] instanceof Integer color) {
+                            param.args[0] = ThemeChromeState.resolveNavigationBottomColor(
+                                    color, paletteEnabled(), usesAnimatedBackground(),
+                                    baseBackground(), animatedNavigationFadeBase(), appearance());
+                        }
+                    }
+                });
+                hooked = true;
+            } catch (Throwable unavailable) {
+                XposedBridge.log(unavailable);
+            }
+            final boolean setterHooked = hooked;
             Constructor<?> gradientConstructor = gradientViewClass.getDeclaredConstructor(Context.class, AttributeSet.class);
             XposedBridge.hookMethod(gradientConstructor, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (!paletteEnabled()) return;
                     try {
-                        ((View) param.thisObject).setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{Color.TRANSPARENT, navigationFade()}));
+                        View view = (View) param.thisObject;
+                        NavigationFadeRecord record = ensureNavigationFadeRecord(view, setterHooked);
+                        if (!record.hostColorCaptured) {
+                            try {
+                                record.originalBottomColor = (Integer) XposedHelpers.callMethod(view, "getBottomColor");
+                            } catch (Throwable ignored) {
+                                // A hooked setter will supply the first host value.
+                            }
+                        }
+                        refreshNavigationFade(view, record);
                     } catch (Throwable throwable) {
                     }
                 }
@@ -1944,6 +2214,7 @@ public class ThemeHook extends SpotifyHook {
 
         paletteGeneration++;
         refreshNativeViews();
+        refreshNavigationFades();
         refreshComposeHosts();
         notifyPaletteListeners();
     }
@@ -2183,14 +2454,7 @@ public class ThemeHook extends SpotifyHook {
             try { applyHomeHeaderPalette(header); }
             catch (Throwable throwable) { XposedBridge.log(throwable); }
         }
-        Map<View, Integer> shortcuts;
-        synchronized (homeShortcutCards) { shortcuts = new IdentityHashMap<>(homeShortcutCards); }
-        for (Map.Entry<View, Integer> entry : shortcuts.entrySet()) {
-            try {
-                View card = entry.getKey();
-                if (card != null && card.isAttachedToWindow()) applyHomeShortcutCardPalette(card, entry.getValue());
-            } catch (Throwable throwable) { XposedBridge.log(throwable); }
-        }
+        refreshShortcutCards();
         Map<Object, NativeAccentBinding> icons;
         synchronized (nativeAccentIcons) { icons = new IdentityHashMap<>(nativeAccentIcons); }
         for (Map.Entry<Object, NativeAccentBinding> entry : icons.entrySet()) {
@@ -2316,8 +2580,8 @@ public class ThemeHook extends SpotifyHook {
                 abortInFlightArtworkDownload();
                 paletteHandler.post(() -> {
                     if (generation == artworkRequestGeneration.get()) {
-                        lastExtractedSeed = fallbackColor;
-                        applyArtworkTheme(fallbackColor);
+                        lastArtworkSwatches = Swatches.single(fallbackColor);
+                        applyArtworkTheme(lastArtworkSwatches);
                     }
                 });
             }
@@ -2337,13 +2601,13 @@ public class ThemeHook extends SpotifyHook {
         int generation = artworkRequestGeneration.incrementAndGet();
         abortInFlightArtworkDownload();
 
-        Integer cachedColor = artworkColorCache.get(downloadUrl);
+        Swatches cachedColor = artworkColorCache.get(downloadUrl);
 
         if (cachedColor != null && !animatedBackgroundEnabled) {
             if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation == artworkRequestGeneration.get()) {
-                    lastExtractedSeed = cachedColor;
+                    lastArtworkSwatches = cachedColor;
                     applyArtworkTheme(cachedColor);
                 }
             });
@@ -2352,7 +2616,7 @@ public class ThemeHook extends SpotifyHook {
 
         artworkExecutor.execute(() -> {
             if (generation != artworkRequestGeneration.get()) return;
-            Integer selectedColor = null;
+            Swatches selectedColor = null;
 
             try {
                 Bitmap artwork = downloadArtwork(downloadUrl, generation);
@@ -2383,9 +2647,8 @@ public class ThemeHook extends SpotifyHook {
 
             if (generation != artworkRequestGeneration.get()) return;
 
-            if (selectedColor == null) {
-                selectedColor = fallbackColor;
-            }
+            if (selectedColor != null) artworkColorCache.put(downloadUrl, selectedColor);
+            else if (fallbackColor != null) selectedColor = Swatches.single(fallbackColor);
 
             if (selectedColor == null) {
                 // Allow retry on subsequent player-state updates after transient network failure.
@@ -2393,16 +2656,15 @@ public class ThemeHook extends SpotifyHook {
                 return;
             }
 
-            artworkColorCache.put(downloadUrl, selectedColor);
 
-            final int result = selectedColor;
+            final Swatches result = selectedColor;
 
             if (api2ThemeOwnerActive) return;
             paletteHandler.post(() -> {
                 if (generation != artworkRequestGeneration.get()) {
                     return;
                 }
-                lastExtractedSeed = result;
+                lastArtworkSwatches = result;
                 applyArtworkTheme(result);
             });
         });
@@ -2470,12 +2732,12 @@ public class ThemeHook extends SpotifyHook {
         }
     }
 
-    private static int selectArtworkColor(Bitmap bitmap) {
+    private static Swatches selectArtworkColor(Bitmap bitmap) {
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
         int[] pixels = new int[width * height];
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-        return ArtworkColorExtractor.extract(pixels);
+        return ArtworkColorExtractor.extractSwatches(pixels);
     }
 
     private static int averageBitmapColor(int[] pixels) {
@@ -2502,14 +2764,14 @@ public class ThemeHook extends SpotifyHook {
         return Color.rgb((int) (red / count), (int) (green / count), (int) (blue / count));
     }
 
-    private void applyArtworkTheme(int artworkColor) {
+    private void applyArtworkTheme(Swatches artworkColor) {
         if (!themeEnabled || !(autoThemeEnabled || prefs.getBoolean("auto_theme", false))) return;
         ThemePaletteGenerator.Style style = autoThemeStyle != null
                 ? autoThemeStyle
                 : ThemePaletteGenerator.Style.parse(prefs.getString("auto_theme_mode", "neutral"));
         Map<String, Integer> generated = new java.util.LinkedHashMap<>(ThemePaletteGenerator.generate(artworkColor, style));
         if (manualOverridesEnabled && manualOverrideSlots != null && !manualOverrideSlots.isEmpty()) {
-            generated.putAll(manualOverrideSlots);
+            ThemePaletteGenerator.mergeOverrides(generated, manualOverrideSlots);
         }
         applyLegacySlots(ThemePaletteGenerator.toLegacySlots(generated, style));
         onPaletteChanged(lpparm.classLoader);

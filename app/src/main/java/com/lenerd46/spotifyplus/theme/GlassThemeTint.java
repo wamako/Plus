@@ -23,7 +23,20 @@ public final class GlassThemeTint {
         }
     }
 
+    /** Coordinated slate/emerald fallback colors used only when no Custom/Auto Theme is active. */
+    public static final int FALLBACK_ACCENT = 0xFF1ED760;
+    public static final int FALLBACK_SLATE = 0xFF7FA9C4;
+    private static final int FALLBACK_SHEEN_SLATE = 0xB8D4E3;
+
     private GlassThemeTint() {}
+
+    /** The background carries the dominant artwork hue, the surface its supporting hue. */
+    public static int artworkSurface(AppearanceProfiles.ResolvedAppearanceConfig config,
+                                     int background, int surface) {
+        if (!config.glassEnabled() || config.classic() || config.paletteModified()) return surface;
+        return ThemeContrast.blend(surface | 0xff000000, background | 0xff000000, .64f);
+    }
+
 
     /**
      * Resolves Liquid Glass colors for a floating pill or glass surface.
@@ -47,17 +60,19 @@ public final class GlassThemeTint {
         int strokeAlpha = config.strokeAlpha();
 
         if (!themeActive) {
-            int neutralBase = config.flatGlassBase();
+            int neutralBase = styledSurface(config, config.flatGlassBase(), FALLBACK_ACCENT);
             int tint = (config.highContrast() || config.amoled() || config.reducedTransparency()) ? 0 : config.tintAlpha();
             int[] sheen = config.preset() == AppearanceProfiles.Preset.PERFORMANCE
-                    ? new int[]{argb(tint, 0xC4B5FD), argb(tint, 0xC4B5FD)}
-                    : new int[]{argb(tint, 0xC4B5FD), argb(tint / 2, 0xE4F6FA), argb(tint, 0x7CE6AB)};
+                    ? new int[]{argb(tint, FALLBACK_SHEEN_SLATE), argb(tint, FALLBACK_SHEEN_SLATE)}
+                    : new int[]{argb(tint, FALLBACK_SHEEN_SLATE), argb(tint / 2, 0xE4F6FA), argb(tint, 0x7CE6AB)};
             int[] stroke = new int[]{
                     argb(strokeAlpha, 0xFFFFFF),
                     argb(config.highContrast() ? strokeAlpha : 0x15, 0xFFFFFF),
                     argb(config.highContrast() ? strokeAlpha : 0x55, 0xFFFFFF)
             };
-            int sheenOverlay = config.glassTintForContrast();
+            int sheenOverlay = tint == 0 ? 0 : argb(tint, 0xffffff);
+            int shade = ThemeContrast.readableScrim(neutralBase, 0xff000000, sheenOverlay, 0, minContrast + .1);
+            neutralBase = ThemeContrast.over(shade << 24, neutralBase);
             int alpha = config.reducedTransparency()
                     ? 255
                     : ThemeContrast.readableScrim(backdropColor, neutralBase, sheenOverlay, config.scrimAlpha(), minContrast);
@@ -67,6 +82,8 @@ public final class GlassThemeTint {
         int opaqueSurface = themeSurface | 0xFF000000;
         int opaqueHighlight = themeHighlight | 0xFF000000;
         int opaqueAccent = themeAccent | 0xFF000000;
+        opaqueSurface = styledSurface(config,opaqueSurface,opaqueAccent);
+        opaqueHighlight = styledSurface(config,opaqueHighlight,opaqueAccent);
 
         // Luminous jewel-toned glass base preserving the full Dark < Neutral < Light separation.
         // In translucent frosted mode (blur active, Reduced Transparency off), cap only near the upper
@@ -96,7 +113,10 @@ public final class GlassThemeTint {
                 ? new int[]{argb(sheenAlpha, topSheenRgb), argb(sheenAlpha / 2, botSheenRgb)}
                 : new int[]{argb(sheenAlpha, topSheenRgb), argb(sheenAlpha / 2, midSheenRgb), argb(Math.round(sheenAlpha * 0.80f), botSheenRgb)};
 
-        int sheenContrastOverlay = sheenAlpha == 0 ? 0 : argb(sheenAlpha, topSheenRgb);
+        int sheenContrastOverlay = sheenAlpha == 0 ? 0 : argb(sheenAlpha, 0xffffff);
+        // A bright tint can already use the entire contrast budget before the sheen.
+        int shade = ThemeContrast.readableScrim(glassBase, 0xff000000, sheenContrastOverlay, 0, minContrast + .1);
+        glassBase = ThemeContrast.over(shade << 24, glassBase);
 
         // Specular rim border: subtle hue-tinted Liquid Glass rim (bright crisp edge in High Contrast).
         int rimTopRgb = config.highContrast() ? 0xFFFFFF : (ThemeContrast.blend(0xFFFFFFFF, opaqueAccent, 0.30f) & 0x00FFFFFF);
@@ -105,21 +125,29 @@ public final class GlassThemeTint {
         int[] stroke = new int[]{
                 argb(strokeAlpha, rimTopRgb),
                 argb(config.highContrast() ? strokeAlpha : Math.max(0x22, strokeAlpha / 4), rimMidRgb),
-                argb(config.highContrast() ? strokeAlpha : Math.max(0x5A, Math.round(strokeAlpha * 0.65f)), rimBotRgb)
+                argb(config.highContrast() ? strokeAlpha : Math.round(strokeAlpha * 0.65f), rimBotRgb)
         };
+
+        if (!config.classic() && !config.paletteModified()) {
+            // Alternate a specular glint and a quiet edge without adding another draw pass.
+            stroke = new int[]{argb(strokeAlpha, rimTopRgb), argb(strokeAlpha / 5, opaqueHighlight),
+                    argb(strokeAlpha / 2, opaqueAccent), argb(strokeAlpha / 6, opaqueHighlight),
+                    argb(strokeAlpha * 3 / 4, rimBotRgb)};
+        }
 
         // Translucency vs solid fallback:
         // - Reduced Transparency -> opaque (255) jewel-toned pill surface
         // - Performance / blur disabled -> higher-opacity (floor 216) song-tinted pill surface
         // - Balanced / Quality Liquid Glass -> consistent frosted translucency across Dark, Neutral, AND Light
-        //   (floor 136..176), raised only as much as needed to guarantee >= 4.5:1 #FFFFFF contrast.
+        //   with additional shading for text contrast. Never lower a requested opacity.
         int scrimAlpha;
         if (config.reducedTransparency()) {
             scrimAlpha = 255;
         } else {
             int floor = !config.captureEnabled()
                     ? Math.max(216, config.scrimAlpha())
-                    : Math.max(136, Math.min(176, config.scrimAlpha() + 46));
+                    : Math.max(config.scrimAlpha(), Math.min(176, config.scrimAlpha() + 46));
+            if (config.classic()) floor = Math.max(136, floor);
             scrimAlpha = ThemeContrast.readableScrim(backdropColor, glassBase, sheenContrastOverlay, floor, minContrast);
         }
 
@@ -140,24 +168,41 @@ public final class GlassThemeTint {
         double minContrast = config.highContrast() ? 7.0 : 4.5;
         int cardBase;
         if (!themeActive) {
-            cardBase = config.surface(0xFF202B27) | 0xFF000000;
+            cardBase = styledSurface(config, config.surface(0xFF202B27) | 0xFF000000, FALLBACK_ACCENT);
         } else if (config.amoled()) {
             cardBase = ThemeContrast.blend(0xFF000000, themeHighlight | 0xFF000000, config.highContrast() ? 0.35f : 0.52f) | 0xFF000000;
         } else {
-            cardBase = themeSurface | 0xFF000000;
+            cardBase = styledSurface(config,themeSurface | 0xff000000,themeAccent | 0xff000000);
         }
-        cardBase = ensureWhiteContrast(cardBase, minContrast);
 
         int sheenAlpha = (config.highContrast() || config.amoled() || config.reducedTransparency() || !config.glassEnabled())
                 ? 0 : 16;
-        int accentRgb = (themeActive ? themeAccent : 0xFF1ED760) & 0x00FFFFFF;
+        int accentRgb = (themeActive ? themeAccent : FALLBACK_ACCENT) & 0x00FFFFFF;
         int topSheen = ThemeContrast.blend(accentRgb | 0xFF000000, 0xFFFFFFFF, 0.50f) & 0x00FFFFFF;
         int[] sheen = new int[]{argb(sheenAlpha, topSheen), argb(0, topSheen), argb(sheenAlpha / 2, accentRgb)};
 
-        int rimAlpha = config.highContrast() ? 0xAA : 0x34;
+        int rimAlpha = config.highContrast() ? 0xAA : switch (config.style()) {
+            case CRYSTAL -> 0x88;
+            case FROSTED -> 0x24;
+            case ARTWORK -> 0x66;
+            default -> 0x34;
+        };
         int rimRgb = config.highContrast() ? 0xFFFFFF : (ThemeContrast.blend(0xFFFFFFFF, accentRgb | 0xFF000000, 0.35f) & 0x00FFFFFF);
         int[] stroke = new int[]{argb(rimAlpha, rimRgb), argb(rimAlpha / 2, rimRgb), argb(rimAlpha, rimRgb)};
-        return new Resolved(cardBase, 255, sheen, stroke, 0);
+        int overlay = sheenAlpha == 0 ? 0 : argb(sheenAlpha, 0xffffff);
+        int shade = ThemeContrast.readableScrim(cardBase, 0xff000000, overlay, 0, minContrast + .1);
+        cardBase = ThemeContrast.over(shade << 24, cardBase);
+        return new Resolved(cardBase, 255, sheen, stroke, overlay);
+    }
+
+    private static int styledSurface(AppearanceProfiles.ResolvedAppearanceConfig config, int color, int accent) {
+        if (config.amoled() || config.highContrast()) return color;
+        return switch (config.style()) {
+            case CRYSTAL -> ThemeContrast.blend(color,0xff070e18,.44f);
+            case FROSTED -> ThemeContrast.blend(color,0xff858392,.48f);
+            case ARTWORK -> ThemeContrast.blend(color,accent,.50f);
+            default -> color;
+        };
     }
 
     /** Subtle hue-tinted border color for settings inputs/dividers matching the active surface. */
@@ -193,6 +238,56 @@ public final class GlassThemeTint {
                 4.5
         );
         int outAlpha = reducedTransparency ? 0xFF : Math.min(0xD4, Math.max(alpha, 0xA8));
+        return (outAlpha << 24) | (safeSurface & 0x00FFFFFF);
+    }
+
+    /**
+     * Style- and artwork-aware translucent pill tint shared by API-2 Compose surfaces so Compose pills
+     * follow the same dominant artwork surface, Glass style, and accessibility policy as native glass.
+     */
+    public static int tintNativeTranslucentPill(
+            int original,
+            AppearanceProfiles.ResolvedAppearanceConfig config,
+            boolean artworkGlassActive,
+            int themeBackground,
+            int themeSurface,
+            int themeAccent
+    ) {
+        if (!isNativeTranslucentPill(original)) return original;
+        if (config == null) return tintNativeTranslucentPill(original, themeSurface, false);
+        int base = config.glassEnabled() && artworkGlassActive
+                ? artworkSurface(config, themeBackground, themeSurface)
+                : (themeSurface | 0xFF000000);
+        if (config.amoled()) {
+            base = ThemeContrast.blend(0xFF000000, base | 0xFF000000, config.highContrast() ? 0.30f : 0.48f) | 0xFF000000;
+        } else if (config.glassEnabled()) {
+            base = styledSurface(config, base, themeAccent | 0xFF000000);
+        }
+        double minContrast = config.highContrast() ? 7.0 : 4.5;
+        int safeSurface = ensureWhiteContrast(
+                config.reducedTransparency()
+                        ? (base | 0xFF000000)
+                        : capLuminance(base | 0xFF000000, config.highContrast() ? 0.08 : 0.165),
+                minContrast
+        );
+        int alpha = original >>> 24;
+        int outAlpha;
+        if (config.reducedTransparency()) {
+            outAlpha = 0xFF;
+        } else if (config.highContrast()) {
+            outAlpha = Math.max(0xD4, Math.min(0xFF, config.glassEnabled() ? config.scrimAlpha() : alpha));
+        } else if (config.glassEnabled() && !config.classic()) {
+            outAlpha = switch (config.style()) {
+                case CRYSTAL -> Math.min(0xB8, Math.max(alpha, 0x98));
+                case FROSTED -> Math.min(0xE2, Math.max(alpha, 0xC4));
+                case ARTWORK -> Math.min(0xDC, Math.max(alpha, 0xBA));
+                default -> Math.min(0xD4, Math.max(alpha, 0xA8));
+            };
+        } else {
+            outAlpha = Math.min(0xD4, Math.max(alpha, 0xA8));
+        }
+        // Bound the final composited pixel, including artwork behind the pill.
+        outAlpha = ThemeContrast.readableScrim(0xffffffff, safeSurface, 0, outAlpha, minContrast);
         return (outAlpha << 24) | (safeSurface & 0x00FFFFFF);
     }
 

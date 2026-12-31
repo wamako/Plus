@@ -16,8 +16,19 @@ public final class ArtworkColorExtractor {
 
     private ArtworkColorExtractor() {}
 
+    /** Three source colors. Muted, dark and light tones are generated per theme style. */
+    public record Swatches(int dominant, int secondary, int vibrant) {
+        public static Swatches single(int seed) {
+            return new Swatches(seed, seed, seed);
+        }
+    }
+
     public static int extract(int[] pixels) {
-        if (pixels == null || pixels.length == 0) return 0xFF121212;
+        return extractSwatches(pixels).vibrant();
+    }
+
+    public static Swatches extractSwatches(int[] pixels) {
+        if (pixels == null || pixels.length == 0) return Swatches.single(0xFF121212);
 
         int[] bucketPop = new int[BUCKET_COUNT];
         long[] bucketR = new long[BUCKET_COUNT];
@@ -64,7 +75,7 @@ public final class ArtworkColorExtractor {
             bucketB[idx] += b;
         }
 
-        if (totalOpaque == 0) return 0xFF121212;
+        if (totalOpaque == 0) return Swatches.single(0xFF121212);
 
         // Compute circular 3-bin (30-degree) hue-family populations so coherent color gradients stay grouped.
         int[] familyPop = new int[HUE_BUCKETS];
@@ -74,6 +85,9 @@ public final class ArtworkColorExtractor {
             familyPop[h] = huePop[prev] + huePop[h] + huePop[next];
         }
 
+        // Keep the most populated bucket in each family, independent of the accent score.
+        int[] representatives = new int[HUE_BUCKETS];
+        java.util.Arrays.fill(representatives, -1);
         int bestBucket = -1;
         double bestScore = Double.NEGATIVE_INFINITY;
 
@@ -99,6 +113,10 @@ public final class ArtworkColorExtractor {
 
                     if (avgChroma < 0.14 || avgSat < 0.22) continue;
 
+                    if (representatives[h] < 0 || pop > bucketPop[representatives[h]]) {
+                        representatives[h] = idx;
+                    }
+
                     // Combine sublinear area share with superlinear chroma/saturation so vivid
                     // accents beat large dark/gray areas without letting tiny specks win.
                     double bucketShare = pop / (double) totalOpaque;
@@ -117,11 +135,36 @@ public final class ArtworkColorExtractor {
         }
 
         if (bestBucket >= 0) {
-            int pop = bucketPop[bestBucket];
-            int r = (int) (bucketR[bestBucket] / pop);
-            int g = (int) (bucketG[bestBucket] / pop);
-            int b = (int) (bucketB[bestBucket] / pop);
-            return 0xFF000000 | (r << 16) | (g << 8) | b;
+            int vibrant = mean(bestBucket, bucketPop, bucketR, bucketG, bucketB);
+            int dominant = vibrant;
+            int largest = 0;
+            for (int h = 0; h < HUE_BUCKETS; h++) {
+                int idx = representatives[h];
+                if (idx >= 0 && familyPop[h] > largest) {
+                    dominant = mean(idx, bucketPop, bucketR, bucketG, bucketB);
+                    largest = familyPop[h];
+                }
+            }
+
+            // Prefer a third hue when the dominant and accent already cover two families.
+            int secondary = dominant;
+            double best = 0;
+            Chroma base = chroma(dominant), accent = chroma(vibrant);
+            for (int h = 0; h < HUE_BUCKETS; h++) {
+                int idx = representatives[h];
+                if (idx < 0) continue;
+                int candidate = mean(idx, bucketPop, bucketR, bucketG, bucketB);
+                Chroma c = chroma(candidate);
+                double distance = Math.min(c.distance(base), c.distance(accent));
+                if (distance < 0.065) continue;
+                double score = distance * Math.sqrt(familyPop[h]);
+                if (score > best) {
+                    best = score;
+                    secondary = candidate;
+                }
+            }
+            if (secondary == dominant && base.distance(accent) < 0.065) return Swatches.single(vibrant);
+            return new Swatches(dominant, secondary, vibrant);
         }
 
         // Monochrome / grayscale cover fallback: return clean achromatic average when average chroma is tiny.
@@ -132,9 +175,33 @@ public final class ArtworkColorExtractor {
         int min = Math.min(avgR, Math.min(avgG, avgB));
         if ((max - min) / 255f < 0.08f) {
             int gray = Math.round(0.2126f * avgR + 0.7152f * avgG + 0.0722f * avgB);
-            return 0xFF000000 | (gray << 16) | (gray << 8) | gray;
+            return Swatches.single(0xFF000000 | (gray << 16) | (gray << 8) | gray);
         }
-        return 0xFF000000 | (avgR << 16) | (avgG << 8) | avgB;
+        return Swatches.single(0xFF000000 | (avgR << 16) | (avgG << 8) | avgB);
+    }
+
+    private static int mean(int i, int[] count, long[] r, long[] g, long[] b) {
+        return 0xff000000 | ((int)(r[i] / count[i]) << 16)
+                | ((int)(g[i] / count[i]) << 8) | (int)(b[i] / count[i]);
+    }
+
+    private record Chroma(double a, double b) {
+        double distance(Chroma other) { return Math.hypot(a - other.a, b - other.b); }
+    }
+
+    private static double linear(int channel) {
+        double c = (channel & 255) / 255.0;
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+
+    // OKLab a/b only: the style generator sets lightness separately for each surface.
+    private static Chroma chroma(int color) {
+        double r = linear(color >> 16), g = linear(color >> 8), b = linear(color);
+        double l = Math.cbrt(0.41222147*r + 0.53633254*g + 0.05144599*b);
+        double m = Math.cbrt(0.21190350*r + 0.68069955*g + 0.10739696*b);
+        double s = Math.cbrt(0.08830246*r + 0.28171884*g + 0.62997870*b);
+        return new Chroma(1.9779985*l - 2.4285922*m + 0.4505937*s,
+                0.0259040*l + 0.7827718*m - 0.8086758*s);
     }
 
     private static float rgbHue(int r, int g, int b, int max, int delta) {

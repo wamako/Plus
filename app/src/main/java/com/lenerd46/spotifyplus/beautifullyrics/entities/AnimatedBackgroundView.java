@@ -73,6 +73,7 @@ public class AnimatedBackgroundView extends View {
     public AnimatedBackgroundView(Context ctx, Bitmap bitmap, ViewGroup root) {
         super(ctx);
         setLayerType(LAYER_TYPE_HARDWARE, null);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         sourceImage = createThumbnail(bitmap);
 
@@ -113,12 +114,14 @@ public class AnimatedBackgroundView extends View {
             @Override
             public void doFrame(long frameTimeNanos) {
                 com.lenerd46.spotifyplus.features.AppearanceDiagnostics.Work.ANIMATED_CALLBACK.record();
-                if (getWindowToken() == null || !hasWindowFocus() || getWindowVisibility() != VISIBLE) return;
-                if (frameTimeNanos - lastScheduledFrameNanos >= TARGET_FRAME_INTERVAL_NANOS && renderScheduled.compareAndSet(false, true)) {
+                if (!canAnimate()) return;
+                if (frameTimeNanos - lastScheduledFrameNanos >= TARGET_FRAME_INTERVAL_NANOS - 500_000L && renderScheduled.compareAndSet(false, true)) {
                     lastScheduledFrameNanos = frameTimeNanos;
                     renderHandler.post(AnimatedBackgroundView.this::renderFrame);
                 }
-                Choreographer.getInstance().postFrameCallback(this);
+                // The renderer targets 30 fps. Skip early vsyncs on high-refresh displays.
+                long remaining = TARGET_FRAME_INTERVAL_NANOS - (frameTimeNanos - lastScheduledFrameNanos);
+                Choreographer.getInstance().postFrameCallbackDelayed(this, Math.max(0,remaining/1_000_000L-10));
             }
         };
 
@@ -131,7 +134,7 @@ public class AnimatedBackgroundView extends View {
         if (!renderHandler.post(() -> {
             synchronized (lock) {
                 if (previousBitmap != null) previousBitmap.recycle();
-                if (renderedBitmap != null && !renderedBitmap.isRecycled()) {
+                if (!calmerMotion && renderedBitmap != null && !renderedBitmap.isRecycled()) {
                     previousBitmap = renderedBitmap.copy(Bitmap.Config.ARGB_8888, false);
                     transitionStartMs = SystemClock.elapsedRealtime();
                     isTransitioning = true;
@@ -170,24 +173,30 @@ public class AnimatedBackgroundView extends View {
                 renderFrame();
             }
         });
-        if (!calmerMotion) {
-            Choreographer.getInstance().postFrameCallback(frameCallback);
-        }
+        syncAnimation();
+    }
+
+    private boolean canAnimate() {
+        return !calmerMotion && isAttachedToWindow() && isShown() && hasWindowFocus()
+                && getWindowVisibility()==VISIBLE;
+    }
+
+    private void syncAnimation() {
+        if (frameCallback==null) return;
+        Choreographer frames=Choreographer.getInstance();
+        frames.removeFrameCallback(frameCallback);
+        if (canAnimate()) frames.postFrameCallback(frameCallback);
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        Choreographer.getInstance().removeFrameCallback(frameCallback);
-        if (focused && !calmerMotion && isAttachedToWindow())
-            Choreographer.getInstance().postFrameCallback(frameCallback);
+        syncAnimation();
     }
 
-    @Override protected void onWindowVisibilityChanged(int visibility) {
-        super.onWindowVisibilityChanged(visibility);
-        if(frameCallback==null) return;
-        Choreographer.getInstance().removeFrameCallback(frameCallback);
-        if(visibility==VISIBLE && hasWindowFocus() && !calmerMotion && isAttachedToWindow())
-            Choreographer.getInstance().postFrameCallback(frameCallback);
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        if (visible) syncAnimation();
+        else if (frameCallback!=null) Choreographer.getInstance().removeFrameCallback(frameCallback);
     }
 
     @Override
@@ -216,7 +225,11 @@ public class AnimatedBackgroundView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        renderHandler.post(() -> allocateBuffersIfNeeded(w, h));
+        renderHandler.post(() -> {
+            allocateBuffersIfNeeded(w, h);
+            // A static renderer has no future animation tick after initial layout or rotation.
+            if (calmerMotion && renderedBitmap==null && w>0 && h>0) renderFrame();
+        });
     }
 
     private void allocateBuffersIfNeeded(int vw, int vh) {

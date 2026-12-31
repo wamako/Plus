@@ -45,22 +45,49 @@ public class AppearanceProfilesAndroidTest {
             Map<String,?> before=prefs.getAll();
             long session=AppearanceController.beginPreview();
             AppearanceController.updatePreview(session,"preset","quality");
+            assertTrue(AppearanceController.updatePreview(session,"glass_style","artwork"));
+            assertEquals(Style.ARTWORK,AppearanceController.getActiveConfig().style());
             assertEquals(before,prefs.getAll());
             AppearanceController.cancelPreview(session);
             assertEquals(before,prefs.getAll());
             assertFalse(AppearanceController.applyPreview(session));
             long next=AppearanceController.beginPreview();
             AppearanceController.updatePreview(next,"preset","performance");
+            assertTrue(AppearanceController.updatePreview(next,"glass_style","crystal"));
+            AppearanceController.resetOverrides(next);
             assertTrue(AppearanceController.applyPreview(next));
+            assertEquals("crystal",prefs.getString("glass_style",null));
             assertEquals("performance",prefs.getString("preset",null));
             assertTrue(AppearanceController.restoreProfile(context,before));
+        });
+    }
+
+    @Test public void previewRepaintsAndRespectsOpaqueMode() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            GlassPreview sample=new GlassPreview(context);
+            Bitmap output=Bitmap.createBitmap(640,160,Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas=new android.graphics.Canvas(output);
+            sample.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(160,View.MeasureSpec.EXACTLY));
+            sample.layout(0,0,640,160);
+            for (Style style : Style.values()) {
+                sample.update(resolve(Map.of("enabled",true,"glass_style",style.key()),SystemAccessibilityState.DEFAULT));
+                output.eraseColor(0);
+                sample.draw(canvas);
+                assertTrue(sample.getText().toString().contains(style.label));
+                assertEquals(255,Color.alpha(output.getPixel(320,80)));
+                assertEquals(0,output.getPixel(0,0));
+            }
+            sample.update(resolve(Map.of("enabled",true,"reduced_transparency_mode","on"),SystemAccessibilityState.DEFAULT));
+            assertTrue(sample.getText().toString().contains("Opaque"));
+            output.recycle();
         });
     }
 
     @Test public void profileBackupTypesRoundTrip() throws Exception {
         Map<String,Object> profile=Map.ofEntries(
                 Map.entry("schema_version",1),Map.entry("enabled",true),
-                Map.entry("preset","quality"),Map.entry("override_blur_level",2),
+                Map.entry("preset","quality"),Map.entry("glass_style","frosted"),Map.entry("override_blur_level",2),
                 Map.entry("override_glass_intensity",73),Map.entry("override_scrim_opacity",204),
                 Map.entry("override_capture_interval_ms",250),Map.entry("override_artwork_gradients",0),
                 Map.entry("override_background_motion",1),Map.entry("amoled_enabled",true),

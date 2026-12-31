@@ -28,6 +28,9 @@ def patch_settings_cards(folder: Path) -> None:
 };
 
 const SettingControl = ({ item, onChange }: ExtensionSettingItemRendererProps) => {""")
+    toggle_anchor = '<Pressable accessibilityLabel={setting.label} onPress={() => !setting.disabled && onChange({ ...setting, value: !setting.value })}'
+    toggle_tagged = '<Pressable tag={setting.value ? "plus:switch:on" : "plus:switch:off"} accessibilityLabel={setting.label} onPress={() => !setting.disabled && onChange({ ...setting, value: !setting.value })}'
+    change(components, toggle_anchor, toggle_tagged)
     option = "const OptionRow = ({ option, selected, disabled, multiple, onPress }: OptionRowProps) => (\n    <Pressable"
     change(components, option, option + ' tag="plus:card"')
     change(components, "selected ? '#29352d' : '#252525'", "selected ? settingsColors.pressed : settingsColors.surface")
@@ -35,9 +38,20 @@ const SettingControl = ({ item, onChange }: ExtensionSettingItemRendererProps) =
     for anchor in ('<View key={extension.id} style={{ padding: 12, marginBottom: 12',
                    '<View style={{ backgroundColor: settingsColors.surface, borderRadius: 8, padding: 10',
                    '<View style={{ backgroundColor: settingsColors.surface, borderRadius: 12, padding: 16',
-                   '<Pressable onPress={() => onValueChange(!value)}',
                    '<Pressable onPress={onPress} style={{ minHeight: 56'):
         change(app, anchor, anchor.replace(' ', ' tag="plus:card" ', 1))
+    app_text = app.read_text(encoding='utf-8')
+    setting_toggle_tagged = '<Pressable tag={value ? "plus:card:switch:on" : "plus:card:switch:off"} accessibilityLabel={title} onPress={() => onValueChange(!value)}'
+    if setting_toggle_tagged not in app_text:
+        for old_toggle in (
+            '<Pressable tag="plus:card" onPress={() => onValueChange(!value)}',
+            '<Pressable onPress={() => onValueChange(!value)}',
+        ):
+            if old_toggle in app_text:
+                app.write_text(app_text.replace(old_toggle, setting_toggle_tagged, 1), encoding='utf-8')
+                break
+        else:
+            raise RuntimeError('Backport anchor changed: ' + str(app) + ': SettingToggle Pressable')
     theme_page = folder/'theme-page.tsx'
     if "<Pressable accessibilityLabel='Custom colors'" in theme_page.read_text(encoding='utf-8'):
         change(theme_page, "<Pressable accessibilityLabel='Custom colors'",
@@ -207,6 +221,11 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if 'UNIFIED_THEME_SYNC_V2' in theme_text:
         _apply_theme_v5(theme_path)
         _apply_theme_v6(theme_path)
+        _apply_theme_v7(theme_path)
+        _apply_theme_v8(theme_path)
+        _apply_theme_v9(theme_path)
+        _apply_theme_v10(theme_path)
+        _apply_theme_v11(theme_path)
         return
 
     # Upgrade translucent floating mini-player / bottom-nav pill tinting (applies cleanly on both pristine and V1-patched ThemeHook).
@@ -288,6 +307,11 @@ def patch_api2_theme_hooks(source: Path) -> None:
     if 'UNIFIED_THEME_SYNC_V1' in theme_text:
         _apply_theme_v5(theme_path)
         _apply_theme_v6(theme_path)
+        _apply_theme_v7(theme_path)
+        _apply_theme_v8(theme_path)
+        _apply_theme_v9(theme_path)
+        _apply_theme_v10(theme_path)
+        _apply_theme_v11(theme_path)
         return
 
     # 1. Replace light lavender DEFAULT_COLORS with rich dark default colors.
@@ -744,6 +768,463 @@ def patch_api2_theme_hooks(source: Path) -> None:
     change(theme_path, old_with_auto, new_with_auto)
     _apply_theme_v5(theme_path)
     _apply_theme_v6(theme_path)
+    _apply_theme_v7(theme_path)
+    _apply_theme_v8(theme_path)
+    _apply_theme_v9(theme_path)
+    _apply_theme_v10(theme_path)
+    _apply_theme_v11(theme_path)
+
+
+def _apply_theme_v7(theme_path: Path) -> None:
+    """Carry the same artwork through extraction, cache hits, restarts and style switches."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V7' in text:
+        return
+    replacements = [
+        ('import android.', 'import com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.Swatches;\nimport android.'),
+        ('private volatile Integer autoSeed;', '// UNIFIED_THEME_SYNC_V7\n    private volatile Swatches autoSeed;'),
+        ('LruCache<String, Integer> artworkColorCache', 'LruCache<String, Swatches> artworkColorCache'),
+        ('Integer seed = autoSeed;', 'Swatches seed = autoSeed;'),
+        ('ArtworkTheme.generate(seed, autoThemeStyle)',
+         'com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.generate(seed,\n'
+         '                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(autoThemeStyle.id()))'),
+        ('String expectedKey, int seed) {\n        saveSeed(seed);', 'String expectedKey, Swatches seed) {'),
+        ('autoSeed = seed;', '''autoSeed = seed;
+            artworkLoader.execute(() -> {
+                if (autoSeed == seed) saveSeed(seed);
+            });'''),
+        ('applyExtractedSeed(generation, key, fallbackColor);',
+         'applyExtractedSeed(generation, key, Swatches.single(fallbackColor));'),
+        ('Integer cached = artworkColorCache.get(url);', 'Swatches cached = artworkColorCache.get(url);'),
+        ('Integer color = null;\n            try {\n                int[] pixels', 'Swatches color = null;\n            try {\n                int[] pixels'),
+        ('color = ArtworkTheme.dominantColor(pixels);',
+         'color = com.lenerd46.spotifyplus.theme.ArtworkColorExtractor.extractSwatches(pixels);'),
+        ('if (color == null) color = fallbackColor;', '''if (color == null && fallbackColor != null) {
+                applyExtractedSeed(generation, key, Swatches.single(fallbackColor));
+                return;
+            }'''),
+        ('private void saveSeed(int seed)', 'private void saveSeed(Swatches seed)'),
+        ('new JSONObject().put("seed", String.format(Locale.ROOT, "#%06X", seed & 0xffffff))',
+         '''new JSONObject().put("seed", String.format(Locale.ROOT, "#%06X", seed.vibrant() & 0xffffff))
+                    .put("dominant", seed.dominant()).put("secondary", seed.secondary())'''),
+        ('autoSeed = parseColor(new JSONObject(new String(autoSeedFile.readFully(), StandardCharsets.UTF_8)).getString("seed"));',
+         '''JSONObject snapshot = new JSONObject(new String(autoSeedFile.readFully(), StandardCharsets.UTF_8));
+            int vibrant = parseColor(snapshot.getString("seed"));
+            autoSeed = new Swatches(snapshot.optInt("dominant", vibrant), snapshot.optInt("secondary", vibrant), vibrant);'''),
+    ]
+    for old, new in replacements:
+        if old not in text:
+            raise RuntimeError('Artwork palette anchor changed: ' + old)
+        text = text.replace(old, new, 1)
+    theme_path.write_text(text, encoding='utf-8')
+
+
+def _apply_theme_v8(theme_path: Path) -> None:
+    """Unify Compose translucent pill tinting with native artwork/style glass and support live appearance refresh."""
+    text = theme_path.read_text(encoding='utf-8')
+    # Upgrade both existing V8 installations and earlier generator inputs.
+    for target in ("merged", "generated"):
+        change(theme_path, f"{target}.putAll(overrideSlots);",
+               f"com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.mergeOverrides({target}, overrideSlots);")
+    if 'UNIFIED_THEME_SYNC_V8' in text:
+        return
+    change(
+        theme_path,
+        '''        if ("glassPill".equals(source.role)) {
+            boolean opaque = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().reducedTransparency();
+            int tinted = com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill((int) (source.original >>> 32), active.color("surface"), opaque);
+            return pack(tinted);
+        }''',
+        '''        if ("glassPill".equals(source.role)) {
+            // UNIFIED_THEME_SYNC_V8
+            var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+            int tinted = com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill(
+                    (int) (source.original >>> 32), config, isArtworkGlassActive(),
+                    active.color("background"), active.color("surface"), active.color("accent"));
+            return pack(tinted);
+        }''',
+    )
+    change(
+        theme_path,
+        '''            if (original >>> 24 != 255) {
+                boolean opaque = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().reducedTransparency();
+                return com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill(original, color("surface"), opaque);
+            }''',
+        '''            if (original >>> 24 != 255) {
+                var config = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig();
+                return com.lenerd46.spotifyplus.theme.GlassThemeTint.tintNativeTranslucentPill(
+                        original, config, isArtworkGlassActive(),
+                        color("background"), color("surface"), color("accent"));
+            }''',
+    )
+    change(
+        theme_path,
+        '''    public static void forceRefresh() {
+        ThemeHook instance = installed;
+        if (instance == null || !instance.supported) return;
+        Runnable task = () -> {
+            try { instance.applyPalette(instance.active, true); }
+            catch (ReflectiveOperationException | RuntimeException error) { instance.logError(error); }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else new Handler(Looper.getMainLooper()).post(task);
+    }''',
+        '''    private static boolean isArtworkGlassActive() {
+        ThemeHook instance = installed;
+        return instance != null && instance.active.enabled && instance.autoTheme
+                && !(instance.manualOverrides && instance.overrideSlots.containsKey("surface"));
+    }
+
+    public static void refreshForAppearance() {
+        ThemeHook instance = installed;
+        if (instance == null || !instance.supported) return;
+        Runnable task = () -> {
+            try { instance.applyPalette(instance.active, false, false); }
+            catch (ReflectiveOperationException | RuntimeException error) { instance.logError(error); }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else new Handler(Looper.getMainLooper()).post(task);
+    }
+
+    public static void forceRefresh() {
+        ThemeHook instance = installed;
+        if (instance == null || !instance.supported) return;
+        Runnable task = () -> {
+            try { instance.applyPalette(instance.active, true); }
+            catch (ReflectiveOperationException | RuntimeException error) { instance.logError(error); }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else new Handler(Looper.getMainLooper()).post(task);
+    }''',
+    )
+
+
+def _apply_theme_v9(theme_path: Path) -> None:
+    """Persist candidate theme writes atomically before publishing in-memory state and keep unpinned onAccent readable."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V9' in text:
+        return
+    change(
+        theme_path,
+        '''    private com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State toUnifiedState(Palette palette) {
+        return new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                palette.enabled,
+                autoTheme,
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(autoThemeStyle.id()),
+                autoThemeFade,
+                seedColor,
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(generatorStyle.id()),
+                manualOverrides,
+                palette.artworkBlend,
+                palette.colors,
+                overrideSlots
+        );
+    }
+
+    /** The palette that should be showing: the saved theme, with its colors replaced by the artwork theme when auto theme is on. */
+    private Palette target() {
+        Palette base = saved;
+        Swatches seed = autoSeed;
+        if (!autoTheme || seed == null) {
+            if (manualOverrides && !overrideSlots.isEmpty()) {
+                Map<String, Integer> merged = new LinkedHashMap<>(base.colors);
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.mergeOverrides(merged, overrideSlots);
+                return new Palette(base.enabled, merged, base.artworkBlend);
+            }
+            return base;
+        }''',
+        '''    // UNIFIED_THEME_SYNC_V9
+    private static com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State buildUnifiedState(
+            Palette palette,
+            boolean autoTheme,
+            ArtworkTheme.Style autoThemeStyle,
+            boolean autoThemeFade,
+            int seedColor,
+            ArtworkTheme.Style generatorStyle,
+            boolean manualOverrides,
+            Map<String, Integer> overrideSlots
+    ) {
+        return new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State(
+                palette.enabled,
+                autoTheme,
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(autoThemeStyle.id()),
+                autoThemeFade,
+                seedColor,
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.Style.parse(generatorStyle.id()),
+                manualOverrides,
+                palette.artworkBlend,
+                palette.colors,
+                overrideSlots
+        );
+    }
+
+    private com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State toUnifiedState(Palette palette) {
+        return buildUnifiedState(
+                palette, autoTheme, autoThemeStyle, autoThemeFade,
+                seedColor, generatorStyle, manualOverrides, overrideSlots
+        );
+    }
+
+    /** The palette that should be showing: the saved theme, with its colors replaced by the artwork theme when auto theme is on. */
+    private Palette target() {
+        Palette base = saved;
+        Swatches seed = autoSeed;
+        if (!autoTheme || seed == null) {
+            Map<String, Integer> merged = new LinkedHashMap<>(base.colors);
+            if (manualOverrides && !overrideSlots.isEmpty()) {
+                com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.mergeOverrides(merged, overrideSlots);
+            }
+            com.lenerd46.spotifyplus.theme.ThemePaletteGenerator.ensureUnpinnedOnAccent(
+                    merged, manualOverrides && overrideSlots.containsKey("onAccent"));
+            return merged.equals(base.colors) ? base : new Palette(base.enabled, merged, base.artworkBlend);
+        }''',
+    )
+    change(
+        theme_path,
+        '''            instance.saved = next;
+            instance.autoTheme = nextAuto;
+            instance.autoThemeFade = nextFade;
+            instance.autoThemeStyle = nextStyle;
+            instance.manualOverrides = nextManual;
+            instance.overrideSlots = Collections.unmodifiableMap(nextOverrides);
+            instance.seedColor = nextSeed;
+            instance.generatorStyle = nextGenStyle;
+
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unifiedState = instance.toUnifiedState(next);
+            File parent = instance.configurationFile.getBaseFile().getParentFile();
+            if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("Could not create theme configuration directory");
+            FileOutputStream output = null;
+            try {
+                output = instance.configurationFile.startWrite();
+                output.write(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.toApi2Json(unifiedState).toString(4).getBytes(StandardCharsets.UTF_8));
+                instance.configurationFile.finishWrite(output);
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.invalidateCache();
+            } catch (Exception error) {
+                instance.configurationFile.failWrite(output);
+                throw error;
+            }''',
+        '''            Map<String, Integer> immutableOverrides = Collections.unmodifiableMap(nextOverrides);
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unifiedState = buildUnifiedState(
+                    next, nextAuto, nextStyle, nextFade, nextSeed, nextGenStyle, nextManual, immutableOverrides);
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeCandidateAtomically(
+                    unifiedState,
+                    new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.AtomicByteWriter() {
+                        @Override public File baseFile() { return instance.configurationFile.getBaseFile(); }
+                        @Override public FileOutputStream startWrite() throws IOException { return instance.configurationFile.startWrite(); }
+                        @Override public void finishWrite(FileOutputStream out) throws IOException { instance.configurationFile.finishWrite(out); }
+                        @Override public void failWrite(FileOutputStream out) { instance.configurationFile.failWrite(out); }
+                    }
+            );
+
+            instance.saved = next;
+            instance.autoTheme = nextAuto;
+            instance.autoThemeFade = nextFade;
+            instance.autoThemeStyle = nextStyle;
+            instance.manualOverrides = nextManual;
+            instance.overrideSlots = immutableOverrides;
+            instance.seedColor = nextSeed;
+            instance.generatorStyle = nextGenStyle;''',
+    )
+
+
+def _apply_theme_v10(theme_path: Path) -> None:
+    """Use UnifiedThemeStore.commitConfiguration with atomicFileWriter so readback verifies committed file before publishing fields or prefs."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V10' in text:
+        return
+    change(
+        theme_path,
+        '''            Map<String, Integer> immutableOverrides = Collections.unmodifiableMap(nextOverrides);
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unifiedState = buildUnifiedState(
+                    next, nextAuto, nextStyle, nextFade, nextSeed, nextGenStyle, nextManual, immutableOverrides);
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeCandidateAtomically(
+                    unifiedState,
+                    new com.lenerd46.spotifyplus.theme.UnifiedThemeStore.AtomicByteWriter() {
+                        @Override public File baseFile() { return instance.configurationFile.getBaseFile(); }
+                        @Override public FileOutputStream startWrite() throws IOException { return instance.configurationFile.startWrite(); }
+                        @Override public void finishWrite(FileOutputStream out) throws IOException { instance.configurationFile.finishWrite(out); }
+                        @Override public void failWrite(FileOutputStream out) { instance.configurationFile.failWrite(out); }
+                    }
+            );
+
+            instance.saved = next;
+            instance.autoTheme = nextAuto;
+            instance.autoThemeFade = nextFade;
+            instance.autoThemeStyle = nextStyle;
+            instance.manualOverrides = nextManual;
+            instance.overrideSlots = immutableOverrides;
+            instance.seedColor = nextSeed;
+            instance.generatorStyle = nextGenStyle;
+
+            android.content.Context ctx = currentActivity != null ? currentActivity : com.lenerd46.spotifyplus.References.currentActivity;
+            if (ctx != null) {
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeToPrefs(
+                        ctx.getSharedPreferences(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.PREFS_NAME, android.content.Context.MODE_PRIVATE),
+                        unifiedState
+                );
+            }''',
+        '''            final Palette committedPalette = next;
+            Map<String, Integer> immutableOverrides = Collections.unmodifiableMap(nextOverrides);
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unifiedState = buildUnifiedState(
+                    committedPalette, nextAuto, nextStyle, nextFade, nextSeed, nextGenStyle, nextManual, immutableOverrides);
+            // UNIFIED_THEME_SYNC_V10
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.commitConfiguration(
+                    unifiedState,
+                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.atomicFileWriter(instance.configurationFile),
+                    () -> {
+                        instance.saved = committedPalette;
+                        instance.autoTheme = nextAuto;
+                        instance.autoThemeFade = nextFade;
+                        instance.autoThemeStyle = nextStyle;
+                        instance.manualOverrides = nextManual;
+                        instance.overrideSlots = immutableOverrides;
+                        instance.seedColor = nextSeed;
+                        instance.generatorStyle = nextGenStyle;
+                    },
+                    state -> {
+                        android.content.Context ctx = currentActivity != null ? currentActivity : com.lenerd46.spotifyplus.References.currentActivity;
+                        if (ctx != null) {
+                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeToPrefs(
+                                    ctx.getSharedPreferences(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.PREFS_NAME, android.content.Context.MODE_PRIVATE),
+                                    state
+                            );
+                        }
+                    }
+            );''',
+    )
+
+
+def _apply_theme_v11(theme_path: Path) -> None:
+    """Track committed UnifiedThemeStore revisions so API-2 and native/bridge writes stay synchronized."""
+    text = theme_path.read_text(encoding='utf-8')
+    if 'UNIFIED_THEME_SYNC_V11' in text:
+        return
+    change(
+        theme_path,
+        '    private com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State toUnifiedState(Palette palette) {',
+        '''    // UNIFIED_THEME_SYNC_V11
+    private volatile long appliedUnifiedRevision = 0L;
+
+    private void applyExternalUnifiedState(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unified, long revision) {
+        if (unified == null || revision < appliedUnifiedRevision) return;
+        saved = new Palette(unified.enabled, unified.colors, unified.artworkBlend);
+        autoTheme = unified.autoTheme;
+        autoThemeFade = unified.autoThemeFade;
+        autoThemeStyle = ArtworkTheme.Style.parse(unified.autoThemeStyle.id());
+        manualOverrides = unified.manualOverrides;
+        overrideSlots = unified.overrideSlots;
+        seedColor = unified.seedColor;
+        generatorStyle = ArtworkTheme.Style.parse(unified.generatorStyle.id());
+        appliedUnifiedRevision = revision;
+    }
+
+    public static synchronized void syncFromUnifiedStore(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State unified, long revision) {
+        ThemeHook instance = installed;
+        if (instance == null || unified == null || revision < instance.appliedUnifiedRevision) return;
+        instance.applyExternalUnifiedState(unified, revision);
+        try {
+            instance.applySaved(false);
+        } catch (Exception error) {
+            instance.logError(error);
+        }
+    }
+
+    private com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State toUnifiedState(Palette palette) {''',
+    )
+    change(
+        theme_path,
+        '''            // UNIFIED_THEME_SYNC_V10
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.commitConfiguration(
+                    unifiedState,
+                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.atomicFileWriter(instance.configurationFile),
+                    () -> {
+                        instance.saved = committedPalette;
+                        instance.autoTheme = nextAuto;
+                        instance.autoThemeFade = nextFade;
+                        instance.autoThemeStyle = nextStyle;
+                        instance.manualOverrides = nextManual;
+                        instance.overrideSlots = immutableOverrides;
+                        instance.seedColor = nextSeed;
+                        instance.generatorStyle = nextGenStyle;
+                    },
+                    state -> {
+                        android.content.Context ctx = currentActivity != null ? currentActivity : com.lenerd46.spotifyplus.References.currentActivity;
+                        if (ctx != null) {
+                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeToPrefs(
+                                    ctx.getSharedPreferences(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.PREFS_NAME, android.content.Context.MODE_PRIVATE),
+                                    state
+                            );
+                        }
+                    }
+            );
+            instance.applySaved(false);
+            com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(unifiedState, instance.active.colors);
+            if (nextAuto && next.enabled && (turningAutoOn || styleChanged || enabledTurnedOn || overridesCleared || instance.autoSeed == null)) {
+                instance.artworkUrl = null;
+                Object playerState = com.lenerd.spotifyplus.module.Utils.playerState != null
+                        ? com.lenerd.spotifyplus.module.Utils.playerState
+                        : com.lenerd46.spotifyplus.References.playerState.get();
+                if (playerState != null) instance.updateArtwork(playerState);
+            }
+        } else if (!command.equals("get")) throw new IllegalArgumentException("Unknown theme command: " + command);''',
+        '''            // UNIFIED_THEME_SYNC_V10
+            long committedRevision = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.commitConfiguration(
+                    unifiedState,
+                    com.lenerd46.spotifyplus.theme.UnifiedThemeStore.atomicFileWriter(instance.configurationFile),
+                    () -> {
+                        instance.saved = committedPalette;
+                        instance.autoTheme = nextAuto;
+                        instance.autoThemeFade = nextFade;
+                        instance.autoThemeStyle = nextStyle;
+                        instance.manualOverrides = nextManual;
+                        instance.overrideSlots = immutableOverrides;
+                        instance.seedColor = nextSeed;
+                        instance.generatorStyle = nextGenStyle;
+                        instance.appliedUnifiedRevision = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedRevision();
+                    },
+                    state -> {
+                        android.content.Context ctx = currentActivity != null ? currentActivity : com.lenerd46.spotifyplus.References.currentActivity;
+                        if (ctx != null) {
+                            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.writeToPrefs(
+                                    ctx.getSharedPreferences(com.lenerd46.spotifyplus.theme.UnifiedThemeStore.PREFS_NAME, android.content.Context.MODE_PRIVATE),
+                                    state
+                            );
+                        }
+                    }
+            );
+            long latestRevision = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedRevision();
+            com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State stateToSync = unifiedState;
+            long revisionToSync = committedRevision;
+            if (latestRevision > committedRevision) {
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State latestState = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedState();
+                if (latestState != null) {
+                    instance.applyExternalUnifiedState(latestState, latestRevision);
+                    stateToSync = latestState;
+                    revisionToSync = latestRevision;
+                }
+            }
+            instance.applySaved(false);
+            com.lenerd46.spotifyplus.hooks.ThemeHook.syncFromUnified(stateToSync, instance.active.colors, revisionToSync);
+            if (stateToSync.autoTheme && stateToSync.enabled && (turningAutoOn || styleChanged || enabledTurnedOn || overridesCleared || instance.autoSeed == null)) {
+                instance.artworkUrl = null;
+                Object playerState = com.lenerd.spotifyplus.module.Utils.playerState != null
+                        ? com.lenerd.spotifyplus.module.Utils.playerState
+                        : com.lenerd46.spotifyplus.References.playerState.get();
+                if (playerState != null) instance.updateArtwork(playerState);
+            }
+        } else if (!command.equals("get")) {
+            throw new IllegalArgumentException("Unknown theme command: " + command);
+        } else {
+            long latestRevision = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedRevision();
+            if (latestRevision > instance.appliedUnifiedRevision) {
+                com.lenerd46.spotifyplus.theme.UnifiedThemeStore.State latestState = com.lenerd46.spotifyplus.theme.UnifiedThemeStore.latestCommittedState();
+                if (latestState != null) {
+                    instance.applyExternalUnifiedState(latestState, latestRevision);
+                    instance.applySaved(false);
+                }
+            }
+        }''',
+    )
 
 
 def _apply_theme_v5(theme_path: Path) -> None:

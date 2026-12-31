@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.UiModeManager;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.PowerManager;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
@@ -32,7 +36,7 @@ public final class AppearanceController {
     private static Map<String, Object> draft;
     private static long nextSession, session;
     private static boolean safe = true, refreshPending;
-    private static boolean initialized;
+    private static boolean initialized, powerSave;
     private static SystemAccessibilityState system = SystemAccessibilityState.DEFAULT;
     private static volatile long generation;
     private static volatile ResolvedAppearanceConfig active = resolve(Collections.emptyMap(), system);
@@ -43,6 +47,15 @@ public final class AppearanceController {
         context = owner.getApplicationContext() == null ? owner : owner.getApplicationContext();
         prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
         read();
+        // One application receiver. Re-read the system state on resume if registration is restricted.
+        try {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context ignored, Intent intent) { refreshSystem(); }
+            };
+            IntentFilter filter = new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+            if (Build.VERSION.SDK_INT>=33) context.registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED);
+            else context.registerReceiver(receiver,filter);
+        } catch (RuntimeException ignored) {}
         system = readSystem();
         initialized=true;
         publish();
@@ -88,6 +101,10 @@ public final class AppearanceController {
 
     private static SystemAccessibilityState readSystem() {
         if (context == null) return SystemAccessibilityState.DEFAULT;
+        try {
+            PowerManager power=context.getSystemService(PowerManager.class);
+            powerSave=power!=null && power.isPowerSaveMode();
+        } catch (RuntimeException ignored) {}
         boolean high = false, transparency = false;
         try {
             high = Settings.Secure.getInt(context.getContentResolver(), "high_text_contrast_enabled", 0) != 0;
@@ -211,7 +228,7 @@ public final class AppearanceController {
     }
 
     private static synchronized void publish() {
-        ResolvedAppearanceConfig resolved = resolve(draft == null ? persisted : draft, system, safe);
+        ResolvedAppearanceConfig resolved = resolve(draft == null ? persisted : draft, system, safe, powerSave);
         if (resolved.equals(active)) return;
         active = resolved;
         generation++;

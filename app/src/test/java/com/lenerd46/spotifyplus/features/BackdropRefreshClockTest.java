@@ -60,4 +60,15 @@ public class BackdropRefreshClockTest {
         assertEquals("balanced", AppearanceSettings.inheritedOverrideSummary(crystal, "override_capture_interval_ms"));
         assertEquals("balanced", AppearanceSettings.inheritedOverrideSummary(crystal, "override_glass_intensity"));
     }
+
+    @Test public void countCustomizedOverridesCountsOnlyNonNullOverrides() {
+        assertEquals(0, AppearanceSettings.countCustomizedOverrides(null));
+        assertEquals(0, AppearanceSettings.countCustomizedOverrides(Map.of("preset", "quality", "glass_style", "crystal")));
+        var customized = new java.util.HashMap<String, Object>();
+        customized.put("preset", "quality");
+        customized.put("override_blur_level", 2);
+        customized.put("override_scrim_opacity", null);
+        customized.put("override_glass_intensity", 75);
+        assertEquals(2, AppearanceSettings.countCustomizedOverrides(customized));
+    }
 }

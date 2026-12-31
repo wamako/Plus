@@ -30,6 +30,19 @@ final class PlayerGlass {
         }
     }
 
+    static void drawFlat(Canvas canvas, PlayerGlassTint colors, int alpha,
+                         boolean reducedTransparency, Paint paint, LinearGradient gradient) {
+        if (reducedTransparency || gradient == null) {
+            int color = reducedTransparency ? (colors.tint() | 0xff000000) : fade(colors.tint(), alpha);
+            canvas.drawColor(color);
+            return;
+        }
+        paint.setShader(gradient);
+        paint.setAlpha(alpha);
+        canvas.drawPaint(paint);
+        paint.setShader(null);
+    }
+
     private static int fade(int color, int alpha) {
         return (color & 0xffffff) | (((color >>> 24) * alpha / 255) << 24);
     }

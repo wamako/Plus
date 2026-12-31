@@ -13,7 +13,20 @@ public record PlayerGlassTint(GlassThemeTint.Resolved fallback, int tint, int da
         var fallback = GlassThemeTint.resolve(config, themed, surface, highlight, accent, 0xffffffff);
         int base = fallback.baseColor();
         if (!config.captureEnabled()) {
-            return new PlayerGlassTint(fallback, argb(fallback.scrimAlpha(), base), 0);
+            int alpha = fallback.scrimAlpha();
+            int sheenOverlay = fallback.sheenContrastOverlay();
+            if (allowTwoColorGradient(config, themed)) {
+                double minContrast = config.highContrast() ? 7.3 : 4.7;
+                alpha = ThemeContrast.readableScrim(0xffffffff, base, sheenOverlay, alpha, minContrast);
+                fallback = new GlassThemeTint.Resolved(base, alpha, fallback.sheenColors(),
+                        fallback.strokeColors(), sheenOverlay);
+                int tint = argb(alpha, base);
+                int end = ensureReadableEndStop(secondaryEndRgb(config, base, highlight, accent),
+                        alpha, sheenOverlay, minContrast);
+                return new PlayerGlassTint(fallback, tint, 0, argb(alpha, end));
+            }
+            int tint = argb(alpha, base);
+            return new PlayerGlassTint(fallback, tint, 0, tint);
         }
 
         // Keep the palette hue and rim even at the lighter Balanced/Quality opacity.
@@ -34,16 +47,8 @@ public record PlayerGlassTint(GlassThemeTint.Resolved fallback, int tint, int da
         int tint = argb(config.scrimAlpha(), base);
         // Hold opacity constant across the pill so a manual override applies to both ends.
         int endTint = tint;
-        if (themed && !config.paletteModified() && config.artworkGradients() && !config.classic()) {
-            float weight = switch (config.style()) {
-                case CRYSTAL -> .25f;
-                case FROSTED -> .22f;
-                case ARTWORK -> .80f;
-                default -> .46f;
-            };
-            int secondary = ThemeContrast.blend(highlight | 0xff000000, accent | 0xff000000, .24f);
-            int end = ThemeContrast.blend(base, secondary, weight);
-            endTint = argb(config.scrimAlpha(), end);
+        if (allowTwoColorGradient(config, themed)) {
+            endTint = argb(config.scrimAlpha(), secondaryEndRgb(config, base, highlight, accent));
         }
         // DARKEN leaves channels below the threshold untouched. Above it, the
         // result approaches the threshold while preserving highlight detail.
@@ -59,7 +64,45 @@ public record PlayerGlassTint(GlassThemeTint.Resolved fallback, int tint, int da
         return new PlayerGlassTint(fallback, tint, argb(strength, threshold), endTint);
     }
 
+    private static boolean allowTwoColorGradient(ResolvedAppearanceConfig config, boolean themed) {
+        return themed && !config.paletteModified() && config.artworkGradients() && !config.classic();
+    }
+
+    private static int secondaryEndRgb(ResolvedAppearanceConfig config, int base, int highlight, int accent) {
+        float weight = switch (config.style()) {
+            case CRYSTAL -> .25f;
+            case FROSTED -> .22f;
+            case ARTWORK -> .80f;
+            default -> .46f;
+        };
+        int secondary = ThemeContrast.blend(highlight | 0xff000000, accent | 0xff000000, .24f);
+        return ThemeContrast.blend(base, secondary, weight);
+    }
+
+    private static int ensureReadableEndStop(int candidateRgb, int alpha, int sheenOverlay, double minContrast) {
+        if (meetsWhiteContrast(candidateRgb, alpha, sheenOverlay, minContrast)) return candidateRgb;
+        float lo = 0f, hi = 1f;
+        int best = 0xff000000;
+        for (int i = 0; i < 10; i++) {
+            float mid = (lo + hi) * 0.5f;
+            int blended = ThemeContrast.blend(candidateRgb | 0xff000000, 0xff000000, mid);
+            if (meetsWhiteContrast(blended, alpha, sheenOverlay, minContrast)) {
+                best = blended;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return best;
+    }
+
+    private static boolean meetsWhiteContrast(int rgb, int alpha, int sheenOverlay, double minContrast) {
+        int pixel = ThemeContrast.over(sheenOverlay, ThemeContrast.over(argb(alpha, rgb), 0xffffffff));
+        return ThemeContrast.ratio(0xffffffff, pixel) >= minContrast;
+    }
+
     private static int argb(int alpha, int color) {
-        return (alpha << 24) | (color & 0xffffff);
+        int clamped = Math.max(0, Math.min(255, alpha));
+        return (clamped << 24) | (color & 0xffffff);
     }
 }

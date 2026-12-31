@@ -20,7 +20,35 @@ public final class GlassStyle {
     private static boolean frameCaptureUsed;
     private static volatile long backdropEpoch = 1L;
     private static final Map<View,Saved> changed=new WeakHashMap<>();
-    private static final Map<Integer,String> resourceNameCache=new java.util.concurrent.ConcurrentHashMap<>();
+    static final class ResourceScopeCache<R> {
+        private final Map<R, Map<Integer, String>> scopes = Collections.synchronizedMap(new WeakHashMap<>());
+
+        String resolve(R scope, int id, java.util.function.BiFunction<R, Integer, String> loader) {
+            if (scope == null || id == View.NO_ID) return "";
+            Map<Integer, String> entries = scopes.get(scope);
+            if (entries == null) {
+                synchronized (scopes) {
+                    entries = scopes.get(scope);
+                    if (entries == null) {
+                        entries = new java.util.concurrent.ConcurrentHashMap<>();
+                        scopes.put(scope, entries);
+                    }
+                }
+            }
+            String cached = entries.get(id);
+            if (cached != null) return cached;
+            String resolved;
+            try {
+                resolved = loader.apply(scope, id);
+            } catch (RuntimeException ignored) {
+                resolved = "";
+            }
+            if (resolved == null) resolved = "";
+            entries.put(id, resolved);
+            return resolved;
+        }
+    }
+    private static final ResourceScopeCache<android.content.res.Resources> resourceNameCache = new ResourceScopeCache<>();
     private static final java.util.concurrent.atomic.AtomicBoolean themeListenerRegistered = new java.util.concurrent.atomic.AtomicBoolean();
     private static final class Saved {
         final int marginLeft,marginRight,marginBottom;int appliedLeft,appliedRight,appliedBottom;boolean marginsAdjusted;android.content.res.ColorStateList tint;
@@ -30,11 +58,13 @@ public final class GlassStyle {
     }
     private GlassStyle(){}
     public static boolean hasAppliedViews() { return !changed.isEmpty(); }
+    public static boolean hasTrackedViews() {
+        return !changed.isEmpty() || !players.isEmpty() || GlassChip.hasAppliedViews() || HeaderLayers.hasAppliedViews();
+    }
     public static boolean shouldHandleViewEvents() {
         return AppearanceController.getActiveConfig().glassEnabled()
                 || com.lenerd46.spotifyplus.hooks.ThemeHook.usesAnimatedBackground()
-                || !changed.isEmpty()
-                || GlassChip.hasAppliedViews();
+                || hasTrackedViews();
     }
     public static void bumpBackdropEpoch() { backdropEpoch++; }
     public static void initialize(Context context){
@@ -47,19 +77,11 @@ public final class GlassStyle {
         return AppearanceController.getActiveConfig().wantsGlass(category(view), shared);
     }
 
-    private static String resourceName(View view) {
-        String resource="";
-        int id=view.getId();
-        if(id!=View.NO_ID){
-            String cached=resourceNameCache.get(id);
-            if(cached!=null){
-                resource=cached;
-            }else{
-                try{resource=view.getResources().getResourceEntryName(id);}catch(Exception ignored){resource="";}
-                resourceNameCache.put(id,resource);
-            }
-        }
-        return resource;
+    static String resourceName(View view) {
+        if (view == null) return "";
+        int id = view.getId();
+        if (id == View.NO_ID) return "";
+        return resourceNameCache.resolve(view.getResources(), id, android.content.res.Resources::getResourceEntryName);
     }
 
     private static String category(View view) {
@@ -68,28 +90,61 @@ public final class GlassStyle {
         return GlassTargets.category(view.getClass().getName(), resourceName(view), view.isClickable());
     }
 
+    private static String category(View view, String resource) {
+        String explicit = GlassTargets.taggedCategory(view.getTag());
+        if (explicit != null) return explicit;
+        return GlassTargets.category(view.getClass().getName(), resource, view.isClickable());
+    }
+
+    private static int dockInsetDp(View view, Saved saved, AppearanceProfiles.ResolvedAppearanceConfig config) {
+        float density = Math.max(1f, view.getResources().getDisplayMetrics().density);
+        int availableWidthPx = view.getResources().getDisplayMetrics().widthPixels;
+        if (view.getParent() instanceof View parent && parent.getWidth() > 0) {
+            availableWidthPx = parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight();
+        }
+        availableWidthPx -= Math.max(0, saved.marginLeft) + Math.max(0, saved.marginRight);
+        int availableWidthDp = Math.max(1, (int) (availableWidthPx / density));
+        int tabCount = 0;
+        if (view instanceof ViewGroup vg) {
+            ViewGroup container = vg;
+            if (vg.getChildCount() == 1 && vg.getChildAt(0) instanceof ViewGroup inner) {
+                container = inner;
+            }
+            for (int i = 0; i < container.getChildCount(); i++) {
+                if (container.getChildAt(i).getVisibility() != View.GONE) tabCount++;
+            }
+        }
+        if (tabCount < 2) tabCount = 5;
+        float fontScale = view.getResources().getConfiguration().fontScale;
+        return GlassGeometry.dockHorizontalInsetDp(availableWidthDp, tabCount, fontScale, config.classic());
+    }
+
     public static void apply(View view){
         AppearanceProfiles.ResolvedAppearanceConfig config = AppearanceController.getActiveConfig();
         boolean animatedBg=com.lenerd46.spotifyplus.hooks.ThemeHook.usesAnimatedBackground();
-        if(!config.glassEnabled()&&!animatedBg&&changed.isEmpty()&&!GlassChip.hasAppliedViews())return;
+        if(!config.glassEnabled()&&!animatedBg&&!hasTrackedViews())return;
         String resource = resourceName(view);
         if (GlassTargets.taggedChip(view.getTag()) || GlassTargets.filterChip(view.getClass().getName(),resource)) {
             GlassChip.apply(view,config);
             return;
         }
-        String category = category(view);
+        String category = category(view, resource);
         boolean animatedOwns = animatedBg && com.lenerd46.spotifyplus.hooks.ThemeHook.ownsAnimatedSurface(view);
         boolean enabled=config.wantsGlass(category, false) && !animatedOwns;
         if ("headers".equals(category) && view instanceof ViewGroup) HeaderLayers.apply(view,enabled||animatedOwns);
         Saved old=changed.get(view);
-        if (!enabled) { restore(view); return; }
+        if (!enabled) {
+            if (old != null || (!players.isEmpty() && players.containsKey(view))) restore(view);
+            return;
+        }
         if(old==null || !(view.getBackground() instanceof Surface)) {
             if (old!=null) restore(view);
             old=new Saved(view);changed.put(view,old);
         }
         if (GlassTargets.navigation(resource) && view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams m) {
-            int leftMargin=old.marginLeft+FeatureSheets.dp(view.getContext(),config.classic() ? 12 : 18);
-            int rightMargin=old.marginRight+FeatureSheets.dp(view.getContext(),config.classic() ? 12 : 18);
+            int sideInset = FeatureSheets.dp(view.getContext(), dockInsetDp(view, old, config));
+            int leftMargin=old.marginLeft+sideInset;
+            int rightMargin=old.marginRight+sideInset;
             android.view.WindowInsets insets=view.getRootWindowInsets();
             int systemBottom=insets==null?0:android.os.Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.navigationBars()).bottom:insets.getSystemWindowInsetBottom();
             int bottom=old.marginBottom+systemBottom+FeatureSheets.dp(view.getContext(),8);
@@ -117,10 +172,12 @@ public final class GlassStyle {
     }
     public static void refreshSavedPalette(View view,com.lenerd46.spotifyplus.theme.NativePaletteRefresh refresh,
                                           com.lenerd46.spotifyplus.theme.PaletteColors old,com.lenerd46.spotifyplus.theme.PaletteColors next) {
-        Saved saved=changed.get(view);
-        if (saved!=null) {
-            refresh.drawable(saved.original,old,next,false);
-            saved.tint=refresh.colors(saved.tint,old,next,false);
+        if (!changed.isEmpty()) {
+            Saved saved=changed.get(view);
+            if (saved!=null) {
+                refresh.drawable(saved.original,old,next,false);
+                saved.tint=refresh.colors(saved.tint,old,next,false);
+            }
         }
         HeaderLayers.refreshSavedPalette(view,refresh,old,next);
     }
@@ -134,16 +191,20 @@ public final class GlassStyle {
 
     /** Release a glass-owned background before another renderer takes ownership. */
     public static void restore(View view) {
-        GlassChip.restore(view);
-        Surface player = players.remove(view);
-        if (player != null) {
-            SharedGlassBackdrop shared = player.shared;
-            player.shared = null;
-            player.releaseLens();
-            if (shared != null && !isSharedInUse(shared)) {
-                shared.clear();
+        if (view == null) return;
+        if (GlassChip.hasAppliedViews()) GlassChip.restore(view);
+        if (!players.isEmpty()) {
+            Surface player = players.remove(view);
+            if (player != null) {
+                SharedGlassBackdrop shared = player.shared;
+                player.shared = null;
+                player.releaseLens();
+                if (shared != null && !isSharedInUse(shared)) {
+                    shared.clear();
+                }
             }
         }
+        if (changed.isEmpty()) return;
         Saved old = changed.remove(view);
         if (old == null) return;
         if(old.decoration!=null) old.decoration.release();
@@ -184,6 +245,7 @@ public final class GlassStyle {
             long now = android.os.SystemClock.uptimeMillis();
             refreshClock.onTrailingFired(now);
             if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
+            if (isWindowFullyCovered(root)) return;
             gpuGeneration++;
             bumpBackdropEpoch();
             refreshClock.markSelfInvalidated();
@@ -219,7 +281,8 @@ public final class GlassStyle {
                 for (View view : players.keySet()) {
                     Surface player = players.get(view);
                     if (view.getRootView()!=root || player==null || view.getBackground()!=player
-                            || !view.isShown() || view.getWidth()<=0 || view.getHeight()<=0) continue;
+                            || !view.isShown() || view.getWidth()<=0 || view.getHeight()<=0
+                            || WindowOverlayCoverage.isTargetCovered(root, view)) continue;
                     if (player.controlInvalidated) {
                         player.controlInvalidated=false;
                         anyControlInvalidated=true;
@@ -327,6 +390,7 @@ public final class GlassStyle {
         }
         @Override public void onScrollChanged() {
             if (!running || !root.hasWindowFocus() || !AppearanceController.getActiveConfig().captureEnabled()) return;
+            if (isWindowFullyCovered(root)) return;
             long now = android.os.SystemClock.uptimeMillis();
             gpuGeneration++;
             long delay = refreshClock.onScroll(now, AppearanceController.getActiveConfig().captureIntervalMs());
@@ -418,17 +482,108 @@ public final class GlassStyle {
         releaseBitmaps();
     }
 
+    public static boolean isViewCoveredByOverlay(View view) {
+        return view != null && WindowOverlayCoverage.isTargetCovered(view.getRootView(), view);
+    }
+
+    private static boolean isWindowFullyCovered(View root) {
+        if (root == null || !WindowOverlayCoverage.hasSettledOpaqueOverlay(root)) return false;
+        for (Saved saved : changed.values()) {
+            if (saved == null || saved.decoration == null || saved.decoration.cardSurface) continue;
+            View owner = saved.decoration.owner.get();
+            if (owner != null && owner.getRootView() == root && owner.isAttachedToWindow() && owner.isShown()
+                    && !WindowOverlayCoverage.isTargetCovered(root, owner)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Observer findObserverForRoot(View root) {
+        if (root == null) return null;
+        for (Observer observer : observers.values()) {
+            if (observer != null && observer.root == root) return observer;
+        }
+        return null;
+    }
+
+    public static void registerOpaqueOverlay(View root, View overlay) {
+        if (root == null || overlay == null) return;
+        WindowOverlayCoverage.register(root, overlay);
+        boolean hasUncoveredPlayer = false;
+        for (Saved saved : new ArrayList<>(changed.values())) {
+            if (saved == null || saved.decoration == null) continue;
+            View owner = saved.decoration.owner.get();
+            if (owner == null || owner.getRootView() != root) continue;
+            if (WindowOverlayCoverage.isTargetCovered(root, owner)) {
+                if (saved.decoration.captureTask != null) {
+                    owner.removeCallbacks(saved.decoration.captureTask);
+                    saved.decoration.pending = false;
+                    saved.decoration.captureTask = null;
+                }
+                saved.decoration.releaseBackdrop();
+            } else if (saved.decoration.playerSurface && owner.isShown()) {
+                hasUncoveredPlayer = true;
+            }
+        }
+        Observer observer = findObserverForRoot(root);
+        if (observer != null && !hasUncoveredPlayer) {
+            observer.root.removeCallbacks(observer.scrollTrailing);
+            observer.releaseShared();
+        }
+    }
+
+    public static void unregisterOpaqueOverlay(View root, View overlay) {
+        if (root == null || overlay == null) return;
+        if (!WindowOverlayCoverage.unregister(root, overlay)) return;
+        com.lenerd46.spotifyplus.hooks.ThemeHook.resumeVisibleFrost(root);
+        boolean captureEnabled = AppearanceController.getActiveConfig().captureEnabled();
+        Observer observer = findObserverForRoot(root);
+        int paletteGen = com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration();
+        if (captureEnabled) {
+            bumpBackdropEpoch();
+            if (observer != null) {
+                observer.gpuGeneration++;
+                observer.refreshClock.markSelfInvalidated();
+            }
+        }
+        for (Saved saved : new ArrayList<>(changed.values())) {
+            if (saved == null || saved.decoration == null) continue;
+            View owner = saved.decoration.owner.get();
+            if (owner == null || owner.getRootView() != root) continue;
+            if (WindowOverlayCoverage.isTargetCovered(root, owner)) continue;
+            if (captureEnabled) {
+                saved.decoration.releaseBackdrop();
+                saved.decoration.captured = 0;
+                saved.decoration.capturedEpoch = -1L;
+                if (owner.isAttachedToWindow() && owner.isShown()) {
+                    saved.decoration.invalidateSelf();
+                }
+            } else {
+                saved.decoration.updateTheme(paletteGen);
+                if (owner.isAttachedToWindow() && owner.isShown()) {
+                    saved.decoration.invalidateSelf();
+                }
+            }
+        }
+        if (captureEnabled && observer != null) {
+            observer.requestFrame();
+        }
+    }
+
     public static void detach(View view) {
-        restore(view);
-        if(view.getBackground() instanceof Surface surface) surface.release();
-        HeaderLayers.restore(view);
+        if (view == null) return;
+        if (!changed.isEmpty() || !players.isEmpty() || GlassChip.hasAppliedViews()) restore(view);
+        if (view.getBackground() instanceof Surface surface) surface.release();
+        if (HeaderLayers.hasAppliedViews()) HeaderLayers.restore(view);
     }
 
     private static void invalidateCapturedSurfaces() {
         for (Saved saved : new ArrayList<>(changed.values())) {
             if (saved == null || saved.decoration == null || saved.decoration.cardSurface) continue;
             View owner = saved.decoration.owner.get();
-            if (owner != null && owner.isAttachedToWindow() && owner.isShown()) {
+            if (owner != null && owner.isAttachedToWindow() && owner.isShown()
+                    && !WindowOverlayCoverage.isTargetCovered(owner.getRootView(), owner)) {
                 saved.decoration.invalidateSelf();
             }
         }
@@ -509,6 +664,7 @@ public final class GlassStyle {
         final RectF drawRect=new RectF();
         final Path clipPath=new Path();
         int cachedLeft=Integer.MIN_VALUE,cachedTop=Integer.MIN_VALUE,cachedRight=Integer.MIN_VALUE,cachedBottom=Integer.MIN_VALUE;
+        private float cachedDensity = -1f, cachedStrokePx = 1f, cachedInsetPx = 0.5f, cachedCornerRadius;
         LinearGradient fillShader,strokeShader,playerGradient;
         Surface(View view,float radius,int intensity) {
             this(view, radius, AppearanceProfiles.resolve(Collections.singletonMap("intensity",intensity),
@@ -554,7 +710,7 @@ public final class GlassStyle {
                 backdropScrim = flatScrim;
             } else {
                 com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved flat =
-                        com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, 0xFF202020);
+                        com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, classicPlayer ? 0xFFFFFFFF : 0xFF202020);
                 flatBase = flat.baseColor();
                 flatScrim = flat.scrimAlpha();
                 resolvedTint = com.lenerd46.spotifyplus.theme.GlassThemeTint.resolve(config, themeActive, surf, hi, acc, lastBrightestBackdrop);
@@ -563,6 +719,7 @@ public final class GlassStyle {
             }
             fillShader = null;
             strokeShader = null;
+            playerGradient = null;
             invalidateSelf();
         }
         void releaseLens() {
@@ -599,7 +756,7 @@ public final class GlassStyle {
                     && bounds.right == view.getWidth() && bounds.bottom == view.getHeight()) {
                 try {
                     if (lens == null) lens = new GlassLens(config.lensIntensity());
-                    if (lens.draw(canvas, shared, view, radius)) return true;
+                    if (lens.draw(canvas, shared, view, cachedCornerRadius, cachedInsetPx)) return true;
                 } catch (RuntimeException | LinkageError | OutOfMemoryError failure) {
                     // A shader failure must not disable the shared Android 12 blur.
                     lensFailed = true;
@@ -638,12 +795,13 @@ public final class GlassStyle {
         public void draw(Canvas c){
             View v=owner.get();
             if (covered(v)) return;
+            boolean occluded = v != null && WindowOverlayCoverage.isTargetCovered(v.getRootView(), v);
             long epoch=backdropEpoch;
             boolean stale = backdrop == null || backdrop.isRecycled() || capturedEpoch != epoch;
-            boolean useShared=shared!=null && v!=null && alpha==255 && c.isHardwareAccelerated()
+            boolean useShared=!occluded && shared!=null && v!=null && alpha==255 && c.isHardwareAccelerated()
                     && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
                     && !GlassBackdrop.isCapturing() && shared.available();
-            if (!useShared && !cardSurface && stale && !getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
+            if (!occluded && !useShared && !cardSurface && stale && !getBounds().isEmpty() && v != null && config.captureEnabled() && AppearanceController.getActiveConfig().captureEnabled()
                     && v.getRootView()!=v
                     && v.isAttachedToWindow() && v.hasWindowFocus() && v.isShown() && !pending && !capturing
                     && !GlassBackdrop.isCapturing() && android.os.SystemClock.uptimeMillis()-captured >= config.captureIntervalMs()) {
@@ -653,6 +811,7 @@ public final class GlassStyle {
                     AppearanceDiagnostics.Work.CAPTURE_CALLBACK.record();
                     pending=false; captureTask=null;
                     if (generation != AppearanceController.generation() || !AppearanceController.getActiveConfig().captureEnabled()) return;
+                    if (WindowOverlayCoverage.isTargetCovered(v.getRootView(), v)) return;
                     if (shared!=null && shared.available() && alpha==255 && v.isHardwareAccelerated()) return;
                     if (frameCaptureUsed) { invalidateSelf(); return; }
                     frameCaptureUsed=true;
@@ -663,12 +822,17 @@ public final class GlassStyle {
                 v.postOnAnimation(captureTask);
             }
             Rect b=getBounds();
-            if(b.left!=cachedLeft||b.top!=cachedTop||b.right!=cachedRight||b.bottom!=cachedBottom||fillShader==null||strokeShader==null){
+            float density = v != null ? v.getResources().getDisplayMetrics().density : (cachedDensity > 0f ? cachedDensity : 1f);
+            if(b.left!=cachedLeft||b.top!=cachedTop||b.right!=cachedRight||b.bottom!=cachedBottom||density!=cachedDensity||fillShader==null||strokeShader==null){
                 if (cachedLeft != Integer.MIN_VALUE && (cachedRight-cachedLeft != b.width() || cachedBottom-cachedTop != b.height())) releaseBackdrop();
                 cachedLeft=b.left;cachedTop=b.top;cachedRight=b.right;cachedBottom=b.bottom;
-                drawRect.set(b.left+.7f,b.top+.7f,b.right-.7f,b.bottom-.7f);
+                cachedDensity=density;
+                cachedStrokePx=GlassGeometry.strokeWidthPx(density,cardSurface,playerSurface,config.highContrast());
+                cachedInsetPx=GlassGeometry.insetPx(cachedStrokePx);
+                cachedCornerRadius=GlassGeometry.clampedCornerRadius(radius,b.width(),b.height(),cachedInsetPx);
+                drawRect.set(b.left+cachedInsetPx,b.top+cachedInsetPx,b.right-cachedInsetPx,b.bottom-cachedInsetPx);
                 clipPath.reset();
-                if (radius > 0f) clipPath.addRoundRect(drawRect,radius,radius,Path.Direction.CW);
+                if (cachedCornerRadius > 0f) clipPath.addRoundRect(drawRect,cachedCornerRadius,cachedCornerRadius,Path.Direction.CW);
                 com.lenerd46.spotifyplus.theme.GlassThemeTint.Resolved currentTint = resolvedTint;
                 if (currentTint == null) {
                     updateTheme(com.lenerd46.spotifyplus.hooks.ThemeHook.paletteGeneration());
@@ -680,7 +844,7 @@ public final class GlassStyle {
             }
             paint.setStyle(Paint.Style.FILL);paint.setShader(null);
             int save=c.save();
-            if (radius > 0f) c.clipPath(clipPath);
+            if (cachedCornerRadius > 0f) c.clipPath(clipPath);
             else c.clipRect(drawRect);
             boolean gpu=false;
             if (useShared) {
@@ -692,7 +856,7 @@ public final class GlassStyle {
                     android.util.Log.w("SpotifyPlusAppearance","GPU crop unavailable",failure);
                 }
             }
-            boolean bitmap = !gpu && !cardSurface && backdrop!=null && !backdrop.isRecycled()
+            boolean bitmap = !occluded && !gpu && !cardSurface && backdrop!=null && !backdrop.isRecycled()
                     && !GlassBackdrop.isCapturing() && config.captureEnabled()
                     && AppearanceController.getActiveConfig().captureEnabled();
             if (bitmap) {
@@ -703,25 +867,27 @@ public final class GlassStyle {
             }
             if (playerSurface && (gpu || bitmap)) {
                 PlayerGlass.draw(c,playerTint,alpha,paint,playerGradient);
+            } else if (playerSurface && !config.captureEnabled() && playerTint != null) {
+                PlayerGlass.drawFlat(c,playerTint,alpha,config.reducedTransparency(),paint,playerGradient);
             } else {
                 paint.setColor(bitmap ? backdropBase : flatBase);
                 int scrim = bitmap ? backdropScrim : flatScrim;
                 if (classicPlayer && bitmap) scrim = config.playerScrim(scrim);
                 paint.setAlpha(config.reducedTransparency()?255:alpha*scrim/255);
-                c.drawRoundRect(drawRect,radius,radius,paint);
+                c.drawRoundRect(drawRect,cachedCornerRadius,cachedCornerRadius,paint);
             }
             if (emphasized) {
                 paint.setColor(emphasisColor);
                 paint.setAlpha(alpha*2/3);
-                c.drawRoundRect(drawRect,radius,radius,paint);
+                c.drawRoundRect(drawRect,cachedCornerRadius,cachedCornerRadius,paint);
             }
             if (controls!=null && !GlassBackdrop.isCapturing()) controls.draw(c,alpha);
             c.restoreToCount(save);
-            paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,radius,radius,paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cardSurface ? 1.5f : playerSurface && !config.highContrast() ? 2f : 3f);paint.setShader(strokeShader);c.drawRoundRect(drawRect,radius,radius,paint);paint.setShader(null);
+            paint.setAlpha(alpha);paint.setShader(fillShader);c.drawRoundRect(drawRect,cachedCornerRadius,cachedCornerRadius,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(cachedStrokePx);paint.setShader(strokeShader);c.drawRoundRect(drawRect,cachedCornerRadius,cachedCornerRadius,paint);paint.setShader(null);
         }
         private void capture(View view){
-            if(covered(view)||capturing||GlassBackdrop.isCapturing()||view==view.getRootView()||!AppearanceController.getActiveConfig().captureEnabled()||!view.isAttachedToWindow()||!view.hasWindowFocus()||!view.isShown()||view.getBackground()!=this||view.getWidth()==0||view.getHeight()==0)return;
+            if(covered(view)||WindowOverlayCoverage.isTargetCovered(view.getRootView(),view)||capturing||GlassBackdrop.isCapturing()||view==view.getRootView()||!AppearanceController.getActiveConfig().captureEnabled()||!view.isAttachedToWindow()||!view.hasWindowFocus()||!view.isShown()||view.getBackground()!=this||view.getWidth()==0||view.getHeight()==0)return;
             capturing=true;
             try{
                 Bitmap image=GlassBackdrop.capture(view, config, backdrop, blurProfile);

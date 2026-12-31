@@ -103,9 +103,19 @@ public final class AnimatedThemeBackground {
             fallback.recycle();
         }
         view.invalidate();
-        if (glass != null) glass.invalidateSelf();
-        for (HeaderBackground header : headers.values()) header.animated.invalidateSelf();
-        for (SurfaceBackground surface : surfaces.values()) surface.animated.invalidateSelf();
+        if (glass != null && player != null && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(player)) {
+            glass.invalidateSelf();
+        }
+        for (Map.Entry<View, HeaderBackground> entry : headers.entrySet()) {
+            if (!com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(entry.getKey())) {
+                entry.getValue().animated.invalidateSelf();
+            }
+        }
+        for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
+            if (!com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(entry.getKey())) {
+                entry.getValue().animated.invalidateSelf();
+            }
+        }
         if (navigation != null) {
             navigation.setBackgroundColor(AnimatedThemePalette.tintedNavigation(
                     ThemeHook.BACKGROUND, ThemeHook.activeAutoThemeStyle(), next.reducedTransparency()));
@@ -136,6 +146,36 @@ public final class AnimatedThemeBackground {
     private boolean forceChromeUpdate = true;
     private long lastLayoutSignature = Long.MIN_VALUE;
     private View contentRoot;
+    /** A covered drawable can consume its last scheduled callback while hidden; mark dirty and invalidate all visible consumers on uncover. */
+    public void resumeVisibleFrost(View root) {
+        boolean resumedAny = false;
+        if (glass != null && visibleInWindow(player, root)) {
+            glass.invalidateSelf();
+            resumedAny = true;
+        }
+        for (var item : headers.entrySet()) {
+            if (visibleInWindow(item.getKey(), root)) {
+                item.getValue().animated.invalidateSelf();
+                resumedAny = true;
+            }
+        }
+        for (var item : surfaces.entrySet()) {
+            if (visibleInWindow(item.getKey(), root)) {
+                item.getValue().animated.invalidateSelf();
+                resumedAny = true;
+            }
+        }
+        if (resumedAny) {
+            frostedBackdrop.markDirty();
+            surfacesDirty = true;
+        }
+    }
+
+    private static boolean visibleInWindow(View owner, View root) {
+        return owner != null && owner.getRootView() == root && owner.isAttachedToWindow()
+                && owner.isShown() && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(owner);
+    }
+
     private View player;
     private View navigation;
     private Drawable playerOriginal;
@@ -274,7 +314,9 @@ public final class AnimatedThemeBackground {
                 for (Map.Entry<View, SurfaceBackground> entry : surfaces.entrySet()) {
                     View target = entry.getKey();
                     entry.getValue().apply(target);
-                    if (target.isShown()) entry.getValue().animated.invalidateSelf();
+                    if (target.isShown() && !com.lenerd46.spotifyplus.features.GlassStyle.isViewCoveredByOverlay(target)) {
+                        entry.getValue().animated.invalidateSelf();
+                    }
                 }
                 surfacesInvalidatedAt = now;
                 surfacesDirty = false;

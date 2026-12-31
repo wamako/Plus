@@ -178,4 +178,90 @@ public class PlayerGlassTintTest {
             assertEquals(tint.tint(),tint.endTint());
         }
     }
+
+    @Test public void tintAndEndTintNeverWrapAlphaAcrossAllPresetsAndStyles() {
+        int base = 0xff391558, hi = 0xff6938a2, acc = 0xffb387ff;
+        for (AppearanceProfiles.Preset preset : AppearanceProfiles.Preset.values()) {
+            for (AppearanceProfiles.Style style : AppearanceProfiles.Style.values()) {
+                var cfg = config(Map.of("enabled", true,
+                        "preset", preset.name().toLowerCase(java.util.Locale.ROOT),
+                        "glass_style", style.key()));
+                var resolved = PlayerGlassTint.resolve(cfg, true, base, hi, acc);
+                int tintAlpha = resolved.tint() >>> 24;
+                int endAlpha = resolved.endTint() >>> 24;
+                assertEquals(preset + "/" + style, tintAlpha, endAlpha);
+                if (cfg.captureEnabled()) {
+                    assertEquals(preset + "/" + style, cfg.scrimAlpha(), tintAlpha);
+                } else {
+                    assertEquals(preset + "/" + style, resolved.fallback().scrimAlpha(), tintAlpha);
+                }
+            }
+        }
+        // Performance + Frosted with capture enabled via override_blur_level=1 previously wrapped 266 -> 0x0A.
+        var perfFrostedBlur = config(Map.of("enabled", true, "preset", "performance",
+                "glass_style", "frosted", "override_blur_level", 1));
+        assertTrue(perfFrostedBlur.captureEnabled());
+        var resolved = PlayerGlassTint.resolve(perfFrostedBlur, true, base, hi, acc);
+        assertEquals(255, resolved.tint() >>> 24);
+        assertEquals(255, resolved.endTint() >>> 24);
+    }
+
+    @Test public void flatTwoColorTintPreservesSongIdentityAndContrastInPerformanceAndBatterySaver() {
+        var configs = java.util.List.of(
+                new Object[]{"performance", false},
+                new Object[]{"balanced", true},
+                new Object[]{"quality", true}
+        );
+        int[][] palettes = {
+                {0xff221036, 0xff6b359e, 0xffc688ff},
+                {0xff083024, 0xff19825d, 0xff5cffaa},
+                {0xffd4b817, 0xffffe959, 0xffffffff},
+                {0xffffffff, 0xffeeeeee, 0xff00e5ff}
+        };
+        for (Object[] mode : configs) {
+            String preset = (String) mode[0];
+            boolean powerSave = (Boolean) mode[1];
+            for (String style : new String[]{"crystal", "liquid_glass", "frosted", "artwork"}) {
+                var prefs = Map.<String, Object>of("schema_version", 1, "enabled", true,
+                        "preset", preset, "glass_style", style);
+                var cfg = AppearanceProfiles.resolve(prefs,
+                        AppearanceProfiles.SystemAccessibilityState.DEFAULT, true, powerSave);
+                assertFalse(preset + "/" + powerSave + "/" + style, cfg.captureEnabled());
+                for (int[] p : palettes) {
+                    var resolved = PlayerGlassTint.resolve(cfg, true, p[0], p[1], p[2]);
+                    assertEquals(0, resolved.darken());
+                    int expectedAlpha = resolved.fallback().scrimAlpha();
+                    assertEquals(expectedAlpha, resolved.tint() >>> 24);
+                    assertEquals(expectedAlpha, resolved.endTint() >>> 24);
+                    assertNotEquals(preset + "/" + powerSave + "/" + style + " should stay two-color",
+                            resolved.tint(), resolved.endTint());
+                    for (int i = 0; i <= 16; i++) {
+                        int stop = ThemeContrast.blend(resolved.tint(), resolved.endTint(), i / 16f);
+                        int pixel = ThemeContrast.over(resolved.fallback().sheenContrastOverlay(),
+                                ThemeContrast.over(stop, 0xffffffff));
+                        assertTrue(preset + "/" + powerSave + "/" + style + " stop " + i,
+                                ThemeContrast.ratio(0xffffffff, pixel) >= 4.5);
+                    }
+                }
+            }
+            // All opt-outs and unthemed collapse to a single flat color.
+            for (var optOut : java.util.List.of(
+                    Map.<String, Object>of("schema_version", 1, "enabled", true, "preset", preset, "override_artwork_gradients", 0),
+                    Map.<String, Object>of("schema_version", 1, "enabled", true, "preset", preset, "reduced_transparency_mode", "on"),
+                    Map.<String, Object>of("schema_version", 1, "enabled", true, "preset", preset, "amoled_enabled", true),
+                    Map.<String, Object>of("schema_version", 1, "enabled", true, "preset", preset, "contrast_mode", "high"),
+                    Map.<String, Object>of("schema_version", 1, "enabled", true, "preset", preset, "glass_style", "classic")
+            )) {
+                var limited = AppearanceProfiles.resolve(optOut,
+                        AppearanceProfiles.SystemAccessibilityState.DEFAULT, true, powerSave);
+                var resolved = PlayerGlassTint.resolve(limited, true, 0xff221036, 0xff6b359e, 0xffc688ff);
+                assertEquals(resolved.tint(), resolved.endTint());
+            }
+            var plain = AppearanceProfiles.resolve(
+                    Map.of("schema_version", 1, "enabled", true, "preset", preset),
+                    AppearanceProfiles.SystemAccessibilityState.DEFAULT, true, powerSave);
+            var unthemed = PlayerGlassTint.resolve(plain, false, 0xff221036, 0xff6b359e, 0xffc688ff);
+            assertEquals(unthemed.tint(), unthemed.endTint());
+        }
+    }
 }

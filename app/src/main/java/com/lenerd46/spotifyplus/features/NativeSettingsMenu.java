@@ -225,9 +225,15 @@ public final class NativeSettingsMenu {
         ThemeHook.addPaletteListener(onVisualSettingsChanged);
         android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> { if (focused) recolor.run(); };
         page.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+        if (page.isAttachedToWindow()) {
+            GlassStyle.registerOpaqueOverlay(page.getRootView(), page);
+        }
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
+            public void onViewAttachedToWindow(View v) {
+                GlassStyle.registerOpaqueOverlay(v.getRootView(), v);
+            }
             public void onViewDetachedFromWindow(View v) {
+                GlassStyle.unregisterOpaqueOverlay(v.getRootView(), v);
                 AppearanceController.removeListener(onVisualSettingsChanged);
                 ThemeHook.removePaletteListener(onVisualSettingsChanged);
                 if (v.getViewTreeObserver().isAlive()) v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
@@ -261,9 +267,15 @@ public final class NativeSettingsMenu {
         update.run();
         AppearanceController.addListener(update);
         ThemeHook.addPaletteListener(update);
+        if (page.isAttachedToWindow()) {
+            GlassStyle.registerOpaqueOverlay(page.getRootView(), page);
+        }
         page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
+            public void onViewAttachedToWindow(View v) {
+                GlassStyle.registerOpaqueOverlay(v.getRootView(), v);
+            }
             public void onViewDetachedFromWindow(View v) {
+                GlassStyle.unregisterOpaqueOverlay(v.getRootView(), v);
                 AppearanceController.removeListener(update);
                 ThemeHook.removePaletteListener(update);
             }

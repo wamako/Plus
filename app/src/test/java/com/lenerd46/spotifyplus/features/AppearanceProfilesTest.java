@@ -340,4 +340,38 @@ public class AppearanceProfilesTest {
             assertEquals(fade,resolveV1(values).navigationFade(fade));
         }
     }
+
+    @Test public void inheritedScrimOpacityClampsAcrossAllPresetsAndStyles() {
+        for (Preset preset : Preset.values()) {
+            for (Style style : Style.values()) {
+                var cfg = resolveV1(Map.of("enabled", true, "preset", preset.name().toLowerCase(java.util.Locale.ROOT),
+                        "glass_style", style.key()));
+                assertTrue(preset + "/" + style + " scrim out of range: " + cfg.scrimAlpha(),
+                        cfg.scrimAlpha() >= 0 && cfg.scrimAlpha() <= 255);
+            }
+        }
+        var perfFrosted = resolveV1(Map.of("enabled", true, "preset", "performance", "glass_style", "frosted"));
+        assertFalse(perfFrosted.captureEnabled());
+        assertEquals(255, perfFrosted.scrimAlpha());
+
+        var perfFrostedBlur = resolveV1(Map.of("enabled", true, "preset", "performance",
+                "glass_style", "frosted", "override_blur_level", 1));
+        assertTrue(perfFrostedBlur.captureEnabled());
+        assertEquals(255, perfFrostedBlur.scrimAlpha());
+
+        assertEquals(0, resolveV1(Map.of("enabled", true, "preset", "performance",
+                "glass_style", "frosted", "override_scrim_opacity", 0)).scrimAlpha());
+        assertEquals(255, resolveV1(Map.of("enabled", true, "preset", "balanced",
+                "glass_style", "crystal", "override_scrim_opacity", 255)).scrimAlpha());
+
+        var batterySaver = resolve(Map.of("schema_version", 1, "enabled", true, "preset", "performance",
+                "glass_style", "frosted", "override_blur_level", 1), SystemAccessibilityState.DEFAULT, true, true);
+        assertFalse(batterySaver.captureEnabled());
+        assertEquals(255, batterySaver.scrimAlpha());
+
+        var reduced = resolveV1(Map.of("enabled", true, "preset", "performance",
+                "glass_style", "frosted", "override_blur_level", 1, "reduced_transparency_mode", "on"));
+        assertFalse(reduced.captureEnabled());
+        assertEquals(255, reduced.scrimAlpha());
+    }
 }

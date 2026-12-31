@@ -50,9 +50,24 @@ public final class LayoutUi {
         button.setMaxLines(Integer.MAX_VALUE);
         button.setGravity(Gravity.CENTER);
         var appearance = AppearanceController.getActiveConfig();
-        int fill = appearance.surface(0xff263330);
-        int stroke = ThemeContrast.ensure(0xff63756c, fill, Color.WHITE, 3);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), surface(context,fill,stroke,14),null));
+        int[] palette = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
+        int fill = palette[1];
+        int accent = palette[3];
+        double ratio = appearance.highContrast() ? 7 : 4.5;
+        int stroke = com.lenerd46.spotifyplus.theme.GlassThemeTint.subtleBorder(fill, accent, appearance.highContrast());
+        int textColor = ThemeContrast.ensure(palette[2], fill, Color.WHITE, ratio);
+        int disabledText = ThemeContrast.blend(fill, textColor, 0.50f) | 0xFF000000;
+        button.setTextColor(new ColorStateList(
+                new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{disabledText, textColor}
+        ));
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focused = surface(context, fill, accent, 14);
+        focused.setStroke(dp(context, 2), accent);
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[]{}, surface(context, fill, stroke, 14));
+        int rippleColor = (textColor & 0x00FFFFFF) | 0x33000000;
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), states, surface(context, Color.WHITE, Color.WHITE, 14)));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(context, style.gapDp());
         button.setLayoutParams(params);

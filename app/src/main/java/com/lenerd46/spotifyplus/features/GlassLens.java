@@ -20,11 +20,12 @@ final class GlassLens {
             uniform float radius;
             uniform float strength;
             uniform float density;
+            uniform float inset;
 
             half4 main(float2 p) {
                 // Signed distance and outward normal of the inset rounded clip.
                 float2 pos = p - extent * 0.5;
-                float2 q = abs(pos) - (extent * 0.5 - 0.7 - radius);
+                float2 q = abs(pos) - (extent * 0.5 - inset - radius);
                 float2 corner = max(q, float2(0.0));
                 float len = length(corner);
                 float depth = radius - len - min(max(q.x, q.y), 0.0);
@@ -53,10 +54,15 @@ final class GlassLens {
     private int cropX, cropY;
     private SharedGlassBackdrop recorded;
     private long revision;
-    private float radius, density;
+    private float radius, density, inset;
 
     GlassLens(int intensity) {
         setIntensity(intensity);
+    }
+
+    private static float defaultInset(View view) {
+        float d = view.getResources().getDisplayMetrics().density;
+        return GlassGeometry.insetPx(GlassGeometry.strokeWidthPx(d, false, true, false));
     }
 
     void setIntensity(int intensity) {
@@ -77,10 +83,15 @@ final class GlassLens {
         height = 0;
         radius = 0f;
         density = 0f;
+        inset = 0f;
     }
 
     boolean draw(Canvas canvas, SharedGlassBackdrop shared, View view, float cornerRadius) {
-        if (!shared.available() || GlassBackdrop.isCapturing() || !prepare(canvas,view,cornerRadius)) return false;
+        return draw(canvas, shared, view, cornerRadius, defaultInset(view));
+    }
+
+    boolean draw(Canvas canvas, SharedGlassBackdrop shared, View view, float cornerRadius, float insetPx) {
+        if (!shared.available() || GlassBackdrop.isCapturing() || !prepare(canvas, view, cornerRadius, insetPx)) return false;
         // Press and selection redraws change only the foreground. Reuse the filtered layer
         // until the strip, crop position or geometry changes.
         view.getLocationInWindow(position);
@@ -106,7 +117,11 @@ final class GlassLens {
     }
 
     boolean preview(Canvas canvas, View view, Bitmap image, Rect bounds, Paint paint) {
-        if (!prepare(canvas,view,bounds.height()*.5f)) return false;
+        return preview(canvas, view, image, bounds, paint, defaultInset(view));
+    }
+
+    boolean preview(Canvas canvas, View view, Bitmap image, Rect bounds, Paint paint, float insetPx) {
+        if (!prepare(canvas, view, bounds.height() * .5f, insetPx)) return false;
         recorded=null;
         RecordingCanvas input = crop.beginRecording();
         try {
@@ -118,22 +133,25 @@ final class GlassLens {
         return true;
     }
 
-    private boolean prepare(Canvas canvas, View view, float cornerRadius) {
+    private boolean prepare(Canvas canvas, View view, float cornerRadius, float insetPx) {
         int w = view.getWidth(), h = view.getHeight();
-        float r = Math.min(cornerRadius, Math.min(w, h) * .5f - .7f);
         float scale = view.getResources().getDisplayMetrics().density;
+        float resolvedInset = Math.max(0.5f, insetPx);
+        float r = GlassGeometry.clampedCornerRadius(cornerRadius, w, h, resolvedInset);
         if (r < 1f || !canvas.isHardwareAccelerated()) return false;
-        if (w != width || h != height || radius != r || density != scale) {
+        if (w != width || h != height || radius != r || density != scale || inset != resolvedInset) {
             recorded=null;
             crop.setPosition(0, 0, w, h);
             shader.setFloatUniform("extent", (float) w, (float) h);
             shader.setFloatUniform("radius", r);
             shader.setFloatUniform("density", scale);
+            shader.setFloatUniform("inset", resolvedInset);
             crop.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "backdrop"));
             width = w;
             height = h;
             radius = r;
             density = scale;
+            inset = resolvedInset;
         }
         return true;
     }

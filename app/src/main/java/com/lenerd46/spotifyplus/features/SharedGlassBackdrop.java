@@ -104,7 +104,7 @@ final class SharedGlassBackdrop {
         if (radius!=config.radius()) {
             radius=config.radius();
             // The shared strip is already downsampled. Keep its fine detail at low radii.
-            float sigma = radius == 1 ? .45f : radius == 2 ? 1.1f : radius == 3 ? 1.85f : radius;
+            float sigma = GlassGeometry.gpuBlurSigma(radius);
             strip.setRenderEffect(RenderEffect.createBlurEffect(sigma,sigma,Shader.TileMode.CLAMP));
         }
         RecordingCanvas c=strip.beginRecording();

@@ -141,7 +141,7 @@ public final class AppearanceProfiles {
     private static int clamp(int value, int max) { return Math.max(0, Math.min(max, value)); }
     private static int bounded(Map<String, ?> prefs, String key, int fallback, int max) {
         int value = integer(prefs, key, -1);
-        return value < 0 ? fallback : clamp(value, max);
+        return clamp(value < 0 ? fallback : value, max);
     }
     private static int option(Map<String, ?> prefs, String key, int fallback, int max) {
         int value = integer(prefs, key, -1);

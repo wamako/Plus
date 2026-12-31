@@ -1186,6 +1186,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
             embeddedClipChildren.clear();
             embeddedClipToPadding.clear();
         }
+        if(!wasEmbedded && activity != null && activity.getWindow() != null) {
+            com.lenerd46.spotifyplus.features.GlassStyle.unregisterOpaqueOverlay(activity.getWindow().getDecorView(), host);
+        }
         overlayHost = null;
         backgroundContainer = null;
         overlayLyricsContainer = null;
@@ -1220,6 +1223,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
         underlyingContent.setVisibility(View.INVISIBLE);
         underlyingContent.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         underlyingSuspended = true;
+        if (!embeddedMode && overlayActivity != null && overlayActivity.getWindow() != null) {
+            com.lenerd46.spotifyplus.features.GlassStyle.registerOpaqueOverlay(overlayActivity.getWindow().getDecorView(), host);
+        }
     }
 
     private void resumeUnderlyingContent() {
@@ -1227,6 +1233,9 @@ public class BeautifulLyricsHook extends SpotifyHook {
         underlyingContent.setVisibility(underlyingVisibility);
         underlyingContent.setImportantForAccessibility(underlyingAccessibility);
         underlyingSuspended = false;
+        if (!embeddedMode && overlayActivity != null && overlayActivity.getWindow() != null && overlayHost != null) {
+            com.lenerd46.spotifyplus.features.GlassStyle.unregisterOpaqueOverlay(overlayActivity.getWindow().getDecorView(), overlayHost);
+        }
     }
 
     private void closeGeniusSession() {
@@ -2234,26 +2243,123 @@ public class BeautifulLyricsHook extends SpotifyHook {
         };
     }
 
+    private android.graphics.drawable.Drawable lyricsButtonBackground(
+            Activity activity, int fill, int border, int accent, int rippleRgb, int radiusDp) {
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focused = new GradientDrawable();
+        focused.setCornerRadius(dpToPx(radiusDp, activity));
+        focused.setColor(fill);
+        focused.setStroke(dpToPx(2, activity), accent);
+        GradientDrawable normal = new GradientDrawable();
+        normal.setCornerRadius(dpToPx(radiusDp, activity));
+        normal.setColor(fill);
+        normal.setStroke(dpToPx(1, activity), border);
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[]{}, normal);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setCornerRadius(dpToPx(radiusDp, activity));
+        mask.setColor(Color.WHITE);
+        int rippleColor = (rippleRgb & 0x00FFFFFF) | 0x33000000;
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(rippleColor), states, mask);
+    }
+
+    private TextView lyricsSectionHeading(Activity activity, String title, int color, int topMarginDp) {
+        TextView heading = new TextView(activity);
+        heading.setText(title);
+        heading.setTextColor(color);
+        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dpToPx(topMarginDp, activity);
+        lp.bottomMargin = dpToPx(6, activity);
+        heading.setLayoutParams(lp);
+        return heading;
+    }
+
+    private Button lyricsActionButton(Activity activity, String label, int fill, int border,
+                                      int accent, int textColor, int disabledText, int bottomGapDp) {
+        Button btn = new Button(activity);
+        btn.setText(label);
+        btn.setAllCaps(false);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setMinHeight(dpToPx(48, activity));
+        btn.setMinimumHeight(dpToPx(48, activity));
+        btn.setMinWidth(dpToPx(48, activity));
+        btn.setMinimumWidth(dpToPx(48, activity));
+        btn.setPadding(dpToPx(14, activity), dpToPx(10, activity), dpToPx(14, activity), dpToPx(10, activity));
+        btn.setTextColor(new android.content.res.ColorStateList(
+                new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{disabledText, textColor}));
+        btn.setBackground(lyricsButtonBackground(activity, fill, border, accent, textColor, 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dpToPx(bottomGapDp, activity);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private android.widget.CheckBox lyricsCheckBox(Activity activity, String label, int textColor, int accent, int inactive) {
+        android.widget.CheckBox box = new android.widget.CheckBox(activity);
+        box.setText(label);
+        box.setTextColor(textColor);
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        box.setMinHeight(dpToPx(48, activity));
+        box.setMinimumHeight(dpToPx(48, activity));
+        box.setPadding(dpToPx(8, activity), dpToPx(6, activity), dpToPx(4, activity), dpToPx(6, activity));
+        box.setButtonTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{accent, inactive}));
+        return box;
+    }
+
     private void addSyncOffsetChip(Activity activity) {
         if (rightContainer == null || activity == null) return;
         syncOffsetChip = new TextView(activity);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dpToPx(32, activity));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dpToPx(48, activity));
         params.setMargins(0, 0, dpToPx(6, activity), 0);
         syncOffsetChip.setLayoutParams(params);
         syncOffsetChip.setGravity(Gravity.CENTER);
-        syncOffsetChip.setPadding(dpToPx(10, activity), 0, dpToPx(10, activity), 0);
+        syncOffsetChip.setPadding(dpToPx(12, activity), 0, dpToPx(12, activity), 0);
         syncOffsetChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         syncOffsetChip.setTypeface(Typeface.DEFAULT_BOLD);
+        syncOffsetChip.setFontFeatureSettings("tnum");
+        syncOffsetChip.setSingleLine(true);
         syncOffsetChip.setTextColor(Color.WHITE);
-        syncOffsetChip.setMinWidth(dpToPx(46, activity));
+        syncOffsetChip.setMinHeight(dpToPx(48, activity));
+        syncOffsetChip.setMinimumHeight(dpToPx(48, activity));
+        int reservedWidth = Math.max(dpToPx(48, activity),
+                Math.round(syncOffsetChip.getPaint().measureText("-10000ms")) + dpToPx(24, activity));
+        syncOffsetChip.setMinWidth(reservedWidth);
+        syncOffsetChip.setMinimumWidth(dpToPx(48, activity));
+        syncOffsetChip.setFocusable(true);
         syncOffsetChip.setContentDescription("Adjust lyrics timing offset");
         GradientDrawable chipBg = new GradientDrawable();
         chipBg.setCornerRadius(dpToPx(16, activity));
         chipBg.setColor(0x28FFFFFF);
         chipBg.setStroke(dpToPx(1, activity), 0x44FFFFFF);
+        GradientDrawable chipFocused = new GradientDrawable();
+        chipFocused.setCornerRadius(dpToPx(16, activity));
+        chipFocused.setColor(0x40FFFFFF);
+        chipFocused.setStroke(dpToPx(2, activity), 0xFF1ED760);
+        android.graphics.drawable.StateListDrawable chipStates = new android.graphics.drawable.StateListDrawable();
+        chipStates.addState(new int[]{android.R.attr.state_focused}, chipFocused);
+        chipStates.addState(new int[]{}, chipBg);
+        int verticalInset = dpToPx(8, activity);
+        android.graphics.drawable.InsetDrawable pillInset =
+                new android.graphics.drawable.InsetDrawable(chipStates, 0, verticalInset, 0, verticalInset);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setCornerRadius(dpToPx(16, activity));
+        mask.setColor(Color.WHITE);
+        android.graphics.drawable.InsetDrawable maskInset =
+                new android.graphics.drawable.InsetDrawable(mask, 0, verticalInset, 0, verticalInset);
         syncOffsetChipBg = chipBg;
-        syncOffsetChip.setBackground(chipBg);
+        syncOffsetChip.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), pillInset, maskInset));
         syncOffsetChip.setTag("plus:chip");
         syncOffsetChip.setOnClickListener(v -> showOffsetAdjustmentDialog(activity));
         rightContainer.addView(syncOffsetChip, 0);
@@ -2270,6 +2376,11 @@ public class BeautifulLyricsHook extends SpotifyHook {
         Runnable apply = () -> {
             if (syncOffsetChip == null) return;
             syncOffsetChip.setText(label);
+            int sdkInt = android.os.Build.VERSION.SDK_INT;
+            syncOffsetChip.setContentDescription(LyricsOffsetStore.chipContentDescription(label, sdkInt));
+            if (sdkInt >= 30) {
+                syncOffsetChip.setStateDescription(LyricsOffsetStore.chipStateDescription(label, sdkInt));
+            }
             syncOffsetChip.setActivated(offsetMs != 0);
             GradientDrawable bg = syncOffsetChipBg != null
                     ? syncOffsetChipBg
@@ -2292,23 +2403,47 @@ public class BeautifulLyricsHook extends SpotifyHook {
         if (trackUri == null || trackUri.trim().isEmpty()) return;
         SharedPreferences prefs = activity.getSharedPreferences("SpotifyPlus", Context.MODE_PRIVATE);
 
+        int[] palette = com.lenerd46.spotifyplus.hooks.ThemeHook.settingsPalette();
+        int bg = palette[0];
+        int surface = palette[1];
+        int accent = palette[3];
+        boolean highContrast = com.lenerd46.spotifyplus.features.AppearanceController.getActiveConfig().highContrast();
+        double minRatio = highContrast ? 7.0 : 4.5;
+        int fg = com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(palette[2], bg, Color.WHITE, minRatio);
+        int surfaceFg = com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(palette[2], surface, Color.WHITE, minRatio);
+        int disabledFg = com.lenerd46.spotifyplus.theme.ThemeContrast.blend(surface, surfaceFg, 0.50f) | 0xFF000000;
+        int subdued = com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(
+                com.lenerd46.spotifyplus.hooks.ThemeHook.activeSubduedText(), bg, fg, minRatio);
+        int border = com.lenerd46.spotifyplus.theme.GlassThemeTint.subtleBorder(surface, accent, highContrast);
+        int errorColor = com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(0xFFFF8B9E, bg, Color.WHITE, minRatio);
+        int successColor = com.lenerd46.spotifyplus.theme.ThemeContrast.ensure(accent, bg, Color.WHITE, minRatio);
+
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dpToPx(20, activity), dpToPx(16, activity), dpToPx(20, activity), dpToPx(8, activity));
+        root.setBackgroundColor(bg);
+        root.setPadding(dpToPx(20, activity), dpToPx(12, activity), dpToPx(20, activity), dpToPx(12, activity));
+
+        root.addView(lyricsSectionHeading(activity, "Timing", fg, 4));
+
+        int screenWidthPx = activity.getResources().getDisplayMetrics().widthPixels;
+        int maxContentWidthPx = Math.max(dpToPx(160, activity),
+                Math.min(dpToPx(320, activity), screenWidthPx - dpToPx(96, activity)));
 
         TextView valueLabel = new TextView(activity);
-        valueLabel.setTextColor(Color.WHITE);
-        valueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        valueLabel.setTextColor(fg);
+        valueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         valueLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        valueLabel.setFontFeatureSettings("tnum");
         valueLabel.setGravity(Gravity.CENTER_HORIZONTAL);
         valueLabel.setPadding(0, dpToPx(4, activity), 0, dpToPx(4, activity));
+        int widestLabelPx = Math.round(valueLabel.getPaint().measureText("Track -10000ms · Source -10000ms"));
+        valueLabel.setMinWidth(Math.min(widestLabelPx, maxContentWidthPx));
         var owner = timingOwner;
         int generation = translationSession.get();
         java.util.function.BooleanSupplier current = () -> overlayActivity == activity && !dismissing
                 && syncEditor == null && generation == translationSession.get()
                 && Objects.equals(currentTrackUri, trackUri) && (owner == null || owner == timingOwner);
-        var sourceOnly = new CheckBox(activity);
-        sourceOnly.setTextColor(Color.WHITE);
+        var sourceOnly = lyricsCheckBox(activity, "", fg, accent, subdued);
         if (owner != null) {
             String name = switch (owner) {
                 default -> WordTimedLyrics.ORIGINAL;
@@ -2337,89 +2472,238 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
         TextView hint = new TextView(activity);
         hint.setText("Positive values advance the highlight. Total limited to ±10 seconds.");
-        hint.setTextColor(0xB3FFFFFF);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(subdued);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         hint.setGravity(Gravity.CENTER_HORIZONTAL);
-        hint.setPadding(0, 0, 0, dpToPx(14, activity));
+        hint.setPadding(0, 0, 0, dpToPx(12, activity));
         root.addView(hint);
 
-        LinearLayout buttonRow = new LinearLayout(activity);
-        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
-        buttonRow.setGravity(Gravity.CENTER);
+        TextView transferStatus = new TextView(activity);
+        transferStatus.setTextColor(subdued);
+        transferStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        transferStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        transferStatus.setPadding(0, dpToPx(2, activity), 0, dpToPx(6, activity));
+
+        LyricsOffsetStore.NudgeAnnouncementCoalescer nudgeCoalescer = new LyricsOffsetStore.NudgeAnnouncementCoalescer();
+        Runnable[] pendingNudgeTask = new Runnable[1];
+        Runnable cancelPendingNudgeAnnouncement = () -> {
+            nudgeCoalescer.cancel();
+            if (pendingNudgeTask[0] != null) {
+                transferStatus.removeCallbacks(pendingNudgeTask[0]);
+                pendingNudgeTask[0] = null;
+            }
+        };
+        Runnable scheduleNudgeAnnouncement = () -> {
+            int trackMs = LyricsOffsetStore.getOffsetMs(prefs, trackUri);
+            Integer sourceMs = owner == null ? null : LyricsOffsetStore.sourceDelta(prefs, trackUri, owner);
+            int totalMs = LyricsOffsetStore.effectiveMs(prefs, trackUri, owner);
+            String announcement = LyricsOffsetStore.formatNudgeAnnouncement(
+                    trackMs, sourceMs, totalMs, owner != null && sourceOnly.isChecked());
+            if (pendingNudgeTask[0] != null) {
+                transferStatus.removeCallbacks(pendingNudgeTask[0]);
+            }
+            int token = nudgeCoalescer.enqueue(announcement);
+            Runnable task = () -> {
+                pendingNudgeTask[0] = null;
+                if (!current.getAsBoolean()) {
+                    nudgeCoalescer.cancel();
+                    return;
+                }
+                String ready = nudgeCoalescer.consumeIfCurrent(token);
+                if (ready != null) {
+                    transferStatus.setTextColor(subdued);
+                    transferStatus.setText(ready);
+                }
+            };
+            pendingNudgeTask[0] = task;
+            transferStatus.postDelayed(task, 300L);
+        };
+
+        LinearLayout nudgeContainer = new LinearLayout(activity);
+        nudgeContainer.setOrientation(LinearLayout.VERTICAL);
         int[] deltas = new int[]{-LyricsOffsetStore.COARSE_STEP_MS, -LyricsOffsetStore.FINE_STEP_MS,
                 LyricsOffsetStore.FINE_STEP_MS, LyricsOffsetStore.COARSE_STEP_MS};
         String[] labels = new String[]{"-250ms", "-50ms", "+50ms", "+250ms"};
+        Button[] nudgeButtons = new Button[deltas.length];
+        int buttonPadH = dpToPx(8, activity);
+        int buttonPadV = dpToPx(10, activity);
+        int buttonGapPx = dpToPx(8, activity);
+        int maxNudgeLabelPx = 0;
         for (int i = 0; i < deltas.length; i++) {
             final int delta = deltas[i];
             Button btn = new Button(activity);
             btn.setText(labels[i]);
             btn.setAllCaps(false);
-            btn.setTextColor(Color.WHITE);
+            btn.setFontFeatureSettings("tnum");
+            btn.setTextColor(surfaceFg);
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            GradientDrawable btnBg = new GradientDrawable();
-            btnBg.setCornerRadius(dpToPx(10, activity));
-            btnBg.setColor(0xFF282830);
-            btnBg.setStroke(dpToPx(1, activity), 0x44FFFFFF);
-            btn.setBackground(btnBg);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpToPx(42, activity), 1f);
-            if (i > 0) lp.setMarginStart(dpToPx(6, activity));
-            btn.setLayoutParams(lp);
-            btn.setOnClickListener(v -> {
-                if (prefs.getBoolean("lyrics_offset_haptics", false)) {
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
-                }
-                if (!current.getAsBoolean()) return;
-                if (sourceOnly.isChecked()) {
-                    int before = LyricsOffsetStore.sourceDelta(prefs, trackUri, owner);
-                    LyricsOffsetStore.setSourceDelta(prefs, trackUri, owner, before + delta);
-                } else LyricsOffsetStore.nudgeOffsetMs(prefs, trackUri, delta);
-                changedOffset.run();
-            });
-            buttonRow.addView(btn);
+            btn.setMinHeight(dpToPx(48, activity));
+            btn.setMinimumHeight(dpToPx(48, activity));
+            btn.setMinWidth(dpToPx(48, activity));
+            btn.setMinimumWidth(dpToPx(48, activity));
+            btn.setPadding(buttonPadH, buttonPadV, buttonPadH, buttonPadV);
+            btn.setBackground(lyricsButtonBackground(activity, surface, border, accent, surfaceFg, 12));
+            maxNudgeLabelPx = Math.max(maxNudgeLabelPx, (int) Math.ceil(btn.getPaint().measureText(labels[i])));
+            btn.setOnClickListener(v -> LyricsOffsetStore.applyGuardedNudge(
+                    current,
+                    () -> {
+                        if (prefs.getBoolean("lyrics_offset_haptics", false)) {
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        }
+                    },
+                    () -> {
+                        if (sourceOnly.isChecked()) {
+                            int before = LyricsOffsetStore.sourceDelta(prefs, trackUri, owner);
+                            LyricsOffsetStore.setSourceDelta(prefs, trackUri, owner, before + delta);
+                        } else {
+                            LyricsOffsetStore.nudgeOffsetMs(prefs, trackUri, delta);
+                        }
+                        changedOffset.run();
+                        scheduleNudgeAnnouncement.run();
+                    },
+                    () -> {
+                        cancelPendingNudgeAnnouncement.run();
+                        transferStatus.setTextColor(errorColor);
+                        transferStatus.setText("Track changed. Reopen timing controls for the current song.");
+                    }
+            ));
+            nudgeButtons[i] = btn;
         }
-        root.addView(buttonRow);
+        final int measuredWidestLabelPx = maxNudgeLabelPx;
+        final int[] activeCols = { 0 };
+        java.util.function.IntConsumer arrangeNudgeRows = cols -> {
+            if (activeCols[0] == cols) return;
+            activeCols[0] = cols;
+            for (Button btn : nudgeButtons) {
+                if (btn.getParent() instanceof ViewGroup parent) {
+                    parent.removeView(btn);
+                }
+            }
+            nudgeContainer.removeAllViews();
+            int rowCount = (nudgeButtons.length + cols - 1) / cols;
+            for (int r = 0; r < rowCount; r++) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (r > 0) rowLp.topMargin = buttonGapPx;
+                row.setLayoutParams(rowLp);
+                int start = r * cols;
+                int end = Math.min(nudgeButtons.length, start + cols);
+                for (int c = start; c < end; c++) {
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                    if (c > start) lp.setMarginStart(buttonGapPx);
+                    nudgeButtons[c].setLayoutParams(lp);
+                    row.addView(nudgeButtons[c]);
+                }
+                nudgeContainer.addView(row);
+            }
+        };
+        int initialAvailablePx = Math.max(1, screenWidthPx - dpToPx(88, activity));
+        arrangeNudgeRows.accept(LyricsOffsetStore.nudgeButtonColumns(
+                initialAvailablePx, measuredWidestLabelPx, buttonPadH * 2, buttonGapPx));
+        nudgeContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            int width = right - left;
+            if (width <= 0) return;
+            int desiredCols = LyricsOffsetStore.nudgeButtonColumns(
+                    width, measuredWidestLabelPx, buttonPadH * 2, buttonGapPx);
+            if (desiredCols != activeCols[0]) {
+                nudgeContainer.post(() -> arrangeNudgeRows.accept(desiredCols));
+            }
+        });
+        root.addView(nudgeContainer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        android.widget.CheckBox haptics = new android.widget.CheckBox(activity);
-        haptics.setText("Vibrate when adjusting lyric timing");
+        android.widget.CheckBox haptics = lyricsCheckBox(activity, "Vibrate when adjusting lyric timing", fg, accent, subdued);
         haptics.setChecked(prefs.getBoolean("lyrics_offset_haptics", false));
         haptics.setOnCheckedChangeListener((view, enabled) ->
                 prefs.edit().putBoolean("lyrics_offset_haptics", enabled).apply());
-        root.addView(haptics);
+        LinearLayout.LayoutParams hapticsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hapticsLp.topMargin = dpToPx(6, activity);
+        root.addView(haptics, hapticsLp);
 
         android.widget.EditText transfer = new android.widget.EditText(activity);
         transfer.setSingleLine();
-        transfer.setHint("Paste timing correction");
-        root.addView(transfer);
-        Button copy = new Button(activity);
-        copy.setText("Copy track timing correction");
+        transfer.setHint("Paste +150, -200ms, or track correction");
+        transfer.setTextColor(surfaceFg);
+        transfer.setHintTextColor(subdued);
+        transfer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        transfer.setMinHeight(dpToPx(48, activity));
+        transfer.setMinimumHeight(dpToPx(48, activity));
+        transfer.setPadding(dpToPx(14, activity), dpToPx(10, activity), dpToPx(14, activity), dpToPx(10, activity));
+        GradientDrawable inputBg = new GradientDrawable();
+        inputBg.setCornerRadius(dpToPx(12, activity));
+        inputBg.setColor(surface);
+        inputBg.setStroke(dpToPx(1, activity), border);
+        transfer.setBackground(inputBg);
+        LinearLayout.LayoutParams transferLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        transferLp.topMargin = dpToPx(4, activity);
+        transferLp.bottomMargin = dpToPx(8, activity);
+        root.addView(transfer, transferLp);
+
+        Button copy = lyricsActionButton(activity, "Copy track timing correction", surface, border, accent, surfaceFg, disabledFg, 8);
         copy.setOnClickListener(v -> {
-            String correction = trackUri + " " + LyricsOffsetStore.getOffsetMs(prefs, trackUri);
-            android.content.ClipboardManager clipboard = activity.getSystemService(android.content.ClipboardManager.class);
-            if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lyrics timing correction", correction));
-        });
-        root.addView(copy);
-        Button apply = new Button(activity);
-        apply.setText("Apply pasted track correction");
-        apply.setOnClickListener(v -> {
-            String value = transfer.getText().toString().trim();
-            String prefix = trackUri + " ";
+            cancelPendingNudgeAnnouncement.run();
+            if (!current.getAsBoolean()) {
+                transferStatus.setTextColor(errorColor);
+                transferStatus.setText("Track changed. Reopen timing controls for the current song.");
+                return;
+            }
+            int offsetMs = LyricsOffsetStore.getOffsetMs(prefs, trackUri);
+            String correction = trackUri + " " + offsetMs;
             try {
-                if (!current.getAsBoolean() || !value.startsWith(prefix)) {
-                    throw new IllegalArgumentException();
-                }
-                int offset = Integer.parseInt(value.substring(prefix.length()));
-                if (offset != LyricsOffsetStore.clampOffsetMs(offset)) throw new IllegalArgumentException();
-                LyricsOffsetStore.setOffsetMs(prefs, trackUri, offset);
-                changedOffset.run();
-            } catch (IllegalArgumentException error) {
-                transfer.setError("Enter a valid correction for this song");
+                android.content.ClipboardManager clipboard = activity.getSystemService(android.content.ClipboardManager.class);
+                if (clipboard == null) throw new IllegalStateException("Clipboard unavailable");
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lyrics timing correction", correction));
+                transferStatus.setTextColor(successColor);
+                transferStatus.setText("Copied " + LyricsOffsetStore.formatOffsetLabel(offsetMs) + " for this song.");
+            } catch (Throwable error) {
+                transferStatus.setTextColor(errorColor);
+                transferStatus.setText("Could not copy timing correction to clipboard.");
             }
         });
+        root.addView(copy);
+
+        Button apply = lyricsActionButton(activity, "Apply pasted correction", surface, border, accent, surfaceFg, disabledFg, 4);
+        apply.setOnClickListener(v -> {
+            cancelPendingNudgeAnnouncement.run();
+            if (!current.getAsBoolean()) {
+                String message = "Track changed. Reopen timing controls for the current song.";
+                transfer.setError(message);
+                transferStatus.setTextColor(errorColor);
+                transferStatus.setText(message);
+                return;
+            }
+            String value = transfer.getText().toString().trim();
+            Integer parsed = LyricsOffsetStore.parseCorrectionInput(value, trackUri);
+            if (parsed == null) {
+                String message = "Enter e.g. +150, -200ms, or a valid correction for this song (±10000ms).";
+                transfer.setError(message);
+                transferStatus.setTextColor(errorColor);
+                transferStatus.setText(message);
+                return;
+            }
+            transfer.setError(null);
+            LyricsOffsetStore.setOffsetMs(prefs, trackUri, parsed);
+            changedOffset.run();
+            transferStatus.setTextColor(successColor);
+            transferStatus.setText("Applied " + LyricsOffsetStore.formatOffsetLabel(parsed) + ".");
+        });
         root.addView(apply);
+        root.addView(transferStatus);
+
+        root.addView(lyricsSectionHeading(activity, "Display", fg, 12));
 
         String id = trackUri.substring(trackUri.lastIndexOf(':') + 1);
         TextView status = new TextView(activity);
         status.setText(lyricsProviderStatus);
+        status.setTextColor(subdued);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        status.setPadding(0, 0, 0, dpToPx(6, activity));
         if (com.lenerd46.spotifyplus.BuildConfig.DEBUG) {
             status.setOnLongClickListener(view -> {
                 lyricsProbeDialog = new android.app.AlertDialog.Builder(activity).setTitle("Lyrics diagnostics")
@@ -2433,39 +2717,43 @@ public class BeautifulLyricsHook extends SpotifyHook {
             });
         }
         root.addView(status);
-        android.widget.CheckBox lineOnly = new android.widget.CheckBox(activity);
-        lineOnly.setText("Show line timing only");
+
+        android.widget.CheckBox lineOnly = lyricsCheckBox(activity, "Show line timing only", fg, accent, subdued);
         lineOnly.setChecked(prefs.getBoolean("lyrics_line_only", false));
         root.addView(lineOnly);
-        android.widget.CheckBox romanizedToggle = new android.widget.CheckBox(activity);
-        romanizedToggle.setText("Show romanized text");
+        android.widget.CheckBox romanizedToggle = lyricsCheckBox(activity, "Show romanized text", fg, accent, subdued);
         romanizedToggle.setChecked(LyricsPhase3Settings.isShowRomanized(prefs));
         root.addView(romanizedToggle);
-        android.widget.CheckBox contrast = new android.widget.CheckBox(activity);
-        contrast.setText("High-contrast background");
+        android.widget.CheckBox contrast = lyricsCheckBox(activity, "High-contrast background", fg, accent, subdued);
         contrast.setChecked(prefs.getBoolean("lyrics_high_contrast", false));
         contrast.setOnCheckedChangeListener((view, enabled) -> {
             prefs.edit().putBoolean("lyrics_high_contrast", enabled).apply();
             updateOverlayBackground(activity, activeLyricsTrack, activeLyricsAlbumArt, prefs.getBoolean("lyric_enable_background", true));
         });
         root.addView(contrast);
-        Button source = new Button(activity);
-        source.setText("Lyrics source · " + WordTimedLyrics.selectedSource(prefs, id));
+
+        root.addView(lyricsSectionHeading(activity, "Source & Meaning", fg, 12));
+
+        Button source = lyricsActionButton(activity, "Lyrics source · " + WordTimedLyrics.selectedSource(prefs, id),
+                surface, border, accent, surfaceFg, disabledFg, 8);
         root.addView(source);
-        Button retry = new Button(activity);
-        retry.setText("Reload lyrics");
+        Button retry = lyricsActionButton(activity, "Reload lyrics",
+                surface, border, accent, surfaceFg, disabledFg, 8);
         root.addView(retry);
-        Button meaning = new Button(activity);
-        meaning.setText("Song Meaning & Community Annotations · Genius");
+        Button meaning = lyricsActionButton(activity, "Song Meaning & Community Annotations · Genius",
+                surface, border, accent, surfaceFg, disabledFg, 8);
         root.addView(meaning);
-        Button align = new Button(activity);
-        align.setText("Align local WAV file");
+        Button align = lyricsActionButton(activity, "Align local WAV file",
+                surface, border, accent, surfaceFg, disabledFg, 4);
         String noAlignment = LocalLyricsAlignment.unavailableReason(syncSource, lyricsRecordingDuration);
         align.setEnabled(noAlignment == null);
         root.addView(align);
         if (noAlignment != null) {
             TextView reason = new TextView(activity);
             reason.setText(noAlignment);
+            reason.setTextColor(subdued);
+            reason.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            reason.setPadding(dpToPx(4, activity), dpToPx(2, activity), 0, dpToPx(4, activity));
             root.addView(reason);
         }
 
@@ -2474,6 +2762,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
 
                 .setView(scrollTimingControls(activity, root))
                 .setNeutralButton("Reset track", (d, w) -> {
+                    cancelPendingNudgeAnnouncement.run();
                     if (!current.getAsBoolean()) return;
                     if (sourceOnly.isChecked()) LyricsOffsetStore.setSourceDelta(prefs, trackUri, owner, 0);
                     else LyricsOffsetStore.setOffsetMs(prefs, trackUri, 0);
@@ -2481,6 +2770,7 @@ public class BeautifulLyricsHook extends SpotifyHook {
                 })
                 .setPositiveButton("Done", null)
                 .show();
+        controls.setOnDismissListener(d -> cancelPendingNudgeAnnouncement.run());
         sourceOnly.setOnCheckedChangeListener((button, enabled) ->
                 controls.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setText(enabled ? "Reset source" : "Reset track"));
         Runnable reload = () -> {

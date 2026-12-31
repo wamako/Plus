@@ -136,4 +136,137 @@ public final class LyricsOffsetStore {
         int current = getOffsetMs(prefs, trackUri);
         return setOffsetMs(prefs, trackUri, current + deltaMs);
     }
+
+    /**
+     * Parses a pasted timing correction for {@code expectedTrackUri}. Accepts either plain signed
+     * milliseconds (e.g. {@code "+150"}, {@code "-200ms"}, {@code "+150 ms"}) or a tagged correction
+     * ({@code "<uri-or-url> <ms>"}). Returns {@code null} for mismatched tracks, out-of-range
+     * values outside {@code [-10000, 10000]}, or malformed inputs.
+     */
+    public static Integer parseCorrectionInput(String rawInput, String expectedTrackUri) {
+        if (rawInput == null || expectedTrackUri == null) return null;
+        String expected = normalizeTrackKey(expectedTrackUri);
+        String trimmed = rawInput.trim();
+        if (expected == null || trimmed.isEmpty()) return null;
+        String[] parts = trimmed.split("\\s+");
+        if (parts.length >= 2 && "ms".equalsIgnoreCase(parts[parts.length - 1])
+                && parts[parts.length - 2].toLowerCase(java.util.Locale.ROOT).endsWith("ms")) return null;
+        if (parts.length == 1) {
+            return parseSignedMs(parts[0]);
+        }
+        if (parts.length == 2) {
+            if ("ms".equalsIgnoreCase(parts[1])) {
+                return parseSignedMs(parts[0]);
+            }
+            String candidate = normalizeTrackKey(parts[0]);
+            if (!expected.equals(candidate)) return null;
+            return parseSignedMs(parts[1]);
+        }
+        if (parts.length == 3 && "ms".equalsIgnoreCase(parts[2])) {
+            String candidate = normalizeTrackKey(parts[0]);
+            if (!expected.equals(candidate)) return null;
+            return parseSignedMs(parts[1]);
+        }
+        return null;
+    }
+
+    private static Integer parseSignedMs(String token) {
+        if (token == null || token.isEmpty()) return null;
+        String value = token;
+        if (value.length() > 2 && value.regionMatches(true, value.length() - 2, "ms", 0, 2)) {
+            value = value.substring(0, value.length() - 2);
+        }
+        if (value.isEmpty()) return null;
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed == clampOffsetMs(parsed) ? parsed : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** Returns the chip contentDescription, appending the offset inline only on API < 30 where stateDescription is unavailable. */
+    public static String chipContentDescription(String formattedOffset, int sdkInt) {
+        String base = "Adjust lyrics timing offset";
+        if (sdkInt >= 30 || formattedOffset == null || formattedOffset.isEmpty()) {
+            return base;
+        }
+        return base + ", " + formattedOffset;
+    }
+
+    /** Returns the chip stateDescription for API >= 30, or {@code null} on API < 30. */
+    public static String chipStateDescription(String formattedOffset, int sdkInt) {
+        if (sdkInt < 30 || formattedOffset == null || formattedOffset.isEmpty()) {
+            return null;
+        }
+        return formattedOffset;
+    }
+
+    /** Formats a concise polite live-region announcement after one or more coalesced timing nudges. */
+    public static String formatNudgeAnnouncement(int trackOffsetMs, Integer sourceDeltaMs, int totalOffsetMs, boolean sourceOnly) {
+        if (sourceDeltaMs == null) {
+            return "Timing offset " + formatOffsetLabel(trackOffsetMs);
+        }
+        if (sourceOnly) {
+            return "Source offset " + formatOffsetLabel(sourceDeltaMs) + ", total " + formatOffsetLabel(totalOffsetMs);
+        }
+        return "Track offset " + formatOffsetLabel(trackOffsetMs) + ", total " + formatOffsetLabel(totalOffsetMs);
+    }
+
+    /**
+     * Checks the current-track guard BEFORE firing haptic feedback or mutating offsets so stale
+     * dialogs never vibrate as if a timing adjustment succeeded.
+     */
+    public static boolean applyGuardedNudge(
+            java.util.function.BooleanSupplier isCurrentTrack,
+            Runnable onHaptic,
+            Runnable onApply,
+            Runnable onStale
+    ) {
+        if (isCurrentTrack == null || !isCurrentTrack.getAsBoolean()) {
+            if (onStale != null) onStale.run();
+            return false;
+        }
+        if (onHaptic != null) onHaptic.run();
+        if (onApply != null) onApply.run();
+        return true;
+    }
+
+    /**
+     * Returns {@code 4} when all four nudge buttons fit on a single row without clipping {@code ±250ms},
+     * or {@code 2} to wrap cleanly into two {@code 2×2} rows (e.g. at {@code 320dp} / {@code 200%} font scale).
+     */
+    public static int nudgeButtonColumns(int availableWidthPx, int widestLabelPx, int buttonHorizontalPaddingPx, int gapPx) {
+        int perButton = Math.max(0, widestLabelPx) + Math.max(0, buttonHorizontalPaddingPx);
+        int singleRowNeeded = 4 * perButton + 3 * Math.max(0, gapPx);
+        if (availableWidthPx <= 0 || availableWidthPx >= singleRowNeeded) {
+            return 4;
+        }
+        return 2;
+    }
+
+    /** Coalesces rapid sequential timing nudges so polite live regions announce only the settled offset. */
+    public static final class NudgeAnnouncementCoalescer {
+        private int generation;
+        private String pendingMessage;
+
+        public synchronized int enqueue(String message) {
+            pendingMessage = message;
+            return ++generation;
+        }
+
+        public synchronized String consumeIfCurrent(int expectedGeneration) {
+            if (expectedGeneration != generation || pendingMessage == null) {
+                return null;
+            }
+            String message = pendingMessage;
+            pendingMessage = null;
+            return message;
+        }
+
+        public synchronized void cancel() {
+            generation++;
+            pendingMessage = null;
+        }
+    }
 }

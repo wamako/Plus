@@ -8,8 +8,9 @@ public final class HeaderLayers {
     private static final Map<View,Saved> saved=new WeakHashMap<>();
     private static final class Saved {final Drawable background;ColorStateList tint;Saved(View v){background=v.getBackground();tint=v.getBackgroundTintList();}}
     private HeaderLayers(){}
+    static boolean hasAppliedViews(){return !saved.isEmpty();}
     public static boolean isHomeHeader(View root){
-        String name="";try{if(root.getId()!=View.NO_ID)name=root.getResources().getResourceEntryName(root.getId());}catch(Exception ignored){}
+        String name=GlassStyle.resourceName(root);
         if(name.equals("filter_chips_container")||name.equals("filters_container"))return true;
         if(root instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++)if(isHomeHeader(group.getChildAt(i)))return true;
         return false;
@@ -19,6 +20,7 @@ public final class HeaderLayers {
     }
     public static void refreshSavedPalette(View view,com.lenerd46.spotifyplus.theme.NativePaletteRefresh refresh,
                                           com.lenerd46.spotifyplus.theme.PaletteColors old,com.lenerd46.spotifyplus.theme.PaletteColors next) {
+        if(saved.isEmpty())return;
         Saved original=saved.get(view);
         if(original!=null) {
             refresh.drawable(original.background,old,next,false);
@@ -26,11 +28,12 @@ public final class HeaderLayers {
         }
     }
     public static void restore(View view){
+        if(saved.isEmpty())return;
         Saved original=saved.remove(view);
         if(original!=null){view.setBackground(original.background);view.setBackgroundTintList(original.tint);}
     }
     private static void visit(View root,boolean glass){
-        String name="";try{if(root.getId()!=View.NO_ID)name=root.getResources().getResourceEntryName(root.getId());}catch(Exception ignored){}
+        String name=GlassStyle.resourceName(root);
         if(name.equals("filter_chips_container")||name.equals("filter_row")||name.equals("filter_row_start_gradient")||name.equals("gradient")){
             if(glass){saved.computeIfAbsent(root,Saved::new);if(root.getBackgroundTintList()!=null)root.setBackgroundTintList(null);if(root.getBackground()!=null)root.setBackground(null);}
             else restore(root);

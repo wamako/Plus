@@ -15,6 +15,30 @@ public final class ThemePaletteGenerator {
     public static final int NEAR_BLACK = 0xFF0A0C0E;
     public static final int DEFAULT_SEED = 0xFF1ED760;
 
+    /** Derives a readable foreground (#0A0C0E or #FFFFFF, falling back to bestText) for an accent fill. */
+    public static int readableOnAccent(int accent) {
+        int fill = accent | 0xff000000;
+        int text = ThemeContrast.ratio(NEAR_BLACK, fill) >= ThemeContrast.ratio(WHITE, fill)
+                ? NEAR_BLACK : WHITE;
+        return ThemeContrast.ratio(text, fill) >= 4.5 ? text : ThemeContrast.bestText(fill);
+    }
+
+    /** Ensures unpinned onAccent always matches canonical readableOnAccent(accent) when Auto is off or has no artwork. */
+    public static void ensureUnpinnedOnAccent(Map<String, Integer> colors, boolean onAccentPinned) {
+        if (onAccentPinned || colors == null) return;
+        Integer accent = colors.get("accent");
+        if (accent == null) return;
+        colors.put("onAccent", readableOnAccent(accent));
+    }
+
+    /** Apply pins last and keep unpinned text readable after an artwork change. */
+    public static void mergeOverrides(Map<String, Integer> colors, Map<String, Integer> pins) {
+        colors.putAll(pins);
+        if (pins.containsKey("accent") && !pins.containsKey("onAccent")) {
+            colors.put("onAccent", readableOnAccent(pins.get("accent")));
+        }
+    }
+
     public static final List<String> API2_ROLES = List.of(
             "background", "backgroundHighlight", "backgroundPress",
             "surface", "surfaceHighlight", "surfacePress", "frame",

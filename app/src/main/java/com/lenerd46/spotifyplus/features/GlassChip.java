@@ -71,6 +71,7 @@ final class GlassChip extends GradientDrawable {
     }
 
     static void restore(View view) {
+        if (chips.isEmpty()) return;
         GlassChip rim = chips.remove(view);
         if (rim!=null && view.getForeground()==rim) view.setForeground(null);
     }
